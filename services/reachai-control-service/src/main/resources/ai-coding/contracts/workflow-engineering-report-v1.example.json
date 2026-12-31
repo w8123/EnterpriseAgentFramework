@@ -7,7 +7,38 @@
     "description": "根据用户请求读取订单详情页面当前状态。",
     "defaultModelInstanceId": null,
     "graphSpec": {
+      "schemaVersion": 2,
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "用户问题"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "additionalProperties": false
+      },
       "nodes": [
+        {
+          "id": "user_input",
+          "type": "USER_INPUT",
+          "name": "用户提问",
+          "config": {
+            "outputAlias": "params",
+            "fields": [
+              {
+                "name": "question",
+                "type": "string",
+                "required": true,
+                "description": "用户问题",
+                "source": "input.message"
+              }
+            ]
+          }
+        },
         {
           "id": "read_page",
           "type": "PAGE_ACTION",
@@ -41,12 +72,17 @@
       ],
       "edges": [
         {
+          "from": "user_input",
+          "to": "read_page",
+          "condition": "always"
+        },
+        {
           "from": "read_page",
           "to": "present_page",
           "condition": "always"
         }
       ],
-      "entryNodeId": "read_page",
+      "entryNodeId": "user_input",
       "exitNodeIds": [
         "present_page"
       ]

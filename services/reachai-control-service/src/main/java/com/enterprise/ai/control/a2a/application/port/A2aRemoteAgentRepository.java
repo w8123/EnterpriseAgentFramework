@@ -16,8 +16,6 @@ public interface A2aRemoteAgentRepository {
 
     Optional<A2aRemoteAgentRevision> findRevision(long remoteAgentId, long revisionId);
 
-    Optional<A2aRemoteAgentRevision> findRevisionByHash(long remoteAgentId, String cardSha256);
-
     Optional<A2aRemoteAgentRevision> findLatestRevision(long remoteAgentId);
 
     List<A2aRemoteAgentRevision> findRevisions(long remoteAgentId);

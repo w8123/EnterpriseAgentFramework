@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Folder, OfficeBuilding, Plus, Search, Setting, UserFilled, ArrowRight } from '@element-plus/icons-vue'
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassInput, LiquidGlassTable } from '@/components/common/liquid-glass'
+import ResourceImpactPanel from './ResourceImpactPanel.vue'
+import { platformSessionId } from '@/auth/platformSession'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { controlRequest } from '@/api/request'
 import { directoryIndex, kinds, root, type Directory, type Kind, type Unit } from './directory'
@@ -14,6 +16,19 @@ const collapsed = ref<number[]>([])
 const keyword = ref('')
 const open = ref(false)
 const saving = ref(false)
+const teamToRemove = ref<Unit>()
+const teamClear = ref(false)
+const removeError = ref('')
+watch([platformSessionId, () => props.kind, () => props.directory.revision], () => {
+  teamToRemove.value = undefined
+  open.value = false
+}, { flush: 'sync' })
+function checkRemoval(unit: Unit) {
+  if (unit.kind !== 'TEAM') return save(unit)
+  teamClear.value = false
+  removeError.value = ''
+  teamToRemove.value = unit
+}
 const form = reactive<{ id?: number; name: string; parentId: number | null }>({ name: '', parentId: null })
 const label = computed(() => kinds[props.kind])
 const items = computed(() => props.directory.units.filter(u => u.kind === props.kind)
@@ -35,16 +50,31 @@ function select(id: number) {
   if (!props.tree) emit('manage')
 }
 async function save(remove?: Unit) {
+  if (saving.value) return
+  const revision = props.directory.revision
+  const session = platformSessionId.value
+  const kind = props.kind
+  const current = () => session === platformSessionId.value && revision === props.directory.revision && props.kind === kind
   if (!remove && !form.name.trim()) return ElMessage.warning('请填写名称')
-  if (remove) {
+  if (remove?.kind === 'TEAM') {
+    if (!teamClear.value || teamToRemove.value?.id !== remove.id || kind !== 'TEAM') return
+  } else if (remove) {
     try { await ElMessageBox.confirm('确认删除「' + remove.name + '」？有成员或规则引用时不能删除。', '删除' + label.value, { type: 'warning' }) } catch { return }
   }
+  if (!current() || saving.value) return
   saving.value = true
   try {
     await controlRequest.post(root + '/units', { revision: props.directory.revision, unit: remove || { ...form, kind: props.kind }, remove: !!remove })
+    if (!current()) return
+    teamToRemove.value = undefined
     open.value = false
     ElMessage.success(remove ? '已删除' : '已保存')
     emit('changed')
+  } catch {
+    if (remove?.kind === 'TEAM' && current()) {
+      teamClear.value = false
+      removeError.value = '无法确认删除结果，请刷新团队列表，核对成员、自动规则及资源授权。'
+    }
   } finally { saving.value = false }
 }
 </script>
@@ -90,11 +120,22 @@ async function save(remove?: Unit) {
         <template #default="{row}">
           <el-button v-if="kind === 'ORG'" link type="primary" @click="edit(undefined, row.id)">新增下级</el-button>
           <el-button link type="primary" @click="edit(row)">编辑</el-button>
-          <el-button link type="danger" @click="save(row)">删除</el-button>
+          <el-button link type="danger" @click="checkRemoval(row)">删除</el-button>
         </template>
       </el-table-column>
     </el-table>
   </LiquidGlassTable>
+  <AppDialog v-if="teamToRemove" :model-value="true" title="删除团队" width="min(620px, 94vw)"
+    :close-on-click-modal="false" :show-close="!saving" :close-on-press-escape="!saving"
+    @update:model-value="!$event && !saving && (teamToRemove = undefined)">
+    <p>确认删除「{{ teamToRemove.name }}」#{{ teamToRemove.id }}？有成员、规则或独立资源授权时不能删除。</p>
+    <ResourceImpactPanel subject-type="TEAM" :subject-id="teamToRemove.id" @checked="teamClear = $event" />
+    <el-alert v-if="removeError" type="warning" :closable="false" :title="removeError" />
+    <template #footer>
+      <LiquidGlassButton :disabled="saving" @click="teamToRemove = undefined">取消</LiquidGlassButton>
+      <LiquidGlassButton type="danger" :loading="saving" :disabled="!teamClear || saving" @click="save(teamToRemove)">确认删除</LiquidGlassButton>
+    </template>
+  </AppDialog>
   <AppDialog v-model="open" :title="(form.id ? '编辑' : '新建') + label" width="460px">
     <el-form label-position="top">
       <el-form-item v-if="kind === 'ORG'" label="上级组织">

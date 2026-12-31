@@ -13,19 +13,15 @@ final class ReachWorkflowClient
 {
     private const EXECUTION_ID_PATTERN = '/^[A-Za-z0-9_-]{4,96}$/';
 
-    /** @var Options */
-    private $options;
-    /** @var Credentials|null */
-    private $credentials;
-    /** @var Transport */
+    use ResolvesProjectCredentials;
+
+    /** @var HttpTransport */
     private $transport;
-    /** @var RegistryClient|null */
-    private $registry;
 
     public function __construct(
         Options $options,
         ?Credentials $credentials = null,
-        ?Transport $transport = null,
+        ?HttpTransport $transport = null,
         ?RegistryClient $registry = null
     ) {
         $options->validate();
@@ -91,11 +87,8 @@ final class ReachWorkflowClient
     public function listCheckpoints(string $executionId): array
     {
         $id = self::requireExecutionId($executionId);
-        $data = $this->requestAny('GET', '/executions/' . $id . '/checkpoints', null);
-        if (is_array($data) && isset($data['items']) && is_array($data['items'])) {
-            return self::asObjectList($data['items']);
-        }
-        return self::asObjectList($data);
+        $data = $this->requestObject('GET', '/executions/' . $id . '/checkpoints', null);
+        return self::asObjectList($data['items'] ?? null);
     }
 
     /** @return array<string, mixed> */
@@ -218,11 +211,8 @@ final class ReachWorkflowClient
     public function listFeedback(string $executionId): array
     {
         $id = self::requireExecutionId($executionId);
-        $data = $this->requestAny('GET', '/executions/' . $id . '/feedback', null);
-        if (is_array($data) && isset($data['items']) && is_array($data['items'])) {
-            return self::asObjectList($data['items']);
-        }
-        return self::asObjectList($data);
+        $data = $this->requestObject('GET', '/executions/' . $id . '/feedback', null);
+        return self::asObjectList($data['items'] ?? null);
     }
 
     /**
@@ -287,19 +277,6 @@ final class ReachWorkflowClient
      */
     private function requestObject(string $method, string $suffix, ?array $payload): array
     {
-        $data = $this->requestAny($method, $suffix, $payload);
-        if (!is_array($data) || ($data !== [] && Protocol::isList($data))) {
-            throw new ReachAIException('expected JSON object response');
-        }
-        return $data;
-    }
-
-    /**
-     * @param array<string, mixed>|null $payload
-     * @return mixed
-     */
-    private function requestAny(string $method, string $suffix, ?array $payload)
-    {
         $credentials = $this->resolveCredentials();
         $path = '/api/project-workflows/' . rawurlencode($this->options->projectCode) . $suffix;
         $raw = $method === 'GET'
@@ -329,9 +306,6 @@ final class ReachWorkflowClient
         }
         $url = rtrim($this->options->registryUrl, '/') . $path;
         if ($method === 'GET') {
-            if (!$this->transport instanceof HttpTransport) {
-                throw new ReachAIException('transport must implement ReachAI\\HttpTransport for GET workflow requests');
-            }
             [$status, $responseBody] = $this->transport->get($url, $headers, $this->options->timeoutSeconds);
         } else {
             [$status, $responseBody] = $this->transport->post($url, $headers, $raw, $this->options->timeoutSeconds);
@@ -343,31 +317,17 @@ final class ReachWorkflowClient
         if (!is_array($envelope) || ($envelope !== [] && Protocol::isList($envelope))) {
             throw new ReachAIException('invalid ReachAI response');
         }
-        if (!array_key_exists('code', $envelope) || (string) $envelope['code'] !== '200') {
+        if (($envelope['code'] ?? null) !== 200) {
             throw new ReachAIException('ReachAI application request rejected');
         }
         if (!array_key_exists('data', $envelope)) {
             throw new ReachAIException('missing ReachAI response data');
         }
-        return $envelope['data'];
-    }
-
-    private function resolveCredentials(): Credentials
-    {
-        if ($this->credentials !== null) {
-            return $this->credentials;
+        $data = $envelope['data'];
+        if (!is_array($data) || ($data !== [] && Protocol::isList($data))) {
+            throw new ReachAIException('expected JSON object response');
         }
-        if ($this->registry !== null) {
-            $loaded = $this->registry->credentials();
-            if ($loaded !== null) {
-                return $loaded;
-            }
-        }
-        if ($this->options->appKey !== '' && $this->options->appSecret !== '') {
-            $this->credentials = new Credentials($this->options->appKey, $this->options->appSecret);
-            return $this->credentials;
-        }
-        throw new ReachAIException('project credentials unavailable; run the register command first');
+        return $data;
     }
 
     private static function requireExecutionId(string $executionId): string

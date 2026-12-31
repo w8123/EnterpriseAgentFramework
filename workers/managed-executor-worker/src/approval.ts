@@ -31,28 +31,42 @@ export class RuntimeApprovalBroker implements ApprovalBroker {
   }
 
   async decide(request: JsonRpcRequest, signal: AbortSignal): Promise<ManagedApprovalDecision> {
-    const approvalRequestId = String(request.id);
     while (!signal.aborted) {
-      let batch: RuntimeWorkerCommandBatchV1;
-      try {
-        batch = await this.runtime.commands(this.cursor);
-      } catch {
-        return 'cancel';
-      }
-      if (!Number.isSafeInteger(batch.cursor) || batch.cursor < this.cursor || !Array.isArray(batch.commands)) {
-        return 'cancel';
-      }
-      this.cursor = batch.cursor;
-      for (const command of batch.commands) {
-        if (command.type === 'CANCEL') return 'cancel';
-        if (command.type !== 'APPROVAL_DECISION') continue;
-        if (String(command.data?.approvalRequestId ?? '') !== approvalRequestId) continue;
-        const decision = command.data?.decision;
-        return decision === 'accept' || decision === 'decline' ? decision : 'cancel';
-      }
+      const decision = await this.poll(request, signal);
+      if (decision) return decision;
       await abortableDelay(this.pollIntervalMs, signal);
     }
     return 'cancel';
+  }
+
+  /** One final read can recover a Runtime decision committed before expiry between two polls. */
+  async finalDecision(request: JsonRpcRequest, signal: AbortSignal): Promise<ManagedApprovalDecision> {
+    return (await this.poll(request, signal)) ?? 'cancel';
+  }
+
+  private async poll(request: JsonRpcRequest, signal: AbortSignal): Promise<ManagedApprovalDecision | undefined> {
+    if (signal.aborted) return 'cancel';
+    let batch: RuntimeWorkerCommandBatchV1;
+    try {
+      batch = await this.runtime.commands(this.cursor);
+    } catch {
+      return 'cancel';
+    }
+    // A late reply to the cancelled poll must not consume a subsequent request's command.
+    if (signal.aborted || !Number.isSafeInteger(batch?.cursor) || batch.cursor < this.cursor
+        || !Array.isArray(batch.commands)) return 'cancel';
+    let result: ManagedApprovalDecision | undefined;
+    let previous = this.cursor;
+    for (const command of batch.commands) {
+      if (!Number.isSafeInteger(command?.sequence) || command.sequence <= previous
+          || command.sequence > batch.cursor || command.type !== 'APPROVAL_DECISION') return 'cancel';
+      previous = command.sequence;
+      if (command.data?.approvalRequestId !== String(request.id)) continue;
+      if (result || command.data?.expired === true) return 'cancel';
+      result = normalizeApprovalDecision(command.data?.decision);
+    }
+    this.cursor = batch.cursor;
+    return result;
   }
 }
 

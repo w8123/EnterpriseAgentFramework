@@ -7,9 +7,9 @@ import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.ArtifactRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.ContextRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.MessageRecord;
-import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.OutboxRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.TaskEventRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.TaskRecord;
+import com.enterprise.ai.control.a2a.domain.A2aContentRetention;
 import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aTaskLifecycle;
@@ -59,18 +59,20 @@ public class A2aTaskApplicationService {
         MessageRecord duplicate = repository.findMessage(
                 INBOUND, call.principal().principalId(), tenant(call), command.messageId()).orElse(null);
         if (duplicate != null) {
-            if (!duplicate.idempotencySha256().equals(command.payloadSha256())) {
-                throw new A2aDomainException("A2A_MESSAGE_IDEMPOTENCY_CONFLICT",
-                        "messageId was already used with different content");
-            }
             if (duplicate.taskRefId() == null) {
-                throw new A2aDomainException("A2A_MESSAGE_RESOURCE_INVALID",
-                        "the idempotent message is not associated with a task");
+                throw new A2aDomainException("A2A_TASK_NOT_FOUND",
+                        "the task associated with this message is no longer accessible");
             }
             TaskRecord existing = repository.findTaskByRefId(
                             INBOUND, call.principal().principalId(), tenant(call), duplicate.taskRefId())
+                    .filter(task -> belongsToPublication(call, task.publicationId()))
                     .orElseThrow(() -> new A2aDomainException("A2A_TASK_NOT_FOUND",
                             "the task associated with this message is no longer accessible"));
+            if (duplicate.idempotencySha256() == null
+                    || !duplicate.idempotencySha256().equals(command.payloadSha256())) {
+                throw new A2aDomainException("A2A_MESSAGE_IDEMPOTENCY_CONFLICT",
+                        "messageId was already used with different content");
+            }
             return resource(call, existing, historyLimit(command.historyLength()), true);
         }
 
@@ -110,7 +112,7 @@ public class A2aTaskApplicationService {
         authorizer.requireOperation(call, TASKS_LIST, query.tenant());
         requireOptionalIdentifier(query.contextId(), "contextId");
         int pageSize = Math.max(1, Math.min(query.pageSize(), properties.getMaxPageSize()));
-        int historyLength = Math.max(0, Math.min(query.historyLength(), properties.getMaxHistoryMessages()));
+        int historyLength = historyLimit(query.historyLength());
         int offset = Math.max(0, query.offset());
         A2aTaskRepository.TaskPage page = repository.findTasks(
                 INBOUND, call.principal().principalId(), tenant(call),
@@ -144,9 +146,9 @@ public class A2aTaskApplicationService {
         repository.saveEvent(new TaskEventRecord(
                 null, updated.id(), sequence, opaque("evt"), "CANCEL_REQUESTED",
                 updated.state(), updated.state(), "PRINCIPAL", call.principal().principalKey(),
-                "TASK", updated.taskId(), "Cancellation requested", null, null,
+                "TASK", updated.taskId(), "Cancellation requested",
                 updated.traceId(), now));
-        repository.saveOutbox(outbox(updated, "EXECUTION_CANCEL_REQUESTED", now));
+        repository.saveOutbox(A2aTaskContracts.outbox(updated, "EXECUTION_CANCEL_REQUESTED", now, null));
         return resource(call, updated, 0, true);
     }
 
@@ -167,26 +169,22 @@ public class A2aTaskApplicationService {
                 0, 2, executionId, null, null, null, command.safeSummary(), null, null,
                 "NONE", null, 0, now, null, null, retention,
                 now.plus(Duration.ofMillis(call.trustProfile().taskTimeoutMs())), null, null));
-        repository.saveMessage(message(call, command, context, created, encrypted, retention, now));
+        MessageRecord saved = repository.saveMessage(message(call, command, context, created, encrypted, retention, now));
         repository.saveEvent(new TaskEventRecord(
                 null, created.id(), 1, opaque("evt"), "TASK_CREATED", null,
                 A2aTaskState.TASK_STATE_SUBMITTED, "PRINCIPAL", call.principal().principalKey(),
-                "TASK", created.taskId(), "Task accepted", null, null, null, now));
+                "TASK", created.taskId(), "Task accepted", null, now));
         repository.saveEvent(new TaskEventRecord(
                 null, created.id(), 2, opaque("evt"), "MESSAGE_ADDED", null, null,
                 "PRINCIPAL", call.principal().principalKey(), "MESSAGE", command.messageId(),
-                command.safeSummary(), null, null, null, now));
-        repository.saveOutbox(outbox(created, "EXECUTION_DISPATCH_REQUESTED", now));
+                command.safeSummary(), null, now));
+        repository.saveOutbox(A2aTaskContracts.outbox(created, "EXECUTION_DISPATCH_REQUESTED", now, saved.id()));
         repository.touchContext(context.id(), now);
         return resource(call, created, historyLimit(command.historyLength()), true);
     }
 
     private TaskResource continueTask(A2aInboundCallContext call, SendCommand command) {
         TaskRecord current = requireOwnedTask(call, command.taskId());
-        if (current.publicationId() == null
-                || current.publicationId().longValue() != call.publication().publicationId()) {
-            throw new A2aDomainException("A2A_TASK_NOT_FOUND", "task was not found");
-        }
         if (command.contextId() != null && !command.contextId().isBlank()
                 && !current.contextId().equals(command.contextId().trim())) {
             throw new A2aDomainException("A2A_CONTEXT_TASK_MISMATCH",
@@ -200,12 +198,12 @@ public class A2aTaskApplicationService {
             throw new A2aDomainException("A2A_UNSUPPORTED_OPERATION",
                     "AUTH_REQUIRED must be resolved through an attested authorization channel");
         }
+        LocalDateTime now = now();
         ContextRecord context = repository.findContext(
                         INBOUND, call.principal().principalId(), tenant(call), current.contextId())
-                .filter(value -> value.id() == current.contextRefId())
+                .filter(value -> value.id() != null && current.contextRefId() == value.id() && activeContext(call, value, now))
                 .orElseThrow(() -> new A2aDomainException("A2A_CONTEXT_NOT_FOUND",
                         "the task context is no longer active"));
-        LocalDateTime now = now();
         LocalDateTime retention = retentionExpiry(call, now);
         A2aContentCipher.EncryptedContent encrypted = contentCipher.encrypt(
                 command.canonicalMessage(), A2aContentBinding.message(
@@ -223,19 +221,18 @@ public class A2aTaskApplicationService {
                 current.startedAt() == null && nextState == A2aTaskState.TASK_STATE_WORKING
                         ? now : current.startedAt(), current.completedAt(),
                 now.plus(Duration.ofMillis(call.trustProfile().taskTimeoutMs()))));
-        repository.saveMessage(message(call, command, context, updated, encrypted, retention, now));
+        MessageRecord saved = repository.saveMessage(message(call, command, context, updated, encrypted, retention, now));
         repository.saveEvent(new TaskEventRecord(
                 null, updated.id(), messageSequence, opaque("evt"), "MESSAGE_ADDED", null, null,
                 "PRINCIPAL", call.principal().principalKey(), "MESSAGE", command.messageId(),
-                command.safeSummary(), null, null, updated.traceId(), now));
+                command.safeSummary(), updated.traceId(), now));
         if (nextState != current.state()) {
             repository.saveEvent(new TaskEventRecord(
                     null, updated.id(), lastSequence, opaque("evt"), "STATE_CHANGED",
                     current.state(), nextState, "PRINCIPAL", call.principal().principalKey(),
-                    "TASK", updated.taskId(), "Task resumed with additional input", null,
-                    null, updated.traceId(), now));
+                    "TASK", updated.taskId(), "Task resumed with additional input", updated.traceId(), now));
         }
-        repository.saveOutbox(outbox(updated, "EXECUTION_RESUME_REQUESTED", now));
+        repository.saveOutbox(A2aTaskContracts.outbox(updated, "EXECUTION_RESUME_REQUESTED", now, saved.id()));
         repository.touchContext(context.id(), now);
         return resource(call, updated, historyLimit(command.historyLength()), true);
     }
@@ -248,9 +245,7 @@ public class A2aTaskApplicationService {
                             INBOUND, call.principal().principalId(), tenant(call), requestedContextId.trim())
                     .orElseThrow(() -> new A2aDomainException("A2A_CONTEXT_NOT_FOUND",
                             "contextId is not accessible; omit it to create a new context"));
-            if (!"ACTIVE".equals(existing.status())
-                    || existing.publicationId() == null
-                    || existing.publicationId().longValue() != call.publication().publicationId()) {
+            if (!activeContext(call, existing, now)) {
                 throw new A2aDomainException("A2A_CONTEXT_NOT_FOUND", "contextId is not accessible");
             }
             return existing;
@@ -267,7 +262,7 @@ public class A2aTaskApplicationService {
             LocalDateTime retention, LocalDateTime now) {
         return new MessageRecord(
                 null, command.messageId(), INBOUND, call.principal().principalId(), tenant(call),
-                context.id(), task.id(), "ROLE_USER", encrypted.ciphertext(), null,
+                context.id(), task.id(), "ROLE_USER", encrypted.ciphertext(),
                 encrypted.keyId(), encrypted.nonce(), command.payloadSha256(),
                 command.payloadSha256(), command.payloadBytes(),
                 classification(command.contentClassification()), command.safeSummary(),
@@ -288,13 +283,12 @@ public class A2aTaskApplicationService {
         }
         LocalDateTime timestamp = task.updatedAt() == null ? task.submittedAt() : task.updatedAt();
         return new TaskResource(task.taskId(), task.contextId(), task.state(), timestamp,
-                task.statusMessageSummary(), task.runtimeRunId(), task.traceId(),
-                task.cancelPhase(), history, artifacts);
+                history, artifacts);
     }
 
     private String decryptMessage(A2aInboundCallContext call, MessageRecord message) {
-        if (!retained(message.retentionExpiresAt(), message.contentDeletedAt())
-                || message.payloadCiphertext() == null) {
+        if (!A2aContentRetention.available(message.payloadCiphertext(), message.contentDeletedAt(),
+                message.retentionExpiresAt(), now())) {
             return null;
         }
         byte[] plaintext = contentCipher.decrypt(new A2aContentCipher.EncryptedContent(
@@ -306,8 +300,8 @@ public class A2aTaskApplicationService {
 
     private String decryptArtifact(
             A2aInboundCallContext call, TaskRecord task, ArtifactRecord artifact) {
-        if (!retained(artifact.retentionExpiresAt(), artifact.contentDeletedAt())
-                || artifact.payloadCiphertext() == null) {
+        if (!A2aContentRetention.available(artifact.payloadCiphertext(), artifact.contentDeletedAt(),
+                artifact.retentionExpiresAt(), now())) {
             return null;
         }
         String aad = A2aContentBinding.artifact(
@@ -318,22 +312,25 @@ public class A2aTaskApplicationService {
         return new String(plaintext, StandardCharsets.UTF_8);
     }
 
-    private boolean retained(LocalDateTime expiresAt, LocalDateTime deletedAt) {
-        return deletedAt == null && (expiresAt == null || !expiresAt.isBefore(now()));
+    private static boolean belongsToPublication(A2aInboundCallContext call, Long publicationId) {
+        return publicationId != null && publicationId.longValue() == call.publication().publicationId();
+    }
+
+    private static boolean activeContext(A2aInboundCallContext call, ContextRecord context, LocalDateTime now) {
+        return "ACTIVE".equals(context.status()) && belongsToPublication(call, context.publicationId())
+                && (context.expiresAt() == null || context.expiresAt().isAfter(now));
     }
 
     private TaskRecord requireOwnedTask(A2aInboundCallContext call, String taskId) {
         return repository.findTask(INBOUND, call.principal().principalId(), tenant(call), taskId.trim())
-                .filter(task -> task.publicationId() != null
-                        && task.publicationId().longValue() == call.publication().publicationId())
+                .filter(task -> belongsToPublication(call, task.publicationId()))
                 .orElseThrow(() -> new A2aDomainException("A2A_TASK_NOT_FOUND",
                         "the specified task does not exist or is not accessible"));
     }
 
     private TaskRecord requireOwnedTaskForUpdate(A2aInboundCallContext call, String taskId) {
         return repository.lockTask(INBOUND, call.principal().principalId(), tenant(call), taskId.trim())
-                .filter(task -> task.publicationId() != null
-                        && task.publicationId().longValue() == call.publication().publicationId())
+                .filter(task -> belongsToPublication(call, task.publicationId()))
                 .orElseThrow(() -> new A2aDomainException("A2A_TASK_NOT_FOUND",
                         "the specified task does not exist or is not accessible"));
     }
@@ -367,21 +364,12 @@ public class A2aTaskApplicationService {
                 deadlineAt, task.createdAt(), task.updatedAt());
     }
 
-    private OutboxRecord outbox(TaskRecord task, String eventType, LocalDateTime now) {
-        String eventId = opaque("outbox");
-        String safeRef = "{\"executionId\":\"" + task.executionId()
-                + "\",\"taskId\":\"" + task.taskId() + "\"}";
-        return new OutboxRecord(null, eventId, "A2A_TASK", task.taskId(), eventType,
-                safeRef, "PENDING", 0, now, null, null, null, null, now, null, null);
-    }
-
     private LocalDateTime retentionExpiry(A2aInboundCallContext call, LocalDateTime now) {
         int days = call.trustProfile().dataPolicy().payloadRetentionDays();
         if (days > 0) {
             return now.plusDays(days);
         }
-        // Zero retention still keeps encrypted content for the bounded execution window;
-        // a terminal cleanup worker removes it immediately after execution.
+        // Zero retention limits payload and context access to the execution window.
         return now.plus(Duration.ofMillis(call.trustProfile().taskTimeoutMs()));
     }
 

@@ -156,16 +156,14 @@ public class DockerManagedSandboxProvisioner implements ManagedSandboxProvisione
 
         root.putArray("Entrypoint").add("/bin/sh").add("-ec").add(CONTAINER_STARTUP_SCRIPT);
 
-        String provider = StringUtils.hasText(request.executorProvider())
-                ? request.executorProvider().trim().toUpperCase(Locale.ROOT)
-                : "CODEX";
+        checkWorkflow(request.projectCode(), request.executorProvider());
 
         ArrayNode env = root.putArray("Env");
         env.add("REACHAI_RUNTIME_BASE_URL=" + validatedRuntimeUrl(
                 properties.getRuntimeBaseUrl(), properties.isAllowPlaintextInternalUrl()));
         env.add("REACHAI_MANAGED_EXECUTION_ID=" + request.executionId());
         env.add("REACHAI_MANAGED_WORKER_ID=" + containerName);
-        env.add("REACHAI_MANAGED_EXECUTOR_PROVIDER=" + provider);
+        env.add("REACHAI_MANAGED_EXECUTOR_PROVIDER=" + request.executorProvider());
         env.add("REACHAI_MANAGED_WORKER_TOKEN_FILE=" + TOKEN_CONTAINER_PATH);
         env.add("REACHAI_MANAGED_ACCEPTANCE_COMMANDS_FILE=" + ACCEPTANCE_CONTAINER_PATH);
         env.add("REACHAI_MANAGED_WORKSPACE_ROOT=/workspace");
@@ -185,7 +183,7 @@ public class DockerManagedSandboxProvisioner implements ManagedSandboxProvisione
         labels.put("app.kubernetes.io/name", "reachai-managed-executor");
         labels.put("app.kubernetes.io/component", "worker");
         labels.put("reachai.ai/managed-execution", sha256(request.executionId()).substring(0, 32));
-        labels.put("reachai.ai/executor-provider", provider.toLowerCase(Locale.ROOT));
+        labels.put("reachai.ai/executor-provider", request.executorProvider().toLowerCase(Locale.ROOT));
 
         ObjectNode hostConfig = root.putObject("HostConfig");
         hostConfig.put("ReadonlyRootfs", true);

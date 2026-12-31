@@ -31,6 +31,11 @@ const services = [
     ownedPrefixes: ['com.enterprise.ai']
   },
   {
+    name: 'document',
+    root: 'services/reachai-document-service/src/main/java',
+    ownedPrefixes: ['com.enterprise.ai.document']
+  },
+  {
     name: 'model',
     root: 'services/reachai-model-service/src/main/java',
     ownedPrefixes: ['com.enterprise.ai.model']
@@ -111,19 +116,6 @@ function owningServiceOfImport(importName) {
   return null
 }
 
-function isAllowedLegacyAgentImport(serviceName, importName) {
-  if (serviceName === 'runtime') {
-    return importName === 'com.enterprise.ai.agent.graph.GraphSpec' ||
-        importName === 'com.enterprise.ai.agent.graph.AgentGraphNodeType' ||
-        importName.startsWith('com.enterprise.ai.agent.graph.')
-  }
-  if (serviceName === 'capability') {
-    return importName.startsWith('com.enterprise.ai.agent.capability.') ||
-        importName.startsWith('com.enterprise.ai.agent.registry.')
-  }
-  return false
-}
-
 for (const service of services) {
   for (const file of walkJavaFiles(service.root)) {
     const relative = relPath(file)
@@ -143,9 +135,6 @@ for (const service of services) {
     for (const importName of parseImports(text)) {
       const owner = owningServiceOfImport(importName)
       if (!owner || owner === service.name) {
-        continue
-      }
-      if (owner === 'legacy-agent' && isAllowedLegacyAgentImport(service.name, importName)) {
         continue
       }
       if (owner === 'legacy-agent') {

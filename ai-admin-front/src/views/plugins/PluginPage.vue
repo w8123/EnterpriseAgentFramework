@@ -6,6 +6,7 @@ import { platformSessionId } from '@/auth/platformSession'
 import { listPlugins, loadContribution, runPluginPage, type Installation } from '@/api/plugins'
 import PageHeader from '@/components/common/PageHeader.vue'
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassInput, LiquidGlassPage } from '@/components/common/liquid-glass'
+import { canReadPluginContent } from './pluginAccess'
 import { pluginError } from './extensions'
 
 type Scalar = string | number | boolean
@@ -24,7 +25,6 @@ const route = useRoute()
 const router = useRouter()
 const desk = shallowRef<Desk>()
 const form = ref<Record<string, string | boolean>>({})
-const reviewed = ref(false)
 const result = ref<Scalar>()
 const busy = ref(false)
 const error = ref('')
@@ -44,15 +44,15 @@ async function load() {
   const { pluginId, pageId } = route.params
   const revision = route.query.revision
   desk.value = undefined
-  reviewed.value = false
   reset({})
   busy.value = true
   try {
+    if (!canReadPluginContent.value) throw Error('插件页面需要全局平台读取权限。')
     const { data } = await listPlugins()
     if (seq !== generation) return
     const item = data.items.find(i => i.manifest.id === pluginId && i.enabled && i.revision === revision)
     const ext = item?.manifest.extensions.find(e => e.id === pageId && e.kind === 'page')
-    if (!data.canManage || !item || !ext) throw Error('页面未启用、版本已变化或没有管理权限。请从插件中心重新打开。')
+    if (!item || !ext) throw Error('页面未启用或版本已变化，请从插件中心重新打开。')
     const page = (await loadContribution(item, ext.id)).data
     if (seq !== generation) return
     const target = item.manifest.extensions.find(e => e.kind === 'tool' && e.id === page.content.tool)
@@ -67,12 +67,12 @@ async function load() {
   } catch (e) { if (seq === generation) error.value = pluginError(e) }
   finally { if (seq === generation) busy.value = false }
 }
-watch([platformSessionId, () => route.fullPath], load, { immediate: true, flush: 'sync' })
+watch([platformSessionId, canReadPluginContent, () => route.fullPath], load, { immediate: true, flush: 'sync' })
 onBeforeUnmount(() => { generation++ })
 
 async function calculate() {
   const page = desk.value
-  if (!page || busy.value || !complete.value || !reviewed.value) return
+  if (!page || busy.value || !complete.value) return
   const seq = generation
   error.value = ''
   busy.value = true
@@ -110,10 +110,9 @@ async function calculate() {
             <LiquidGlassInput v-else :model-value="String(form[key])" :aria-label="desk.fields[key]" :disabled="busy"
               :type="typeof sample === 'number' ? 'number' : 'text'" step="any" @update:model-value="(value: string) => form[key] = value" />
           </label>
-          <details><summary>核对计算代码</summary><pre>{{ desk.source }}</pre></details>
-          <el-checkbox v-model="reviewed" :disabled="busy">已核对本版本的计算代码</el-checkbox>
+          <details><summary>查看计算代码</summary><pre>{{ desk.source }}</pre></details>
           <div class="actions">
-            <LiquidGlassButton type="primary" native-type="submit" :disabled="busy || !complete || !reviewed">计算结果</LiquidGlassButton>
+            <LiquidGlassButton type="primary" native-type="submit" :disabled="busy || !complete">计算结果</LiquidGlassButton>
             <LiquidGlassButton native-type="button" :disabled="busy" @click="reset(desk.example)">还原示例</LiquidGlassButton>
           </div>
         </form>
@@ -121,7 +120,7 @@ async function calculate() {
       <LiquidGlassCard v-if="desk" source="wallpaper" class="result">
         <strong>{{ desk.resultLabel }}</strong>
         <output aria-live="polite">{{ result === undefined ? '—' : String(result) }}</output>
-        <p>{{ result === undefined ? '已填入示例值。请核对参数和代码后计算。' : '计算完成。修改参数后请重新计算。' }}</p>
+        <p>{{ result === undefined ? '已填入示例值，确认参数后即可计算。' : '计算完成。修改参数后请重新计算。' }}</p>
         <small>仅用于计算，不会提交业务单据。</small>
         <code>{{ desk.item.manifest.id }} / {{ desk.key }}</code>
       </LiquidGlassCard>

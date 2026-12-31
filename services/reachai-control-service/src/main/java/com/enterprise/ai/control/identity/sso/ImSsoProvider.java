@@ -90,10 +90,6 @@ public record ImSsoProvider(
         return WECOM.equals(code);
     }
 
-    public boolean isFeishu() {
-        return FEISHU.equals(code);
-    }
-
     public boolean secretPresent() {
         return StringUtils.hasText(secretCipher);
     }

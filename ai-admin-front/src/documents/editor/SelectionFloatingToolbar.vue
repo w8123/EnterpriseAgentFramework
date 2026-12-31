@@ -62,6 +62,7 @@ const emit = defineEmits<{
       type="button"
       class="doc-floating-bar__action"
       aria-label="对选中内容添加批注"
+      v-if="!readOnly"
       @click="emit('comment', anchor)"
     >
       <i class="rd-icon"><ChatDotRound /></i>

@@ -104,11 +104,6 @@ public class ExternalKnowledgeService {
                 kb.getExternalSecret() != null && !kb.getExternalSecret().isBlank());
     }
 
-    public String providerName(String type) {
-        ExternalKnowledgeProvider provider = type == null ? null : providers.get(type);
-        return provider == null ? type : provider.displayName();
-    }
-
     private KnowledgeBase savedFor(String kbCode) {
         if (kbCode == null || kbCode.isBlank()) return null;
         KnowledgeBase kb = lookup.requireByCode(kbCode.trim());

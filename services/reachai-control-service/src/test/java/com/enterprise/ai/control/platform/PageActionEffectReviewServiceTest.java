@@ -26,8 +26,9 @@ class PageActionEffectReviewServiceTest {
     private final PageActionEffectGenerationMapper generations = mock(PageActionEffectGenerationMapper.class);
     private final PageActionEffectReviewMapper reviews = mock(PageActionEffectReviewMapper.class);
     private final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
+    private final PlatformPageActionEventMapper events = mock(PlatformPageActionEventMapper.class);
     private final PageActionEffectReviewService service = new PageActionEffectReviewService(catalog,
-            new PageActionEffectReviewStore(generations, reviews), audit, json);
+            new PageActionEffectReviewStore(generations, reviews), audit, json, events);
     private final AtomicLong revision = new AtomicLong(0);
     private final AtomicReference<PageActionEffectReviewEntity> latest = new AtomicReference<>();
     private final PlatformAuthenticatedSession actor = mock(PlatformAuthenticatedSession.class);
@@ -65,7 +66,7 @@ class PageActionEffectReviewServiceTest {
         schema.with("properties").putObject("address").put("type", "string");
         var action = new ActionView(2L, 1L, 7L, "mall", "profile", "fill", "Fill", null, "PAGE_ACTION",
                 "WRITE", true, null, schema, json.createObjectNode(),
-                json.createObjectNode(), List.of(), null, "MANUAL", "ACTIVE", json.createObjectNode(), null);
+                json.createObjectNode(), List.of(), null, "MANUAL", "ACTIVE", json.createObjectNode(), null, null);
         var locked = new PageCatalogApplicationService.LockedPageAction(page, action);
         when(catalog.findActiveActionAndPageForUpdate("mall", "profile", "fill")).thenReturn(Optional.of(locked));
         when(generations.lock(2L)).thenAnswer(inv -> revision.get());
@@ -154,5 +155,31 @@ class PageActionEffectReviewServiceTest {
         var persistent = service.approve(actor, "mall", "profile", "fill",
                 new PageActionEffectReviewService.ReviewCommand("PERSISTENT", emptyHash, "build-1", "个人资料", 0L, true, Map.of()));
         assertEquals(Map.of(), persistent.fieldLabels());
+    }
+
+    @Test void receiptMustBelongToCurrentContractAndApproval() {
+        var fixture = fixture();
+        var page = new PageView(1L, 7L, "mall", "profile", null, null, "Profile", null, "/profile", null,
+                null, "MANUAL", "ACTIVE", null, java.time.LocalDateTime.now(), List.of(), List.of(fixture.action()));
+        var pages = List.of(page);
+        org.junit.jupiter.api.Assertions.assertTrue(service.withReviewStatuses("mall", pages).get(0).actionVerifications().isEmpty());
+        var event = new PlatformPageActionEventEntity();
+        event.setTargetPageKey("profile");
+        event.setActionKey("fill");
+        event.setStatus("SUCCESS");
+        event.setCompletedAt(java.time.LocalDateTime.now());
+        event.setActionContractHash("old");
+        when(events.latestReceipts("mall")).thenReturn(List.of(event));
+        java.util.function.Supplier<String> state = () -> service.withReviewStatuses("mall", pages)
+                .get(0).actionVerifications().get(2L).state();
+        org.junit.jupiter.api.Assertions.assertEquals("EXPIRED", state.get());
+        event.setActionContractHash(PageActionContractFingerprint.of(fixture.action(), page, json));
+        org.junit.jupiter.api.Assertions.assertEquals("SUCCESS", state.get());
+        event.setStatus("FAILED");
+        org.junit.jupiter.api.Assertions.assertEquals("FAILED", state.get());
+        event.setEffectApprovalId(35L);
+        org.junit.jupiter.api.Assertions.assertEquals("EXPIRED", state.get());
+        when(events.latestReceipts("mall")).thenThrow(new org.springframework.dao.DataAccessResourceFailureException("offline"));
+        org.junit.jupiter.api.Assertions.assertEquals("UNKNOWN", state.get());
     }
 }

@@ -33,7 +33,6 @@ public interface RuntimeWorkflowVersionMapper extends BaseMapper<RuntimeWorkflow
         return selectList(Wrappers.<RuntimeWorkflowVersionEntity>lambdaQuery()
                 .eq(RuntimeWorkflowVersionEntity::getWorkflowId, workflowId)
                 .eq(RuntimeWorkflowVersionEntity::getStatus, "ACTIVE")
-                .orderByDesc(RuntimeWorkflowVersionEntity::getRolloutPercent)
                 .orderByDesc(RuntimeWorkflowVersionEntity::getId));
     }
 
@@ -42,7 +41,6 @@ public interface RuntimeWorkflowVersionMapper extends BaseMapper<RuntimeWorkflow
         return selectList(Wrappers.<RuntimeWorkflowVersionEntity>lambdaQuery()
                 .in(RuntimeWorkflowVersionEntity::getWorkflowId, workflowIds)
                 .eq(RuntimeWorkflowVersionEntity::getStatus, "ACTIVE")
-                .orderByDesc(RuntimeWorkflowVersionEntity::getRolloutPercent)
                 .orderByDesc(RuntimeWorkflowVersionEntity::getId));
     }
 }

@@ -4,6 +4,7 @@ import com.enterprise.ai.common.internalauth.InternalHttpPathCanonicalizer;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.enterprise.ai.control.identity.PlatformPermissions;
+import com.enterprise.ai.control.identity.ResourceAccessService;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -84,6 +85,14 @@ public class KnowledgeModelConsoleProxyController {
     private final RestTemplate restTemplate;
     private final HttpClient streamClient;
     private McpPlatformModelCatalogPort modelScope;
+    private ResourceAccessService resources;
+    private static final Pattern PROVIDER_BATCH = Pattern.compile("/model/instances/provider-accounts/[^/]+/instances");
+
+    @Autowired
+    void setResources(ResourceAccessService resources) {
+        this.resources = resources;
+    }
+
     private final String modelServiceUrl;
     private String modelServiceSecret = "";
 
@@ -153,9 +162,16 @@ public class KnowledgeModelConsoleProxyController {
             return ResponseEntity.badRequest().build();
         }
         var modelWrite = MODEL_WRITE_PATH.matcher(requestPath);
-        if (modelWrite.matches() && !"GET".equalsIgnoreCase(request.getMethod())) {
-            HttpStatus denied = modelWriteDenied(request, modelWrite.group(1), requestEntity.getBody());
-            if (denied != null) return ResponseEntity.status(denied).build();
+        if (modelWrite.matches()) {
+            if ("GET".equalsIgnoreCase(request.getMethod()) || "HEAD".equalsIgnoreCase(request.getMethod())) {
+                if (!(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE)
+                        instanceof PlatformAuthenticatedSession session)) return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+                HttpStatus denied = modelReadDenied(session, modelWrite.group(1), false);
+                if (denied != null) return ResponseEntity.status(denied).build();
+            } else {
+                HttpStatus denied = modelWriteDenied(request, requestPath, modelWrite.group(1), requestEntity.getBody());
+                if (denied != null) return ResponseEntity.status(denied).build();
+            }
         }
         if (MODEL_PLATFORM_WRITE_PATH.matcher(requestPath).matches() && !"GET".equalsIgnoreCase(request.getMethod())
                 && !(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE) instanceof PlatformAuthenticatedSession manager
@@ -166,7 +182,7 @@ public class KnowledgeModelConsoleProxyController {
             String savedId = draftInstanceId(requestEntity.getBody());
             if (savedId == null) return ResponseEntity.badRequest().build();
             if (!savedId.isEmpty()) {
-                HttpStatus denied = modelWriteDenied(request, savedId, requestEntity.getBody());
+                HttpStatus denied = modelWriteDenied(request, requestPath, savedId, requestEntity.getBody());
                 if (denied != null) return ResponseEntity.status(denied).build();
             }
         }
@@ -175,7 +191,36 @@ public class KnowledgeModelConsoleProxyController {
                     ? HttpStatus.FORBIDDEN : requestedProjectDenied(session, requestEntity.getBody(), true);
             if (denied != null) return ResponseEntity.status(denied).build();
         }
-        return forward(modelServiceUrl, requestEntity, request, "MODEL_SERVICE_UNAVAILABLE");
+        boolean creates = "POST".equalsIgnoreCase(request.getMethod())
+                && (PROVIDER_BATCH.matcher(requestPath).matches() || MODEL_CONNECTION_CREATE_PATH.matcher(requestPath).matches()
+                    || MODEL_FROM_TEMPLATE_PATH.matcher(requestPath).matches());
+        var response = forward(modelServiceUrl, requestEntity, request, "MODEL_SERVICE_UNAVAILABLE");
+        if (!creates || !response.getStatusCode().is2xxSuccessful()) return response;
+        if (!(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE)
+                instanceof PlatformAuthenticatedSession actor)) return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        try {
+            var envelope = OBJECT_MAPPER.readTree(response.getBody());
+            if (envelope == null) return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+            if (envelope.path("code").asInt(200) != 200) return response;
+            var data = envelope.path("data");
+            if (PROVIDER_BATCH.matcher(requestPath).matches()) {
+                var created = data.path("created");
+                if (!created.isArray()) return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+                for (var model : created) registerModel(actor, model);
+            } else {
+                registerModel(actor, data);
+            }
+        } catch (IOException | IllegalArgumentException malformed) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
+        }
+        return response;
+    }
+
+    private void registerModel(PlatformAuthenticatedSession actor, JsonNode model) {
+        if (!model.path("id").isTextual()) throw new IllegalArgumentException("Missing created model ID");
+        if (model.path("projectCode").asText("").isBlank()) {
+            resources.register(actor, "MODEL", model.get("id").asText());
+        }
     }
 
     private static boolean validConnectionModelTest(byte[] body) {
@@ -241,7 +286,7 @@ public class KnowledgeModelConsoleProxyController {
         return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(stream);
     }
 
-    private HttpStatus modelWriteDenied(HttpServletRequest request, String modelId, byte[] body) {
+    private HttpStatus modelWriteDenied(HttpServletRequest request, String path, String modelId, byte[] body) {
         if (!(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE) instanceof PlatformAuthenticatedSession session)
                 || modelScope == null) {
             return HttpStatus.FORBIDDEN;
@@ -254,6 +299,33 @@ public class KnowledgeModelConsoleProxyController {
         if (scoped == null || !scoped.getStatusCode().is2xxSuccessful() || !(scoped.getBody() instanceof Map<?, ?> envelope)
                 || !(envelope.get("data") instanceof Map<?, ?> model)) {
             return scoped != null && scoped.getStatusCode().is4xxClientError() ? HttpStatus.FORBIDDEN : HttpStatus.SERVICE_UNAVAILABLE;
+        }
+        if (model.get("projectCode") == null && resources.isRegistered("MODEL", modelId)) {
+            boolean reuse = MODEL_CONNECTION_CREATE_PATH.matcher(path).matches()
+                    || MODEL_CONNECTION_TEST_PATH.matcher(path).matches();
+            try {
+                if (body != null && body.length > 0) {
+                    var changes = OBJECT_MAPPER.readTree(body);
+                    if (changes == null || !changes.isObject()) return HttpStatus.BAD_REQUEST;
+                    var project = changes.path("projectCode");
+                    if (!(project.isMissingNode() || project.isNull() || project.isTextual() && project.asText().isBlank())) {
+                        return HttpStatus.FORBIDDEN;
+                    }
+                    // A draft probe or edit can also point the saved connection at a different model.
+                    for (String key : List.of("modelName", "provider")) {
+                        var value = changes.get(key);
+                        if (value == null || value.isNull()) continue;
+                        if (!value.isTextual()) return HttpStatus.BAD_REQUEST;
+                        if (!value.asText().isBlank() && !value.asText().trim().equals(model.get(key))) reuse = true;
+                    }
+                }
+            } catch (IOException invalid) { return HttpStatus.BAD_REQUEST; }
+            if (canManageModels(session, null)) return null;
+            String action = path.endsWith("/archive") ? "DELETE" : "WRITE";
+            if (!resources.allows(session, "MODEL", modelId, action)) return HttpStatus.FORBIDDEN;
+            // Cloning creates a separately managed credential copy which outlives a collaborator's WRITE.
+            if (reuse && !resources.allows(session, "MODEL", modelId, "MANAGE")) return HttpStatus.FORBIDDEN;
+            return null;
         }
         if (!canManageModels(session, model.get("projectCode"))) return HttpStatus.FORBIDDEN;
         return requestedProjectDenied(session, body, false);
@@ -272,17 +344,18 @@ public class KnowledgeModelConsoleProxyController {
         }
     }
 
-    private static HttpStatus requestedProjectDenied(PlatformAuthenticatedSession session, byte[] body, boolean creating) {
+    private HttpStatus requestedProjectDenied(PlatformAuthenticatedSession session, byte[] body, boolean creating) {
         com.fasterxml.jackson.databind.JsonNode requested = null;
         if (body != null && body.length > 0) {
             try { requested = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body); }
             catch (IOException invalid) { return HttpStatus.BAD_REQUEST; }
         }
         if (requested == null || !requested.has("projectCode")) {
-            return creating && !canManageModels(session, null) ? HttpStatus.FORBIDDEN : null;
+            return creating && !resources.canCreate(session, "MODEL") ? HttpStatus.FORBIDDEN : null;
         }
         var target = requested.get("projectCode");
         if (!target.isNull() && !target.isTextual()) return HttpStatus.BAD_REQUEST;
+        if (creating && target.asText("").isBlank()) return resources.canCreate(session,"MODEL") ? null : HttpStatus.FORBIDDEN;
         return canManageModels(session, target.isNull() ? null : target.asText()) ? null : HttpStatus.FORBIDDEN;
     }
 
@@ -297,7 +370,7 @@ public class KnowledgeModelConsoleProxyController {
             return HttpStatus.BAD_REQUEST;
         }
         for (String modelInstanceId : targetInstanceIds) {
-            HttpStatus denied = modelReadDenied(session, modelInstanceId);
+            HttpStatus denied = modelReadDenied(session, modelInstanceId, true);
             if (denied != null) {
                 return denied;
             }
@@ -305,7 +378,8 @@ public class KnowledgeModelConsoleProxyController {
         return null;
     }
 
-    private HttpStatus modelReadDenied(PlatformAuthenticatedSession session, String modelId) {
+    private HttpStatus modelReadDenied(PlatformAuthenticatedSession session, String modelId, boolean use) {
+        if (resources.allows(session, "MODEL", modelId, use ? "USE" : "READ")) return null;
         ResponseEntity<?> scoped;
         try {
             scoped = modelScope.get(session, modelId);

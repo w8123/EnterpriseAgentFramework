@@ -1,17 +1,15 @@
 package com.enterprise.ai.control.mcp.api.protocol;
 
 import com.enterprise.ai.control.identity.PlatformAiConnectionService;
+import com.enterprise.ai.control.identity.PlatformAiManagedCardService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
-import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissionGrant;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 import com.enterprise.ai.control.identity.PlatformUserEntity;
 import com.enterprise.ai.control.mcp.application.employee.McpEmployeeProtocolService;
-import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolService;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityReadPort;
+import com.enterprise.ai.control.mcp.application.platform.McpPlatformProtocolFixture;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformCapabilityInvocationPort;
-import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgePort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformProjectCatalogPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformReadPort;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformWorkflowAuthoringPort;
@@ -48,9 +46,24 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 
 /** Optional installed-Codex smoke test against a loopback fixture, never a live database. */
 class PlatformMcpCodexCompatibilityTest {
+    private static final String CARD_APPROVAL = "10000000-0000-4000-8000-000000000019";
+
     @Test
     @EnabledIfSystemProperty(named = "reachai.codex.mcp.smoke", matches = "true")
-    void installedCodexDiscoversAndCallsTheActualPlatformProtocolAdapter() throws Exception {
+    void installedCodexDiscoversAndCallsTheActualPlatformProtocolAdapter(
+            @org.junit.jupiter.api.io.TempDir Path isolatedCodexHome) throws Exception {
+        runProtocolFixture(isolatedCodexHome, false);
+    }
+
+    @Test
+    @EnabledIfSystemProperty(named = "reachai.codex.mcp.smoke", matches = "true")
+    @org.junit.jupiter.api.condition.DisabledIfSystemProperty(named = "reachai.codex.mcp.model", matches = "true")
+    void installedCodexReadsTheOptionalApprovalCardWithoutDeciding(
+            @org.junit.jupiter.api.io.TempDir Path isolatedCodexHome) throws Exception {
+        runProtocolFixture(isolatedCodexHome, true);
+    }
+
+    private void runProtocolFixture(Path isolatedCodexHome, boolean reviewCard) throws Exception {
         String token = "rpi_" + "a".repeat(64);
         var connections = mock(PlatformAiConnectionService.class);
         when(connections.authenticate(token)).thenReturn(Optional.of(identity()));
@@ -69,6 +82,12 @@ class PlatformMcpCodexCompatibilityTest {
                 "PENDING", "f".repeat(64), null, null, null, null, null, null);
         when(approvals.prepare(any(), eq("AGENT_PUBLISH"), eq("AGENT:1234567890abcdef1234567890abcdef"), any())).thenReturn(publication);
         when(approvals.status(any(), eq("fixture-publication"))).thenReturn(publication);
+        if (reviewCard) {
+            var card = new com.enterprise.ai.control.identity.PlatformAiApprovalService.ApprovalView(CARD_APPROVAL, 19L,
+                    "AGENT_PUBLISH", publication.subject(), null, "PENDING", "f".repeat(64),
+                    null, null, null, null, null, null);
+            when(approvals.status(any(), eq(CARD_APPROVAL))).thenReturn(card);
+        }
         when(approvals.findRequests(any(), eq("00000000-0000-0000-0000-000000000003"))).thenReturn(List.of(publication));
         doReturn(org.springframework.http.ResponseEntity.ok(Map.of("agentId", "1234567890abcdef1234567890abcdef", "projectId", 7L,
                 "projectCode", "orders", "revision", "e".repeat(64), "activeConfigVersionId", 3L,
@@ -112,33 +131,21 @@ class PlatformMcpCodexCompatibilityTest {
                 .when(reads).getAgentWorkflowFreshness(any(), eq("1234567890abcdef1234567890abcdef"));
         var projectCatalog = mock(McpPlatformProjectCatalogPort.class);
         when(projectCatalog.resolveProjectId(any(), eq("orders"))).thenReturn(java.util.OptionalLong.of(7L));
-        var platform = new McpPlatformProtocolService(connections, reads,
-                projectCatalog, mock(McpPlatformCapabilityReadPort.class),
-                invocations, mock(McpPlatformKnowledgePort.class), authoring,
-                workflowTrials,
-                agentAuthoring,
-                new com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService(agentAuthoring, approvals, json),
-                approvals, json,
-                mock(PlatformAuthAuditService.class), workflowRelease, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), new com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService(
-                        null, null, null, null, null, json));
+        var platform = new McpPlatformProtocolFixture()
+                .connections(connections)
+                .reads(reads)
+                .projects(projectCatalog)
+                .invocations(invocations)
+                .authoring(authoring)
+                .workflowTrials(workflowTrials)
+                .agentAuthoring(agentAuthoring)
+                .agentReleases(new com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentReleaseService(agentAuthoring, approvals, json))
+                .approvals(approvals)
+                .objectMapper(json)
+                .workflowReleases(workflowRelease)
+                .integration(new com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService(
+                        null, null, null, null, null, json))
+                .build();
         var models = (com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort)
                 org.springframework.test.util.ReflectionTestUtils.getField(platform, "models");
         var skills = (com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort)
@@ -167,8 +174,14 @@ class PlatformMcpCodexCompatibilityTest {
                 "KNOWLEDGE_SETTINGS_WRITE", "KNOWLEDGE:fixture-kb", "00000000-0000-0000-0000-000000000005",
                 "PENDING", "f".repeat(64), null, null, null, null, null, null);
         when(approvals.prepare(any(), eq("KNOWLEDGE_SETTINGS_WRITE"), eq("KNOWLEDGE:fixture-kb"), any())).thenReturn(settingsApproval);
+        var managed = mock(PlatformAiManagedCardService.class);
+        String managedTask = "ait_" + "1".repeat(24);
+        when(managed.status(any(), eq(managedTask))).thenReturn(new PlatformAiManagedCardService.Status(
+                19L, managedTask, "mex_" + "2".repeat(32), "mei_" + "3".repeat(32), "WAITING_APPROVAL", "server-only", "orders"));
         var controller = new McpEndpointController(guard, protocol, properties, json,
-                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform);
+                new McpAuditPayloadSanitizer(json, properties), mock(McpEmployeeProtocolService.class), platform,
+                reviewCard ? new McpApprovalApp("https://reach.example/review", "https://cards.example")
+                        : new McpApprovalApp("", ""), managed);
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
                 .addFilters(new McpRequestBodyLimitFilter(properties, guard, protocol)).build();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -182,6 +195,9 @@ class PlatformMcpCodexCompatibilityTest {
             ProcessBuilder builder = new ProcessBuilder("node", script.toString(), url)
                     .directory(Path.of("..", "..").toAbsolutePath().normalize().toFile()).redirectErrorStream(true);
             builder.environment().put("REACHAI_FIXTURE_TOKEN", token);
+            if (reviewCard) builder.command().add("--review-card");
+            // The fixed protocol sequence needs no login or persistent MCP transports. A model run is opt-in.
+            if (!model) builder.environment().put("CODEX_HOME", isolatedCodexHome.toString());
             process = builder.start();
             if (!process.waitFor(model ? 250 : 65, TimeUnit.SECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -190,6 +206,16 @@ class PlatformMcpCodexCompatibilityTest {
             }
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
             assertEquals(0, process.exitValue(), output);
+            if (reviewCard) {
+                assertTrue(output.contains("Codex approval card discovery and read passed"), output);
+                // The original read discovers decision.card. Opening it performs a second, independent status read.
+                verify(approvals, org.mockito.Mockito.times(2)).status(org.mockito.ArgumentMatchers.argThat(
+                        actor -> actor != null && Long.valueOf(19L).equals(actor.connectionId())), eq(CARD_APPROVAL));
+                verify(managed).status(org.mockito.ArgumentMatchers.argThat(
+                        actor -> actor != null && Long.valueOf(19L).equals(actor.connectionId())), eq(managedTask));
+                org.mockito.Mockito.verifyNoMoreInteractions(approvals, managed);
+                return;
+            }
             if (model) {
                 assertTrue(output.contains("fixture model scenarios passed"), output);
                 output.lines().filter(line -> line.startsWith("Model fixture: ")).forEach(System.out::println);

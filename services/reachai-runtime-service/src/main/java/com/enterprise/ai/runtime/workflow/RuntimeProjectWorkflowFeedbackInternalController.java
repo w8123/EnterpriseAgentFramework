@@ -1,14 +1,9 @@
 package com.enterprise.ai.runtime.workflow;
 
-import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
-import com.enterprise.ai.runtime.internalauth.VerifiedInternalServiceAuth;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.StringUtils;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -16,8 +11,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.Map;
-import java.util.Objects;
 
 /**
  * Control-signed internal endpoints for Workflow execution feedback and SDK client OTLP span correlation.
@@ -25,7 +18,7 @@ import java.util.Objects;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/internal/runtime/project-workflows/executions/{executionId}")
-public class RuntimeProjectWorkflowFeedbackInternalController {
+public class RuntimeProjectWorkflowFeedbackInternalController extends ProjectWorkflowErrorResponses {
 
     private final RuntimeExecutionFeedbackService feedbackService;
 
@@ -34,7 +27,7 @@ public class RuntimeProjectWorkflowFeedbackInternalController {
             HttpServletRequest request,
             @PathVariable String executionId,
             @RequestBody(required = false) RuntimeExecutionFeedbackService.SubmitFeedbackRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -44,7 +37,7 @@ public class RuntimeProjectWorkflowFeedbackInternalController {
     @GetMapping("/feedback")
     public ResponseEntity<?> listFeedback(HttpServletRequest request,
                                           @PathVariable String executionId) {
-        String verifiedProject = requireVerifiedProject(request, null);
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, null);
         if (verifiedProject == null) {
             return unauthorized();
         }
@@ -56,43 +49,11 @@ public class RuntimeProjectWorkflowFeedbackInternalController {
             HttpServletRequest request,
             @PathVariable String executionId,
             @RequestBody(required = false) RuntimeExecutionFeedbackService.AppendClientSpansRequest body) {
-        String verifiedProject = requireVerifiedProject(request, body == null ? null : body.projectCode());
+        String verifiedProject = WorkflowProjectIdentity.projectOrPlatform(request, body == null ? null : body.projectCode());
         if (verifiedProject == null) {
             return unauthorized();
         }
         Long projectId = body == null ? null : body.projectId();
         return ResponseEntity.ok(feedbackService.appendClientSpans(verifiedProject, projectId, executionId, body));
-    }
-
-    @ExceptionHandler(RuntimeProjectWorkflowExecutionService.ExecutionException.class)
-    public ResponseEntity<Map<String, Object>> handleExecutionException(
-            RuntimeProjectWorkflowExecutionService.ExecutionException ex) {
-        return ResponseEntity.status(ex.status()).body(Map.of(
-                "success", false,
-                "code", ex.code(),
-                "message", ex.getMessage() == null ? ex.code() : ex.getMessage()));
-    }
-
-    private static String requireVerifiedProject(HttpServletRequest request, String expectedProjectCode) {
-        Object raw = request.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
-        if (!(raw instanceof VerifiedInternalServiceAuth auth)
-                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(auth.caller())
-                || (!InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(auth.identitySource())
-                        && !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(auth.identitySource()))
-                || !StringUtils.hasText(auth.identityTenantId())) {
-            return null;
-        }
-        String verifiedProject = auth.identityTenantId().trim();
-        if (StringUtils.hasText(expectedProjectCode) && !Objects.equals(verifiedProject, expectedProjectCode.trim())) {
-            return null;
-        }
-        return verifiedProject;
-    }
-
-    private static ResponseEntity<Map<String, Object>> unauthorized() {
-        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
-                "success", false,
-                "code", "RUNTIME_INTERNAL_AUTH_REQUIRED",
-                "message", "Internal project authentication required"));
     }
 }

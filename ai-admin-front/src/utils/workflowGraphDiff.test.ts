@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { runMatchesCurrentWorkflow } from './workflowRunOps'
 import { diffWorkflowGraphSpecs, formatDiffNodeType } from './workflowGraphDiff'
 
 describe('workflowGraphDiff', () => {
@@ -15,7 +16,7 @@ describe('workflowGraphDiff', () => {
         name: '智能分析',
         config: {
           modelInstanceId: 'qwen-plus',
-          systemPrompt: 'v1 prompt',
+          messages: [{ role: 'system', content: 'v1 prompt' }],
           outputFormat: 'text',
         },
       },
@@ -43,6 +44,38 @@ describe('workflowGraphDiff', () => {
     expect(diff.stats.totalChanges).toBe(0)
   })
 
+  it('counts graph-level changes separately and ignores object key order', () => {
+    const before = { ...baseSpec, conversationVariables: [{ name: 'count', type: 'integer', defaultValue: 0 }] }
+    const after = { ...baseSpec, conversationVariables: [{ name: 'count', type: 'integer', defaultValue: 1 }] }
+    const diff = diffWorkflowGraphSpecs(before, after)
+    expect(diff.hasChanges).toBe(true)
+    expect(diff.graphChanges).toEqual(['会话变量'])
+    expect(diff.stats).toMatchObject({ totalChanges: 1, graphChanges: 1, envChanges: 0 })
+    const schema = { type: 'object', properties: {} }
+    const target = { ...after, inputSchema: schema, stateSchema: { reducers: { items: 'append' } } }
+    expect(diffWorkflowGraphSpecs(after, target).graphChanges).toEqual(['输入结构', '状态结构'])
+    expect(diffWorkflowGraphSpecs(target, { ...target, inputSchema: { properties: {}, type: 'object' } }).hasChanges).toBe(false)
+  })
+
+  it('never lets a matching name or slug override a conflicting workflow identifier', () => {
+    const run = { traceId: 'trace', runType: 'WORKFLOW', entryType: 'DEBUG', status: 'COMPLETED',
+      workflowId: '1', workflowKeySlug: 'flow', workflowName: '订单' } as const
+    expect(runMatchesCurrentWorkflow(run, '2', '订单', 'flow')).toBe(false)
+    expect(runMatchesCurrentWorkflow(run, undefined, '订单', 'other')).toBe(false)
+    expect(runMatchesCurrentWorkflow(run, '1', '已改名', 'other')).toBe(true)
+    expect(runMatchesCurrentWorkflow(run, undefined, '已改名', 'flow')).toBe(true)
+  })
+
+  it('reports an obsolete copy as a change and compares the current evidence policy directly', () => {
+    const spec = (config: Record<string, unknown>) => ({
+      nodes: [{ id: 'kb', type: 'KNOWLEDGE_RETRIEVAL', config }], edges: [],
+    })
+    const flat = { knowledgeBaseCodes: ['policy'], evidencePolicy: 'REQUIRED' }
+    const old = spec({ knowledgeBaseGroupId: 'policy', evidencePolicy: null, knowledgeConfig: flat })
+    expect(diffWorkflowGraphSpecs(old, spec(flat)).hasChanges).toBe(true)
+    expect(diffWorkflowGraphSpecs(spec(flat), spec({ ...flat, evidencePolicy: 'OPTIONAL' })).hasChanges).toBe(true)
+  })
+
   it('detects added, removed, and semantically modified nodes, edges, and env vars', () => {
     const targetSpec = {
       schemaVersion: 2,
@@ -58,7 +91,7 @@ describe('workflowGraphDiff', () => {
           retry: { enabled: true, maxAttempts: 2, backoffMs: 500 },
           config: {
             modelInstanceId: 'qwen-max',
-            systemPrompt: 'v2 prompt',
+            messages: [{ role: 'system', content: 'v2 prompt' }],
             outputFormat: 'json',
             structuredOutput: true,
             visionEnabled: true,

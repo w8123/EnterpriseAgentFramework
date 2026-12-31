@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.store;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -33,16 +34,16 @@ class ControlProjectEntityStoreEntity {
     @TableField("index_text")
     private String indexText;
 
-    @TableField("embedding_json")
+    @TableField(value = "embedding_json", updateStrategy = FieldStrategy.ALWAYS)
     private String embeddingJson;
 
-    @TableField("embedding_model")
+    @TableField(value = "embedding_model", updateStrategy = FieldStrategy.ALWAYS)
     private String embeddingModel;
 
     @TableField("content_digest")
     private String contentDigest;
 
-    @TableField("expires_at")
+    @TableField(value = "expires_at", updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime expiresAt;
 
     @TableField("updated_by")

@@ -10,7 +10,7 @@ package com.enterprise.ai.pipeline;
  * <ol>
  *   <li>实现此接口</li>
  *   <li>注册为 Spring Bean</li>
- *   <li>在 pipeline 配置中引用步骤名称</li>
+ *   <li>在 PipelineImportServiceImpl 构造器中按执行顺序注入步骤</li>
  * </ol>
  */
 public interface PipelineStep {
@@ -24,7 +24,7 @@ public interface PipelineStep {
     void process(PipelineContext context);
 
     /**
-     * 返回步骤名称（用于日志与配置匹配）
+     * 返回步骤名称（用于日志和耗时记录）
      */
     String getName();
 }

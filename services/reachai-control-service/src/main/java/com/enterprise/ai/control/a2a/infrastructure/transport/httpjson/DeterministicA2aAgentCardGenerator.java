@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.infrastructure.transport.httpjson;
 
+import com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision;
 import com.enterprise.ai.control.a2a.application.port.A2aAgentCardGenerator;
 import com.enterprise.ai.control.a2a.domain.A2aAuthenticationMethod;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
@@ -47,7 +48,7 @@ public class DeterministicA2aAgentCardGenerator implements A2aAgentCardGenerator
                 List.of(new AgentInterface(
                         source.publicOrigin() + source.protocolBasePath(),
                         "HTTP+JSON",
-                        "1.0")),
+                        A2aPublicationRevision.PROTOCOL_VERSION)),
                 provider(source),
                 source.agentVersion().trim(),
                 trimToNull(source.documentationUrl()),
@@ -244,7 +245,7 @@ public class DeterministicA2aAgentCardGenerator implements A2aAgentCardGenerator
     private record SecurityRequirement(Map<String, ScopeList> schemes) {
     }
 
-    private record ScopeList(List<String> list) {
+    private record ScopeList(@JsonInclude(JsonInclude.Include.ALWAYS) List<String> list) {
     }
 
     private record SecurityContract(

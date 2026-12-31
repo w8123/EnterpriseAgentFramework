@@ -36,7 +36,7 @@ class ManagedExecutorPropertiesTest {
                                                 String profiles,
                                                 int concurrency) {
         return new ManagedExecutorProperties(
-                enabled, false, projects, profiles, concurrency,
+                enabled, false, projects, profiles, "CODEX", concurrency,
                 14_400, 90, 65_535, 100, 262_144, 1_048_576);
     }
 }

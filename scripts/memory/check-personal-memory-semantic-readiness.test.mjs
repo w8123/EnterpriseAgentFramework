@@ -84,3 +84,17 @@ test('missing actuator metrics never pass as zero', async () => {
   assert.ok(result.issues.includes('METRICS_MISSING'))
   assert.equal(result.missingMetrics.length, 9)
 })
+
+test('a missing VALUE, null, or numeric string cannot certify zero residual vectors', async () => {
+  for (const item of [{ statistic: 'COUNT', value: 0 }, { statistic: 'VALUE', value: null }, { statistic: 'VALUE', value: '0' }]) {
+    const valid = fetchFor(passingValues())
+    const result = await evaluateSemanticProjectionReadiness({
+      baseUrl: 'http://localhost/ai', nowEpochSeconds: NOW,
+      fetchImpl: url => url.pathname.endsWith('.unsafe_deleted_vectors')
+        ? { ok: true, json: async () => ({ measurements: [item] }) } : valid(url),
+    })
+    assert.equal(result.ready, false)
+    assert.equal(result.values.unsafeDeletedVectorCount, null)
+    assert.ok(result.issues.includes('METRICS_MISSING'))
+  }
+})

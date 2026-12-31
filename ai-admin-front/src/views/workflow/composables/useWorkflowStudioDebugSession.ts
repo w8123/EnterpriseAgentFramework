@@ -39,16 +39,8 @@ export function useWorkflowStudioDebugSession({
   const debugCreationKey = ref<string>()
   if (getCurrentScope()) onScopeDispose(() => { generation += 1 })
 
-  function discardLegacyReference() {
-    if (typeof window === 'undefined') return
-    try {
-      window.localStorage.removeItem(`workflow-studio-debug-session:${workflowId.value || workflowKeySlug.value || 'working-copy'}`)
-    } catch { /* A reference without an account owner is never adopted. */ }
-  }
-
   function rememberDebugSession(sessionId?: string) {
     if (!sessionId || !debugSessionScope.value || typeof window === 'undefined') return
-    discardLegacyReference()
     try { window.localStorage.setItem(debugSessionScope.value, sessionId) }
     catch { /* Debugging can continue without persistent browser storage. */ }
   }
@@ -120,7 +112,6 @@ export function useWorkflowStudioDebugSession({
     const currentGeneration = generation
     if (!scope) return
     const isCurrent = () => scope === debugSessionScope.value && generation === currentGeneration
-    discardLegacyReference()
     let sessionId: string | null = null
     try { sessionId = window.localStorage.getItem(scope) }
     catch { /* The in-memory creation reference still supports read-only recovery. */ }

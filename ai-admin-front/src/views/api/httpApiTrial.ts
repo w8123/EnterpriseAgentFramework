@@ -1,5 +1,5 @@
 import type { HttpApiConnection, HttpApiDetail, HttpApiInvocationOutcome, HttpApiParameter } from '@/types/httpApi'
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 
 export function buildHttpApiTrialParameters(parameters: HttpApiParameter[], draft: Record<string, string>) {
   const pathParams: Record<string, unknown> = {}
@@ -17,22 +17,37 @@ export function buildHttpApiTrialParameters(parameters: HttpApiParameter[], draf
     if (type === 'array' && parameter.location === 'QUERY') {
       // 多个值用英文逗号分隔，例如 芋道 createTime：2024-01-01 00:00:00,2024-12-31 23:59:59
       const itemType = (parameter.schema.items as { type?: string } | undefined)?.type
-      const items = raw.split(',').map(item => item.trim()).filter(Boolean)
+      const items = raw.split(',').map(item => item.trim())
+      if (items.some(item => !item)) {
+        errors[key] = '逗号之间的参数不能为空'
+        continue
+      }
       if (itemType === 'integer' || itemType === 'number') {
         if (items.some(item => !Number.isFinite(Number(item)) || (itemType === 'integer' && !Number.isSafeInteger(Number(item))))) {
           errors[key] = itemType === 'integer' ? '请输入用逗号分隔的整数' : '请输入用逗号分隔的数字'
           continue
         }
         value = items.map(Number)
-      } else if (itemType === 'boolean') value = items.map(item => item === 'true')
-      else value = items
+      } else if (itemType === 'boolean') {
+        if (items.some(item => item !== 'true' && item !== 'false')) {
+          errors[key] = '布尔值只能填写 true 或 false'
+          continue
+        }
+        value = items.map(item => item === 'true')
+      } else value = items
     } else if (type === 'integer' || type === 'number') {
       if (!Number.isFinite(Number(raw)) || (type === 'integer' && !Number.isSafeInteger(Number(raw)))) {
         errors[key] = type === 'integer' ? '请输入整数' : '请输入有效数字'
         continue
       }
       value = Number(raw)
-    } else if (type === 'boolean') value = raw === 'true'
+    } else if (type === 'boolean') {
+      if (raw !== 'true' && raw !== 'false') {
+        errors[key] = '布尔值只能填写 true 或 false'
+        continue
+      }
+      value = raw === 'true'
+    }
     if (parameter.location === 'PATH') pathParams[parameter.name] = value
     else if (parameter.location === 'QUERY') queryParams[parameter.name] = value
   }
@@ -63,17 +78,17 @@ export function httpApiTrialFailure(error: unknown, operation: 'invoke' | 'query
     : '暂未读到此调用记录；无法据此判断请求未发出，请稍后用同一 ID 查询'
 }
 
-export function httpApiBodyParameters(detail: HttpApiDetail | null): ToolParameter[] {
+export function httpApiBodyParameters(detail: HttpApiDetail | null): AssetParameter[] {
   const schema = detail?.acceptedContract?.requestBody?.schema
   if (!schema) return []
-  const field = (name: string, value: Record<string, unknown>, required: boolean): ToolParameter => ({
+  const field = (name: string, value: Record<string, unknown>, required: boolean): AssetParameter => ({
     name, type: String(value.type || (value.properties ? 'object' : '')), required,
     description: typeof value.description === 'string' ? value.description : '', location: 'body',
     metadata: { sensitive: value.format === 'password' || value.writeOnly === true
       || /password|passwd|secret|token|credential|authorization|cookie|private[-_]?key|api[-_]?key/i.test(name) },
     ...(value.properties || value.items ? { children: fields((value.type === 'array' ? value.items : value) as Record<string, unknown>) } : {}),
   })
-  const fields = (node: Record<string, unknown>): ToolParameter[] => {
+  const fields = (node: Record<string, unknown>): AssetParameter[] => {
     const required = Array.isArray(node?.required) ? node.required : []
     return Object.entries((node?.properties || {}) as Record<string, Record<string, unknown>>)
       .map(([name, value]) => field(name, value, required.includes(name)))

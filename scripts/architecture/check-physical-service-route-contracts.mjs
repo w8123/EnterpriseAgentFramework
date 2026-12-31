@@ -29,12 +29,6 @@ const retiredKnowledgeModelDeploymentFiles = [
   'deploy/Dockerfile.skills-service',
   'deploy/Dockerfile.model-service'
 ]
-const runtimeCompatRoot = 'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/compat'
-const runtimeMigratedControllerRoots = [
-  runtimeCompatRoot,
-  'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/api',
-  'services/reachai-runtime-service/src/main/java/com/enterprise/ai/runtime/interaction'
-]
 const physicalServiceConfigFiles = [
   'services/reachai-control-service/src/main/resources/application.yml',
   'services/reachai-runtime-service/src/main/resources/application.yml',
@@ -201,35 +195,6 @@ const mainlineDocUnmigratedDisabledResponsePatterns = [
     targetRoot: 'unmigrated public routes must be owned by a service or deleted'
   }
 ]
-const allowedRuntimeLegacyBridgeFiles = new Set()
-const allowedRuntimeLegacyBridgeMethods = new Map()
-const migratedRuntimeMethods = new Map([
-  ['RuntimeHumanApprovalController.java', ['humanApprovals', 'submitHumanApproval', 'cancelHumanApproval']],
-  ['RuntimeChatCompatibilityController.java', ['chat', 'chatStream', 'clearSession']],
-  ['RuntimeCapabilityExecutionCompatibilityController.java', ['executeTool', 'executeComposition', 'resumeInteraction']],
-  ['RuntimeDebugSessionCompatibilityController.java', ['create', 'get', 'submit', 'cancel']],
-  ['RuntimePublicController.java', ['executeAgent', 'executeAgentDetailed', 'runOpsReplay']],
-  ['RuntimeWorkflowAiCodingCompatibilityController.java', [
-    'create',
-    'context',
-    'validate',
-    'patch',
-    'run',
-    'versions',
-    'publish',
-    'runs',
-    'runDetail',
-    'pageAssistantCatalog',
-    'validatePageAssistant',
-    'smokeTestPageAssistant'
-  ]],
-  ['RuntimeWorkflowCompatibilityController.java', [
-    'debugWorkflowNode',
-    'debugWorkflowRun',
-    'generateWorkflowStudioDraft',
-    'editWorkflowStudioDraft'
-  ]]
-])
 const migratedCapabilityRoutes = [
   { method: 'POST', path: '/api/registry/projects/register' },
   { method: 'GET', path: '/api/registry/projects/{projectCode}/instances' },
@@ -252,16 +217,9 @@ const migratedCapabilityRoutes = [
   { method: 'PUT', path: '/api/scan-projects/{id}' },
   { method: 'PATCH', path: '/api/scan-projects/{id}/registry-credential' },
   { method: 'POST', path: '/api/scan-projects/{id}/sdk-access-check' },
-  { method: 'DELETE', path: '/api/scan-projects/{id}' },
+  { method: 'POST', path: '/internal/capability/project-removal', facade: { method: 'DELETE', path: '/api/scan-projects/{id}' } },
   { method: 'POST', path: '/api/scan-projects/{id}/rescan' },
-  { method: 'GET', path: '/api/scan-projects/{id}/operation-blockers' },
-  { method: 'GET', path: '/internal/capability/business-capabilities/projects/{projectId}/classification/{subjectType}' },
-  { method: 'GET', path: '/internal/capability/business-capabilities/projects/{projectId}/groups' },
-  { method: 'POST', path: '/internal/capability/business-capabilities/projects/{projectId}/groups' },
-  { method: 'PUT', path: '/internal/capability/business-capabilities/projects/{projectId}/groups/{groupId}' },
-  { method: 'GET', path: '/internal/capability/business-capabilities/projects/{projectId}/subjects/{subjectType}/{subjectId}/classification' },
-  { method: 'PUT', path: '/internal/capability/business-capabilities/projects/{projectId}/classification/{subjectType}' },
-  { method: 'GET', path: '/internal/capability/business-capabilities/projects/{projectId}/classification/{subjectType}/assignments' }
+  { method: 'GET', path: '/api/scan-projects/{id}/operation-blockers' }
 ]
 
 function exists(rel) {
@@ -491,83 +449,6 @@ function routeCoveredByControl(controlRoutes, route) {
   return controlRoutes.some((controlRoute) => methodMatches(controlRoute, route) && pathMatches(controlRoute, route))
 }
 
-function isCapabilityOwnedPublicRoute(route) {
-  const path = route.path
-  const capabilityRegistryRoute = path.startsWith('/api/registry/') &&
-      !/^\/api\/registry\/projects\/[^/]+\/(?:agent-graphs|agents|workflow-run-events)(\/|$)/.test(path) &&
-      !/^\/api\/registry\/projects\/[^/]+\/pages(\/|$)/.test(path)
-  return capabilityRegistryRoute ||
-      path === '/api/capabilities' ||
-      path.startsWith('/api/capabilities/') ||
-      path === '/api/tools' ||
-      path.startsWith('/api/tools/') ||
-      path === '/api/compositions' ||
-      path.startsWith('/api/compositions/') ||
-      path === '/api/api-graph' ||
-      path.startsWith('/api/api-graph/') ||
-      path === '/api/business-capabilities' ||
-      path.startsWith('/api/business-capabilities/') ||
-      path === '/api/skill-mining' ||
-      path.startsWith('/api/skill-mining/') ||
-      path === '/api/capability-mining' ||
-      path.startsWith('/api/capability-mining/') ||
-      path === '/api/scan-projects' ||
-      path.startsWith('/api/scan-projects/') ||
-      path === '/api/scan-modules' ||
-      path.startsWith('/api/scan-modules/') ||
-      path === '/api/semantic-docs' ||
-      path.startsWith('/api/semantic-docs/')
-}
-
-function isPlatformControlOwnedPublicRoute(route) {
-  const path = route.path
-  return path === '/api/platform' ||
-      path.startsWith('/api/platform/') ||
-      path === '/api/embed' ||
-      path.startsWith('/api/embed/') ||
-      path === '/embed' ||
-      path.startsWith('/embed/') ||
-      path === '/api/mcp' ||
-      path.startsWith('/api/mcp/') ||
-      path === '/mcp' ||
-      path.startsWith('/mcp/') ||
-      path === '/api/admin/a2a' ||
-      path.startsWith('/api/admin/a2a/') ||
-      path === '/a2a' ||
-      path.startsWith('/a2a/') ||
-      path === '/gateway' ||
-      path.startsWith('/gateway/') ||
-      path === '/api/ai-assist' ||
-      path.startsWith('/api/ai-assist/') ||
-      path === '/api/ai-coding' ||
-      path.startsWith('/api/ai-coding/') ||
-      path === '/api/me' ||
-      path.startsWith('/api/me/') ||
-      path === '/api/compliance' ||
-      path.startsWith('/api/compliance/') ||
-      path === '/api/runtime-user-mappings' ||
-      path.startsWith('/api/runtime-user-mappings/') ||
-      path === '/api/market' ||
-      path.startsWith('/api/market/') ||
-      path === '/api/tool-acl' ||
-      path.startsWith('/api/tool-acl/') ||
-      path === '/api/trace-center' ||
-      path.startsWith('/api/trace-center/') ||
-      path === '/api/slot-dict' ||
-      path.startsWith('/api/slot-dict/') ||
-      path === '/api/slot-extractors' ||
-      path.startsWith('/api/slot-extractors/') ||
-      path === '/api/slot-extract-logs' ||
-      path.startsWith('/api/slot-extract-logs/') ||
-      path === '/api/slot-bindings' ||
-      path.startsWith('/api/slot-bindings/') ||
-      path === '/api/runtime/evals' ||
-      path.startsWith('/api/runtime/evals/') ||
-      path === '/api/v1/agents' ||
-      path.startsWith('/api/v1/agents/') ||
-      /^\/api\/registry\/projects\/[^/]+\/pages(\/|$)/.test(path)
-}
-
 function isCapabilityLegacyProxyFile(file) {
   return file.endsWith('/com/enterprise/ai/capability/compat/CapabilityLegacyCompatibilityProxyController.java')
 }
@@ -584,43 +465,6 @@ function usesRuntimeLegacyProxyGateway(file) {
   const text = read(file)
   return text.includes('RuntimeLegacyProxyGateway') ||
       text.includes('legacyProxyGateway')
-}
-
-function fileName(file) {
-  return file.split('/').pop()
-}
-
-function methodBody(text, methodName) {
-  const signature = new RegExp(`\\b${methodName}\\s*\\(`)
-  const match = signature.exec(text)
-  if (!match) {
-    return ''
-  }
-  const open = text.indexOf('{', match.index)
-  if (open < 0) {
-    return ''
-  }
-  let depth = 0
-  for (let i = open; i < text.length; i++) {
-    const ch = text[i]
-    if (ch === '{') {
-      depth++
-    } else if (ch === '}') {
-      depth--
-      if (depth === 0) {
-        return text.slice(open, i + 1)
-      }
-    }
-  }
-  return text.slice(open)
-}
-
-function methodUsesRuntimeLegacyBridge(file, methodName) {
-  const body = methodBody(read(file), methodName)
-  return body.includes('legacyProxyGateway.proxy(') ||
-      body.includes('X-ReachAI-Runtime-Legacy-Proxy') ||
-      body.includes('services.legacy-agent-service.url') ||
-      body.includes('LEGACY_AGENT_SERVICE_URL')
 }
 
 function methodBodies(text) {
@@ -695,6 +539,16 @@ const controlPublicRoutes = exists(controlServiceRoot)
   ? collectRoutes(walk(controlServiceRoot).filter((file) => !isControlClientFile(file)))
   : []
 
+// Control builds the signed command from the authorized scope. Require the
+// actual public facades and keep the raw sample/command endpoints private.
+const evolutionFacades = new Map([
+  ['POST /api/flow-evolution/experience/list', [{ method: 'GET', path: '/api/flow-evolution/experience' }]],
+  ['POST /api/flow-evolution/experience/review', [{ method: 'POST', path: '/api/flow-evolution/experience/{id}/review' }]],
+  ['POST /api/flow-evolution/sop/save-reviewed-draft', [{ method: 'POST', path: '/api/flow-evolution/sop/apply' }]],
+  ['POST /api/flow-evolution/projects/{projectCode}/sop-samples',
+    ['preview', 'analyze', 'effects', 'apply'].map(action => ({ method: 'POST', path: '/api/flow-evolution/sop/' + action }))]
+])
+
 if (exists(controlServiceRoot)) {
   if (exists(retiredControlGenericLegacyFile)) {
     report('control generic legacy catch-all must stay retired', [{
@@ -714,7 +568,13 @@ if (exists(controlServiceRoot)) {
 
   for (const [service, clientRoots] of Object.entries(controlClientRoots)) {
     const clientRoutes = collectRoutes(clientRoots.filter(exists).flatMap(walk)).filter(isPublicRoute)
+    const facades = service === 'runtime' ? evolutionFacades : new Map()
+    const exposed = clientRoutes.filter(route => facades.has(routeKey(route)) && routeCoveredByControl(controlPublicRoutes, route))
+    report('signed evolution commands must stay internal', exposed.map(route => ({
+      key: routeKey(route), clientFile: route.file, targetRoot: controlServiceRoot
+    })))
     const issues = clientRoutes
+      .flatMap(route => facades.get(routeKey(route))?.map(facade => ({ ...route, ...facade })) ?? [route])
       .filter((route) => !routeCoveredByControl(controlPublicRoutes, route))
       .map((route) => ({
         key: routeKey(route),
@@ -865,8 +725,11 @@ const migratedCapabilityIssues = migratedCapabilityRoutes
     targetRoot: 'migrated Capability route implementation'
   }))
 report('migrated Capability route must have a real implementation', migratedCapabilityIssues)
+report('project removal must go through the signed Control decision', concreteCapabilityRoutes
+  .filter(route => route.method === 'DELETE' && route.path === '/api/scan-projects/{id}')
+  .map(route => ({ key: routeKey(route), targetRoot: 'POST /internal/capability/project-removal' })))
 const catalogPublicFacadeIssues = migratedCapabilityRoutes.filter(route => route.path.startsWith('/internal/capability/'))
-  .map(route => ({ ...route, path: route.path.replace('/internal/capability/', '/api/') }))
+  .map(route => route.facade ?? ({ ...route, path: route.path.replace('/internal/capability/', '/api/') }))
   .filter(route => !routeCoveredByControl(controlPublicRoutes, route))
   .map(route => ({ key: routeKey(route), targetRoot: 'project-authorized Control catalog facade' }))
 report('typed catalog public route must have a Control facade', catalogPublicFacadeIssues)
@@ -899,14 +762,15 @@ report('retired unused catalog routes must stay deleted', [...concreteCapability
   .filter(route => retiredUnusedCatalogRoutes.some(retired => (route.method === 'ANY' || route.method === retired.method)
     && route.path.replace(/\{[^/{}]+\}/g, '{}') === retired.path))
   .map(route => ({ key: routeKey(route), sourceFile: route.file, targetRoot: 'unused catalog route retirement' })))
-const retiredClassificationMergePaths = [
-  '/internal/capability/business-capabilities/projects/{}/groups/merge',
-  '/api/business-capabilities/projects/{}/groups/merge'
+const retiredCatalogPaths = [
+  /^\/internal\/capability\/projects\/by-id\/[^/]+\/capability-labels(?:\/|$)/,
+  /^\/(?:api|internal\/capability)\/business-capabilities\/projects\/[^/]+\/(?:groups|classification|assignments|subjects\/[^/]+\/[^/]+\/classification)(?:\/|$)/,
+  /^\/(?:api|internal\/capability)\/api-market\/integrations(?:\/|$)/,
+  /^\/api\/(?:skill-mining|capability-mining|compositions)(?:\/|$)/
 ]
-report('retired business classification merge routes must stay deleted', [...concreteCapabilityRoutes, ...controlPublicRoutes]
-  .filter(route => (route.method === 'ANY' || route.method === 'POST')
-    && retiredClassificationMergePaths.includes(route.path.replace(/\{[^/{}]+\}/g, '{}')))
-  .map(route => ({ key: routeKey(route), sourceFile: route.file, targetRoot: 'classification merge retirement' })))
+report('retired catalog routes must stay deleted', [...capabilityRoutes, ...controlPublicRoutes]
+  .filter(route => retiredCatalogPaths.some(pattern => pattern.test(route.path)))
+  .map(route => ({ key: routeKey(route), sourceFile: route.file, targetRoot: 'current project modules and market operations' })))
 report('retired duplicate semantic and group routes must stay deleted', concreteCapabilityRoutes
   .filter(route => retiredAdjunctRoutes.some(retired => (route.method === 'ANY' || route.method === retired.method)
     && route.path.replace(/\{[^/{}]+\}/g, '{}') === retired.path))
@@ -936,92 +800,26 @@ const retiredScanMaintenanceIssues = [
   }))
 report('retired independent scan asset maintenance route must stay deleted', retiredScanMaintenanceIssues)
 
-const aiAgentRoot = 'ai-agent-service/src/main/java'
-if (exists(aiAgentRoot)) {
-  const aiAgentPublicRoutes = collectRoutes(walk(aiAgentRoot)).filter(isPublicRoute)
-  const issues = aiAgentPublicRoutes
-    .filter((route) => !routeCoveredByControl(controlPublicRoutes, route))
-    .map((route) => ({
-      key: routeKey(route),
-      sourceFile: route.file,
-      targetRoot: controlServiceRoot
-    }))
-  report('ai-agent-service public route must be owned by reachai-control-service', issues)
-
-  const capabilityIssues = aiAgentPublicRoutes
-    .filter(isCapabilityOwnedPublicRoute)
-    .filter((route) => !routeCoveredByControl(capabilityRoutes, route))
-    .map((route) => ({
-      key: routeKey(route),
-      sourceFile: route.file,
-      targetRoot: serviceRoots.capability
-    }))
-  report('capability public route must be owned by reachai-capability-service', capabilityIssues)
-
-  const platformIssues = aiAgentPublicRoutes
-    .filter(isPlatformControlOwnedPublicRoute)
-    .filter((route) => !routeCoveredByControl(controlPublicRoutes, route))
-    .map((route) => ({
-      key: routeKey(route),
-      sourceFile: route.file,
-      targetRoot: controlServiceRoot
-    }))
-  report('platform-control public route must be explicitly owned by reachai-control-service', platformIssues)
+const retiredAgentRoot = 'ai-agent-service/src/main/java'
+if (exists(retiredAgentRoot)) {
+  report('retired ai-agent-service source must stay deleted', [{
+    key: retiredAgentRoot,
+    targetRoot: 'current physical services'
+  }])
 }
 
-if (exists(runtimeCompatRoot)) {
-  const runtimeLegacyProxyGatewayIssues = walk(runtimeCompatRoot)
-    .filter(usesRuntimeLegacyProxyGateway)
-    .map((file) => ({
-      key: file,
-      sourceFile: file,
-      targetRoot: 'retired Runtime legacy proxy gateway'
-    }))
-  report('runtime legacy proxy gateway must not be used by physical service', runtimeLegacyProxyGatewayIssues)
-
-  const issues = walk(runtimeCompatRoot)
-    .filter(hasRuntimeLegacyBridgeMarker)
-    .filter((file) => !allowedRuntimeLegacyBridgeFiles.has(fileName(file)))
-    .map((file) => ({
-      key: file,
-      sourceFile: file,
-      targetRoot: 'runtime legacy bridge allowlist'
-    }))
-  report('runtime legacy bridge must stay on explicit migration allowlist', issues)
-
-  const undocumentedBridgeMethodIssues = walk(runtimeCompatRoot)
-    .filter(hasRuntimeLegacyBridgeMarker)
-    .filter((file) => fileName(file) !== 'RuntimeLegacyProxyGateway.java')
-    .flatMap((file) => {
-      const allowedMethods = new Set(allowedRuntimeLegacyBridgeMethods.get(fileName(file)) ?? [])
-      return runtimeLegacyBridgeMethods(file)
-        .filter((method) => !allowedMethods.has(method.name))
-        .map((method) => ({
-          key: `${file}#${method.name}`,
-          sourceFile: file,
-          targetRoot: 'runtime legacy bridge migration backlog'
-        }))
-    })
-  report('runtime legacy bridge method must be on explicit migration backlog', undocumentedBridgeMethodIssues)
-}
-
-const migratedMethodIssues = runtimeMigratedControllerRoots
-  .filter(exists)
-  .flatMap(walk)
-  .flatMap((file) => {
-    const methods = migratedRuntimeMethods.get(fileName(file))
-    if (!methods) {
-      return []
-    }
-    return methods
-      .filter((methodName) => methodUsesRuntimeLegacyBridge(file, methodName))
-      .map((methodName) => ({
-        key: `${file}#${methodName}`,
-        sourceFile: file,
-        targetRoot: 'migrated runtime route implementation'
-      }))
-  })
-report('migrated Runtime route must not use legacy bridge', migratedMethodIssues)
+// Check every Runtime package. A controller rename must never bypass the bridge ban.
+const runtimeFiles = walk(serviceRoots.runtime)
+report('runtime legacy proxy gateway must not be used by physical service', runtimeFiles
+  .filter(usesRuntimeLegacyProxyGateway)
+  .map(file => ({ key: file, sourceFile: file, targetRoot: 'Runtime implementation' })))
+report('migrated Runtime route must not use legacy bridge', runtimeFiles
+  .filter(hasRuntimeLegacyBridgeMarker)
+  .map(file => ({
+    key: [file, ...runtimeLegacyBridgeMethods(file).map(method => method.name)].join('#'),
+    sourceFile: file,
+    targetRoot: 'Runtime implementation'
+  })))
 
 if (failures > 0) {
   console.error(`\nphysical service route contract check failed: ${failures} issue(s)`)

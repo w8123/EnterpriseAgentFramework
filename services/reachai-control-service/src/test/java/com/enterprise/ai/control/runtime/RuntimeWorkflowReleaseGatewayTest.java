@@ -28,6 +28,19 @@ class RuntimeWorkflowReleaseGatewayTest {
             client, new InternalServiceAuthSigner(SECRET), json);
 
     @Test
+    void rejectsRolloutBeforeSigningOrForwardingAnyRelease() {
+        for (Integer value : new Integer[]{null, 0, 10, 100}) {
+            var request = new java.util.HashMap<String, Object>();
+            request.put("rolloutPercent", value);
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> gateway.publish("wf-orders", request, session())).getStatusCode().value());
+            assertEquals(400, assertThrows(ResponseStatusException.class,
+                    () -> gateway.rollback("wf-orders", 1L, request, session())).getStatusCode().value());
+        }
+        verifyNoInteractions(client);
+    }
+
+    @Test
     void callerCannotChoosePublisherAndSignatureCoversTheExactCommand() throws Exception {
         gateway.publish("wf-orders", Map.of("version", "v1", "baseRevision", "seen-revision",
                 "publishedBy", "someone-else", "operator", "forged"), session());

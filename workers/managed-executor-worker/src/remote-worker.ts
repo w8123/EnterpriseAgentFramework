@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { APPROVAL_TIMEOUT_MS, APPROVAL_WAIT_BUDGET_MS } from './execution-budget.js';
 import { RuntimeApprovalBroker } from './approval.js';
 import {
   executeManagedJob,
@@ -38,7 +39,7 @@ export interface RemoteWorkerConfig {
   modelRelayHost?: string;
   modelRelayPort?: number;
   modelRelayBaseUrl?: string;
-  expectedProvider?: 'CODEX' | 'OPENCODE';
+  expectedProvider: 'CODEX' | 'OPENCODE';
   openCodeBinary?: string;
   allowPlaintextLoopback?: boolean;
   allowPlaintextInternal?: boolean;
@@ -53,7 +54,7 @@ export interface RemoteRuntimePort {
   uploadArtifact(options: Parameters<ManagedRuntimeClient['uploadArtifact']>[0]): Promise<RuntimeArtifactUploadV1>;
   complete(
     outcome: 'SUCCEEDED' | 'FAILED' | 'CANCELLED',
-    options?: { errorCode?: string; errorMessage?: string; artifacts?: RuntimeArtifactDescriptorV1[] },
+    options?: { errorCode?: string; artifacts?: RuntimeArtifactDescriptorV1[] },
   ): Promise<RuntimeWorkerMutationV1>;
 }
 
@@ -124,11 +125,10 @@ export async function loadRemoteWorkerConfig(
   if (codexHome && isSameOrDescendant(codexHome, workspaceRoot)) {
     throw new Error('CODEX_HOME must be outside the workspace');
   }
-  const rawProvider = environment.REACHAI_MANAGED_EXECUTOR_PROVIDER?.trim().toUpperCase();
-  if (rawProvider && !['CODEX', 'OPENCODE'].includes(rawProvider)) {
+  const expectedProvider = environment.REACHAI_MANAGED_EXECUTOR_PROVIDER?.trim().toUpperCase();
+  if (expectedProvider !== 'CODEX' && expectedProvider !== 'OPENCODE') {
     throw new Error('REACHAI_MANAGED_EXECUTOR_PROVIDER is unsupported');
   }
-  const expectedProvider = rawProvider as RemoteWorkerConfig['expectedProvider'];
   const modelRelayBaseUrl = environment.REACHAI_MODEL_RELAY_BASE_URL?.trim() || undefined;
   const openCodeBinary = environment.REACHAI_OPENCODE_BINARY?.trim() || undefined;
   return {
@@ -146,7 +146,7 @@ export async function loadRemoteWorkerConfig(
     ...(modelRelayHost ? { modelRelayHost } : {}),
     ...(modelRelayPort ? { modelRelayPort } : {}),
     ...(modelRelayBaseUrl ? { modelRelayBaseUrl } : {}),
-    ...(expectedProvider ? { expectedProvider } : {}),
+    expectedProvider,
     ...(openCodeBinary ? { openCodeBinary } : {}),
     ...(environment.REACHAI_RUNTIME_ALLOW_PLAINTEXT_LOOPBACK === 'true'
       ? { allowPlaintextLoopback: true } : {}),
@@ -177,7 +177,24 @@ export async function runRemoteWorker(
   };
   const eventSink: ManagedEventSink = {
     async emit(event) {
-      await client.appendEvents([event]);
+      const receipt = await client.appendEvents([event]);
+      if (receipt.cancelRequested || receipt.status === 'CANCELLING') {
+        executionAbort.abort(new Error('Managed Executor cancellation requested'));
+        throw executionAbort.signal.reason;
+      }
+      if (event.type !== 'APPROVAL_REQUESTED' && event.type !== 'APPROVAL_RESOLVED') return;
+      const expectedStatus = event.type === 'APPROVAL_REQUESTED' ? 'WAITING_APPROVAL' : 'RUNNING';
+      if (receipt.executionId !== event.executionId || receipt.lastEventSequence !== event.sequence
+          || receipt.status !== expectedStatus || receipt.cancelRequested !== false || !receipt.leaseExpiresAt) {
+        throw new Error('Runtime did not acknowledge the approval event');
+      }
+      if (event.type === 'APPROVAL_REQUESTED') {
+        const { approvalRemainingMs } = receipt;
+        if (approvalRemainingMs == null || !Number.isSafeInteger(approvalRemainingMs) || approvalRemainingMs < 0) {
+          throw new Error('Runtime did not acknowledge the approval deadline');
+        }
+        return { approvalRemainingMs };
+      }
     },
   };
 
@@ -193,14 +210,12 @@ export async function runRemoteWorker(
       await stopMonitor();
       return client.complete('CANCELLED', {
         errorCode: 'MANAGED_EXECUTION_CANCELLED',
-        errorMessage: 'Managed Executor execution cancelled',
       });
     }
     if (result.exitCode !== 0 || result.summary.outcome !== 'SUCCEEDED') {
       await stopMonitor();
       return client.complete('FAILED', {
         errorCode: 'MANAGED_EXECUTION_WORKER_FAILED',
-        errorMessage: 'Managed Executor worker failed',
       });
     }
 
@@ -209,7 +224,6 @@ export async function runRemoteWorker(
     if (executionAbort.signal.aborted) {
       return client.complete('CANCELLED', {
         errorCode: 'MANAGED_EXECUTION_CANCELLED',
-        errorMessage: 'Managed Executor execution cancelled',
       });
     }
     const completed = await client.complete('SUCCEEDED', { artifacts });
@@ -401,6 +415,7 @@ async function createJob(config: RemoteWorkerConfig, claim: RuntimeWorkerClaimV1
         : {})),
     maxWallTimeMs: claim.maxWallTimeMs,
     approvalTimeoutMs: claim.approvalTimeoutMs,
+    approvalWaitBudgetMs: claim.approvalWaitBudgetMs,
   }, null, 2)}\n`, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
   return loadManagedExecutorJob(configFile);
 }
@@ -416,8 +431,12 @@ async function monitorRuntime(
   while (!monitorSignal.aborted && !executionAbort.signal.aborted) {
     try {
       const heartbeat = await client.heartbeat();
-      if (heartbeat.cancelRequested) {
+      if (heartbeat.cancelRequested || heartbeat.status === 'CANCELLING') {
         executionAbort.abort(new Error('Managed Executor cancellation requested'));
+        return;
+      }
+      if (!heartbeat.leaseExpiresAt || ['CANCELLED', 'FAILED', 'TIMED_OUT'].includes(heartbeat.status)) {
+        executionAbort.abort(new Error('Managed Executor Runtime lease lost'));
         return;
       }
       const batch = await client.commands(cursor);
@@ -498,7 +517,12 @@ function validateClaim(config: RemoteWorkerConfig, claim: RuntimeWorkerClaimV1):
       || sha256(Buffer.from(claim.objective, 'utf8')) !== claim.objectiveSha256
       || !['ANALYZE_READONLY', 'WORKSPACE_PATCH'].includes(claim.workspaceProfile)
       || !['CODEX', 'OPENCODE'].includes(claim.executorProvider)
-      || (config.expectedProvider && claim.executorProvider !== config.expectedProvider)) {
+      || claim.executorProvider !== config.expectedProvider
+      || !Number.isSafeInteger(claim.maxWallTimeMs) || claim.maxWallTimeMs < 60_000 || claim.maxWallTimeMs > 14_400_000
+      || !Number.isSafeInteger(claim.approvalTimeoutMs) || claim.approvalTimeoutMs < 30_000
+      || claim.approvalTimeoutMs > APPROVAL_TIMEOUT_MS
+      || !Number.isSafeInteger(claim.approvalWaitBudgetMs) || claim.approvalWaitBudgetMs < 0
+      || claim.approvalWaitBudgetMs > (claim.executorProvider === 'CODEX' ? APPROVAL_WAIT_BUDGET_MS : 0)) {
     throw new Error('Runtime returned an invalid Managed Executor claim');
   }
 }

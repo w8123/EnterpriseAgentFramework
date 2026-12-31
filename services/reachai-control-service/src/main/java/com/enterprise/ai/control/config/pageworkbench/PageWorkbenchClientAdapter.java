@@ -2,6 +2,7 @@ package com.enterprise.ai.control.config.pageworkbench;
 
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
 import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageActionReferenceView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PublishedWorkflowView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowDeliveryView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowEngineeringDraftView;
@@ -91,6 +92,14 @@ public class PageWorkbenchClientAdapter implements
             String projectCode,
             String pageKey) {
         return runtimeClient.pageWorkbenchPublished(projectCode, pageKey);
+    }
+
+    @Override
+    public ResponseEntity<List<PageActionReferenceView>> pageWorkbenchActionReferences(
+            String projectCode,
+            String pageKey,
+            String actionKey) {
+        return runtimeClient.pageWorkbenchActionReferences(projectCode, pageKey, actionKey);
     }
 
     @Override

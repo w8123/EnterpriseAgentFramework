@@ -23,8 +23,6 @@ final class Capability
     public $requiredRoles;
     /** @var bool */
     public $businessIdentityRequired;
-    /** @var bool */
-    public $businessIndexResolver;
 
     /**
      * @param array<string, mixed> $registration
@@ -41,8 +39,7 @@ final class Capability
         array $plan,
         ?array $result,
         array $requiredRoles,
-        bool $businessIdentityRequired,
-        bool $businessIndexResolver
+        bool $businessIdentityRequired
     ) {
         $this->name = $name;
         $this->handler = $handler;
@@ -52,7 +49,6 @@ final class Capability
         $this->result = $result;
         $this->requiredRoles = $requiredRoles;
         $this->businessIdentityRequired = $businessIdentityRequired;
-        $this->businessIndexResolver = $businessIndexResolver;
     }
 
     /** @return array<string, mixed> */
@@ -69,18 +65,10 @@ final class Capability
      */
     public function bind($values): array
     {
-        if ($values instanceof \stdClass && $this->businessIndexResolver && !property_exists($values, 'request')) {
-            $wrapped = new \stdClass();
-            $wrapped->request = $values;
-            $values = $wrapped;
-        }
         if (!$values instanceof \stdClass) {
             throw new \InvalidArgumentException('capability input must be a JSON object');
         }
         $converted = Schema::coerceObject($this->parameters, $values, 'input');
-        if ($this->businessIndexResolver) {
-            return [BusinessIndexRequest::fromArray($converted['request'])];
-        }
         $arguments = [];
         foreach ($this->plan as $step) {
             $wire = $step['wire'];

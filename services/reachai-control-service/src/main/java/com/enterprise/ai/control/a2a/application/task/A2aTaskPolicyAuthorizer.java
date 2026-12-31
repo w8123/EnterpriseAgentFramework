@@ -112,25 +112,8 @@ public class A2aTaskPolicyAuthorizer {
     }
 
     private boolean supports(List<String> supported, String requested) {
-        if (requested == null || requested.isBlank() || supported == null) {
-            return false;
-        }
-        String normalized = requested.trim().toLowerCase(java.util.Locale.ROOT);
-        for (String candidate : supported) {
-            if (candidate == null) {
-                continue;
-            }
-            String allowed = candidate.trim().toLowerCase(java.util.Locale.ROOT);
-            if ("*/*".equals(allowed) || allowed.equals(normalized)) {
-                return true;
-            }
-            int slash = allowed.indexOf('/');
-            if (slash > 0 && allowed.endsWith("/*")
-                    && normalized.startsWith(allowed.substring(0, slash + 1))) {
-                return true;
-            }
-        }
-        return false;
+        return requested != null && !requested.isBlank() && supported != null
+                && supported.stream().anyMatch(requested.trim()::equalsIgnoreCase);
     }
 
     private void requireAllowed(Set<String> allowlist, String value, String code, String detail) {

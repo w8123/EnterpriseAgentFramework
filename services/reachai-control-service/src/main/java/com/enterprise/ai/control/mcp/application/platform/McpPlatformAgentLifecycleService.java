@@ -82,12 +82,13 @@ public class McpPlatformAgentLifecycleService {
         if (agentId == null || !agentId.matches("[A-Za-z0-9_.:-]{1,128}")) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         var response = reads.getAgent(actor.session(), agentId);
         if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
+            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE
+                    : response.getStatusCode().is2xxSuccessful() ? HttpStatus.BAD_GATEWAY : response.getStatusCode());
         }
-        JsonNode root = json.valueToTree(response.getBody());
-        JsonNode agent = root.has("data") && root.path("data").isObject() ? root.path("data") : root;
-        if (!agentId.equals(agent.path("id").asText())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
-        boolean enabled = agent.path("enabled").asBoolean(true);
+        JsonNode agent = json.valueToTree(response.getBody());
+        if (!agentId.equals(agent.path("id").textValue())) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        if (!agent.path("enabled").isBoolean()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY);
+        boolean enabled = agent.path("enabled").booleanValue();
         if (change == Change.ENABLE && enabled || change == Change.DISABLE && !enabled) throw changed();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("contractVersion", 1); result.put("operation", change.name()); result.put("agentId", agentId);

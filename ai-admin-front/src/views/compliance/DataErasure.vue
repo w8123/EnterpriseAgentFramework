@@ -9,7 +9,7 @@
       description="发起跨服务数据擦除请求，跟踪执行结果与审计证明。"
     >
       <template #actions>
-        <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="refreshing" :disabled="!currentRequest" @click="refreshCurrent(true)">刷新状态</LiquidGlassButton>
+        <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="refreshing" :disabled="!currentRequest || attesting || retrying" @click="refreshCurrent(true)">刷新状态</LiquidGlassButton>
       </template>
     </PageHeader>
 
@@ -17,44 +17,44 @@
       v-if="!canManage"
       source="wallpaper"
       type="error"
-      title="当前账号没有 context:memory:erasure:manage 权限"
-      description="只有获得独立全局权限的平台管理员才能创建、重试或提交擦除证据；后端会再次强制校验。"
+      title="当前账号没有跨域数据擦除管理权限"
+      description="只有获得独立全局数据擦除权限的平台管理员才能创建、重试或提交擦除证据；后端会再次强制校验。"
     />
     <LiquidGlassNotice
       v-else
       source="wallpaper"
       type="warning"
       title="这是跨域永久操作，不等同于“我的记忆”自助清空"
-      description="原始 Runtime 用户标识只通过请求体提交，自动域完成后即从编排记录擦除。Legal Hold 不会被绕过；业务源与备份必须由各自 owner 出具证据。"
+      description="原始运行用户标识仅通过请求体提交，自动域完成后即从编排记录中抹除。诉讼保全（Legal Hold）不会被绕过；业务源系统与备份到期需由各自责任方出具证据。"
     />
 
     <section class="workspace-grid">
       <LiquidGlassCard source="wallpaper" aria-labelledby="erasure-create-title">
         <header class="section-head">
           <h2 id="erasure-create-title">创建擦除请求</h2>
-          <p>提交后自动域立即开始处理，人工域等待各 owner 出具证据。</p>
+          <p>提交后自动域立即开始处理，人工核验域等待各责任方出具证据。</p>
         </header>
         <el-form label-position="top" :disabled="!canManage || creating">
           <div class="form-grid">
             <el-form-item label="租户 ID" required>
               <el-input v-model="form.tenantId" maxlength="96" placeholder="default" />
             </el-form-item>
-            <el-form-item label="Runtime 用户 ID" required>
+            <el-form-item label="运行时用户标识" required>
               <el-input
                 v-model="form.runtimeUserId"
                 type="password"
                 maxlength="128"
                 show-password
                 autocomplete="off"
-                placeholder="只在请求体和自动执行窗口内使用"
+                placeholder="从已核实的运行记录获取，请勿填写平台账号编号"
               />
             </el-form-item>
-            <el-form-item label="原因码" required>
+            <el-form-item label="擦除原因" required>
               <el-select v-model="form.reasonCode" style="width: 100%">
-                <el-option label="隐私请求 (PRIVACY_REQUEST)" value="PRIVACY_REQUEST" />
-                <el-option label="账号注销 (ACCOUNT_CLOSURE)" value="ACCOUNT_CLOSURE" />
-                <el-option label="合同擦除 (CONTRACTUAL_ERASURE)" value="CONTRACTUAL_ERASURE" />
-                <el-option label="安全响应 (SECURITY_RESPONSE)" value="SECURITY_RESPONSE" />
+                <el-option label="隐私擦除请求" value="PRIVACY_REQUEST" />
+                <el-option label="账号注销清理" value="ACCOUNT_CLOSURE" />
+                <el-option label="合同期满擦除" value="CONTRACTUAL_ERASURE" />
+                <el-option label="安全事件响应" value="SECURITY_RESPONSE" />
               </el-select>
             </el-form-item>
             <el-form-item label="审批 / 工单引用" required>
@@ -70,13 +70,34 @@
 
       <LiquidGlassCard source="wallpaper" aria-labelledby="erasure-lookup-title">
         <header class="section-head">
-          <h2 id="erasure-lookup-title">查询已有请求</h2>
-          <p>使用变更单中保存的请求 ID 恢复操作视图。查询不会返回原始 Runtime 用户标识。</p>
+          <h2 id="erasure-lookup-title">查询或切换请求</h2>
+          <p>支持通过请求编号精确恢复，或从最近请求列表中直接切换（均不回显原始用户标识）。</p>
         </header>
         <LiquidGlassFilterBar :loading="lookingUp" :show-reset="false" query-label="查询" @query="canManage && lookupRequest()">
-          <LiquidGlassInput v-model="lookupRequestId" maxlength="64" placeholder="requestId" aria-label="擦除请求 ID" :disabled="!canManage" />
+          <LiquidGlassInput v-model="lookupRequestId" maxlength="64" placeholder="输入擦除请求编号" aria-label="擦除请求 ID" :disabled="!canManage" />
         </LiquidGlassFilterBar>
-        <div v-if="currentRequest" class="current-summary">
+        <div v-if="recentRequests.length" class="recent-list">
+          <div class="recent-list__head">
+            <span>最近请求</span>
+            <el-button link type="primary" :loading="loadingRecent" @click="loadRecent">刷新列表</el-button>
+          </div>
+          <button
+            v-for="item in recentRequests.slice(0, 6)"
+            :key="item.requestId"
+            type="button"
+            class="recent-item"
+            :class="{ 'is-active': currentRequest?.requestId === item.requestId }"
+            @click="selectRecent(item)"
+          >
+            <div class="recent-item__main">
+              <strong>{{ item.referenceId }} · {{ item.tenantId }}</strong>
+              <small>{{ item.requestId }}</small>
+              <small>{{ reasonLabel(item.reasonCode) }} · {{ formatTime(item.updatedAt) }}</small>
+            </div>
+            <el-tag size="small" :type="requestStatusType(item.status)">{{ requestStatusLabel(item.status) }}</el-tag>
+          </button>
+        </div>
+        <div v-else-if="currentRequest" class="current-summary">
           <span>当前请求</span>
           <code>{{ currentRequest.requestId }}</code>
           <el-tag :type="requestStatusType(currentRequest.status)">{{ requestStatusLabel(currentRequest.status) }}</el-tag>
@@ -89,7 +110,7 @@
         <div>
           <span class="result-eyebrow">擦除请求</span>
           <h2 id="erasure-result-title">{{ currentRequest.requestId }}</h2>
-          <p>tenant {{ currentRequest.tenantId }} · owner HMAC {{ compactHash(currentRequest.runtimeUserHash) }}</p>
+          <p>租户 {{ currentRequest.tenantId }} · 目标摘要 {{ compactHash(currentRequest.runtimeUserHash) }}</p>
         </div>
         <div class="result-actions">
           <el-tag size="large" :type="requestStatusType(currentRequest.status)">
@@ -108,12 +129,12 @@
 
       <LiquidGlassCard source="wallpaper" class="request-metadata">
         <dl>
-          <div><dt>原因码</dt><dd>{{ currentRequest.reasonCode }}</dd></div>
-          <div><dt>证据引用</dt><dd>{{ currentRequest.referenceId }}</dd></div>
+          <div><dt>擦除原因</dt><dd>{{ reasonLabel(currentRequest.reasonCode) }}</dd></div>
+          <div><dt>工单 / 证据引用</dt><dd>{{ currentRequest.referenceId }}</dd></div>
           <div><dt>尝试次数</dt><dd>{{ currentRequest.attemptCount }}</dd></div>
           <div><dt>自动域完成</dt><dd>{{ formatTime(currentRequest.automatedCompletedAt) }}</dd></div>
           <div><dt>全部完成</dt><dd>{{ formatTime(currentRequest.completedAt) }}</dd></div>
-          <div><dt>最近失败码</dt><dd>{{ currentRequest.lastFailureCode || '-' }}</dd></div>
+          <div><dt>最近失败原因</dt><dd>{{ currentRequest.lastFailureCode || '-' }}</dd></div>
         </dl>
       </LiquidGlassCard>
 
@@ -122,10 +143,11 @@
           <el-table-column label="数据域" min-width="230">
             <template #default="{ row }">
               <strong>{{ domainLabel(row.domainCode) }}</strong>
-              <small>{{ row.domainCode }}</small>
             </template>
           </el-table-column>
-          <el-table-column prop="ownerService" label="责任方" min-width="190" />
+          <el-table-column label="责任方" min-width="190">
+            <template #default="{ row }">{{ ownerServiceLabel(row.ownerService) }}</template>
+          </el-table-column>
           <el-table-column label="方式" width="130">
             <template #default="{ row }">{{ row.executionMode === 'AUTOMATED' ? '自动核验' : '人工证据' }}</template>
           </el-table-column>
@@ -159,19 +181,20 @@
         v-if="currentRequest.status === 'ACTION_REQUIRED'"
         source="wallpaper"
         type="warning"
-        title="自动域已完成，仍需四个 owner 的证据"
-        description="只有全部人工域完成后请求才会进入 COMPLETED；RETAINED_LEGAL 会得到 COMPLETED_WITH_RETENTION，不会伪装为已物理删除。"
+        title="自动域已完成，仍需四个责任域的人工核验证据"
+        description="全部人工责任域提交证据后，请求才会进入「全部完成」；若任一域选择「依法保留」，最终状态将如实标记为「完成但依法保留」，绝不伪装为已物理删除。"
       />
     </section>
 
     <AppDialog v-model="evidenceVisible" title="提交责任域证据" width="540px">
-      <LiquidGlassNotice type="info" :title="domainLabel(evidenceForm.domainCode)" />
+      <LiquidGlassNotice v-if="evidenceTarget" type="info" :title="domainLabel(evidenceForm.domainCode)"
+        :description="targetSummary(evidenceTarget)" />
       <el-form label-position="top" class="evidence-form">
-        <el-form-item label="结果" required>
+        <el-form-item label="核验结果" required>
           <el-select v-model="evidenceForm.resultCode" style="width: 100%">
-            <el-option label="已擦除 (ERASED)" value="ERASED" />
-            <el-option label="不适用 (NOT_APPLICABLE)" value="NOT_APPLICABLE" />
-            <el-option label="依法保留 (RETAINED_LEGAL)" value="RETAINED_LEGAL" />
+            <el-option label="已物理擦除" value="ERASED" />
+            <el-option label="无相关数据（不适用）" value="NOT_APPLICABLE" />
+            <el-option label="依法合规保留" value="RETAINED_LEGAL" />
           </el-select>
         </el-form-item>
         <el-form-item label="不可变证据引用" required>
@@ -187,7 +210,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -205,9 +228,10 @@ import {
   attestMemoryErasureDomain,
   createMemoryErasureRequest,
   getMemoryErasureRequest,
+  listMemoryErasureRequests,
   retryMemoryErasureRequest,
 } from '@/api/compliance'
-import { platformSessionUser } from '@/auth/platformSession'
+import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
 import type {
   MemoryErasureDomain,
   MemoryErasureDomainStatus,
@@ -218,6 +242,8 @@ import type {
 
 const MANAGE_PERMISSION = 'context:memory:erasure:manage'
 const currentRequest = ref<MemoryErasureRequest | null>(null)
+const recentRequests = ref<MemoryErasureRequest[]>([])
+const loadingRecent = ref(false)
 const lookupRequestId = ref('')
 const creating = ref(false)
 const lookingUp = ref(false)
@@ -225,6 +251,39 @@ const refreshing = ref(false)
 const retrying = ref(false)
 const attesting = ref(false)
 const evidenceVisible = ref(false)
+const evidenceTarget = ref<MemoryErasureRequest | null>(null)
+let selectionVersion = 0
+let recentVersion = 0
+
+function targetSummary(item: MemoryErasureRequest) {
+  return '租户 ' + item.tenantId + ' · 工单 ' + item.referenceId + ' · 请求 ' + item.requestId + ' · 目标摘要 ' + compactHash(item.runtimeUserHash)
+}
+
+function invalidateSelection() {
+  evidenceVisible.value = false
+  evidenceTarget.value = null
+  lookingUp.value = false
+  refreshing.value = false
+  return ++selectionVersion
+}
+
+function selectRequest(item: MemoryErasureRequest) {
+  invalidateSelection()
+  currentRequest.value = item
+  lookupRequestId.value = item.requestId
+}
+
+function resetSession() {
+  invalidateSelection()
+  recentVersion++
+  currentRequest.value = null
+  recentRequests.value = []
+  loadingRecent.value = false
+  lookupRequestId.value = ''
+  form.runtimeUserId = ''
+  form.referenceId = ''
+  form.clientRequestId = crypto.randomUUID()
+}
 
 const form = reactive({
   tenantId: 'default',
@@ -244,9 +303,45 @@ const canManage = computed(() => {
   return permissions.includes('*') || permissions.includes(MANAGE_PERMISSION)
 })
 
+async function loadRecent() {
+  if (!canManage.value) return
+  const version = ++recentVersion
+  const selection = selectionVersion
+  loadingRecent.value = true
+  try {
+    const { data } = await listMemoryErasureRequests(20)
+    if (version !== recentVersion || !canManage.value) return
+    recentRequests.value = Array.isArray(data) ? data : []
+    if (selectionVersion === selection && !currentRequest.value && !lookupRequestId.value && recentRequests.value.length > 0) {
+      selectRequest(recentRequests.value[0])
+    }
+  } catch {
+    // non-fatal
+  } finally {
+    if (version === recentVersion) loadingRecent.value = false
+  }
+}
+
+function selectRecent(item: MemoryErasureRequest) {
+  if (!canManage.value) return
+  selectRequest(item)
+  void refreshCurrent()
+}
+
+watch(platformSessionId, () => {
+  resetSession()
+  void loadRecent()
+}, { flush: 'sync' })
+onBeforeUnmount(resetSession)
+onMounted(() => {
+  void loadRecent()
+})
+
 async function createRequest() {
+  if (!canManage.value || creating.value) return
+  const sessionId = platformSessionId.value
   if (!form.tenantId.trim() || !form.runtimeUserId.trim() || !form.referenceId.trim()) {
-    ElMessage.warning('请填写租户、Runtime 用户和审批 / 工单引用')
+    ElMessage.warning('请填写租户、运行时用户标识和审批 / 工单引用')
     return
   }
   try {
@@ -264,6 +359,8 @@ async function createRequest() {
   } catch {
     return
   }
+  if (sessionId !== platformSessionId.value || !canManage.value || creating.value) return
+  const selection = invalidateSelection()
   creating.value = true
   try {
     const { data } = await createMemoryErasureRequest({
@@ -274,9 +371,11 @@ async function createRequest() {
       reasonCode: form.reasonCode,
       referenceId: form.referenceId.trim(),
     })
-    currentRequest.value = data
-    lookupRequestId.value = data.requestId
+    if (sessionId !== platformSessionId.value || !canManage.value) return
+    if (selection === selectionVersion) selectRequest(data)
     form.runtimeUserId = ''
+    form.clientRequestId = crypto.randomUUID()
+    void loadRecent()
     ElMessage.success(data.created ? '擦除请求已创建' : '已返回同一幂等请求')
   } finally {
     creating.value = false
@@ -284,42 +383,56 @@ async function createRequest() {
 }
 
 async function lookupRequest() {
-  if (!lookupRequestId.value.trim()) return ElMessage.warning('请输入 requestId')
+  if (!canManage.value) return
+  const requestId = lookupRequestId.value.trim()
+  if (!requestId) return ElMessage.warning('请输入请求编号')
+  const selection = invalidateSelection()
   lookingUp.value = true
   try {
-    const { data } = await getMemoryErasureRequest(lookupRequestId.value.trim())
-    currentRequest.value = data
+    const { data } = await getMemoryErasureRequest(requestId)
+    if (selection === selectionVersion && requestId === lookupRequestId.value.trim() && data.requestId === requestId) {
+      selectRequest(data)
+    }
   } finally {
-    lookingUp.value = false
+    if (selection === selectionVersion) lookingUp.value = false
   }
 }
 
 async function refreshCurrent(showMessage = false) {
-  if (!currentRequest.value) return
+  const target = currentRequest.value
+  if (!target || !canManage.value || evidenceVisible.value) return
+  const selection = invalidateSelection()
   refreshing.value = true
   try {
-    const { data } = await getMemoryErasureRequest(currentRequest.value.requestId)
+    const { data } = await getMemoryErasureRequest(target.requestId)
+    if (selection !== selectionVersion || data.requestId !== target.requestId) return
     currentRequest.value = data
     if (showMessage) ElMessage.success('状态已刷新')
   } catch {
-    if (showMessage) ElMessage.error('状态刷新失败')
+    if (selection === selectionVersion) ElMessage.error('状态刷新失败，请重试')
   } finally {
-    refreshing.value = false
+    if (selection === selectionVersion) refreshing.value = false
   }
 }
 
 async function retryRequest() {
-  if (!currentRequest.value) return
+  const target = currentRequest.value
+  if (!target || !canRetry(target.status) || retrying.value) return
+  const selection = invalidateSelection()
   try {
-    await ElMessageBox.confirm('仅会重试尚未完成的自动域；Legal Hold 必须先按流程释放。是否继续？', '重试擦除请求', {
+    await ElMessageBox.confirm(targetSummary(target) + '。只重试未完成的自动域，诉讼保全需先按流程释放。是否继续？', '重试擦除请求', {
       confirmButtonText: '进入重试', cancelButtonText: '取消', type: 'warning',
     })
   } catch {
     return
   }
+  if (selection !== selectionVersion || !canManage.value || retrying.value) return
   retrying.value = true
   try {
-    currentRequest.value = (await retryMemoryErasureRequest(currentRequest.value.requestId)).data
+    const { data } = await retryMemoryErasureRequest(target.requestId)
+    if (selection !== selectionVersion || data.requestId !== target.requestId) return
+    selectRequest(data)
+    void loadRecent()
     ElMessage.success('已进入重试队列')
   } finally {
     retrying.value = false
@@ -327,6 +440,10 @@ async function retryRequest() {
 }
 
 function openEvidence(domain: MemoryErasureDomain) {
+  const target = currentRequest.value
+  if (!target || !canAttest(domain) || attesting.value || !target.domains.includes(domain)) return
+  invalidateSelection()
+  evidenceTarget.value = target
   evidenceForm.domainCode = domain.domainCode
   evidenceForm.resultCode = 'ERASED'
   evidenceForm.evidenceReference = ''
@@ -334,21 +451,19 @@ function openEvidence(domain: MemoryErasureDomain) {
 }
 
 async function submitEvidence() {
-  if (!currentRequest.value || !evidenceForm.evidenceReference.trim()) {
-    ElMessage.warning('请填写不可变证据引用')
-    return
-  }
+  const target = evidenceTarget.value
+  if (attesting.value || !canManage.value || !evidenceVisible.value || !target || target !== currentRequest.value) return
+  const evidenceReference = evidenceForm.evidenceReference.trim()
+  if (!evidenceReference) return ElMessage.warning('请填写不可变证据引用')
+  const selection = selectionVersion
   attesting.value = true
   try {
-    currentRequest.value = (await attestMemoryErasureDomain(
-      currentRequest.value.requestId,
-      evidenceForm.domainCode,
-      {
-        resultCode: evidenceForm.resultCode,
-        evidenceReference: evidenceForm.evidenceReference.trim(),
-      },
-    )).data
-    evidenceVisible.value = false
+    const { data } = await attestMemoryErasureDomain(target.requestId, evidenceForm.domainCode, {
+      resultCode: evidenceForm.resultCode, evidenceReference,
+    })
+    if (selection !== selectionVersion || data.requestId !== target.requestId) return
+    selectRequest(data)
+    void loadRecent()
     ElMessage.success('责任域证据已记录')
   } finally {
     attesting.value = false
@@ -373,23 +488,39 @@ const requestLabels: Record<MemoryErasureRequestStatus, string> = {
 }
 const domainLabels: Record<string, string> = {
   CONTROL_PERSONAL_MEMORY: '个人长期记忆',
-  CONTROL_CANDIDATE_OUTBOX: '候选与投递证明',
-  KNOWLEDGE_PERSONAL_PROJECTION: '个人记忆检索投影',
-  RUNTIME_SESSION_STATE: 'Runtime 会话状态',
-  RUNTIME_CONVERSATION_LEDGER: 'Runtime 会话账本',
-  RUNOPS_TRACE_INTERACTION: 'RunOps / Trace / Interaction',
-  BUSINESS_INDEX: '业务索引',
+  CONTROL_CANDIDATE_OUTBOX: '记忆候选与投递记录',
+  KNOWLEDGE_PERSONAL_PROJECTION: '个人记忆向量索引投影',
+  RUNTIME_SESSION_STATE: '运行时会话状态',
+  RUNTIME_CONVERSATION_LEDGER: '运行时会话账本',
+  RUNOPS_TRACE_INTERACTION: '运行监控轨迹与交互审计',
+  BUSINESS_INDEX: '业务数据检索索引',
   BUSINESS_SOURCE_SYSTEM: '业务权威源系统',
   BACKUP_EXPIRY_AND_RESTORE: '备份到期与恢复追平',
 }
+const ownerServiceLabels: Record<string, string> = {
+  'reachai-control-service': '控制面记忆服务',
+  'reachai-knowledge-service': '知识与向量索引服务',
+  'reachai-runtime-service': '运行时会话服务',
+  'domain-owner-review': '运行治理审计负责人',
+  'business-data-owner': '业务系统数据负责人',
+  'infrastructure-dba': '基础设施与数据库运维',
+}
+const reasonLabels: Record<string, string> = {
+  PRIVACY_REQUEST: '隐私擦除请求',
+  ACCOUNT_CLOSURE: '账号注销清理',
+  CONTRACTUAL_ERASURE: '合同期满擦除',
+  SECURITY_RESPONSE: '安全事件响应',
+}
 const domainStatusLabels: Record<MemoryErasureDomainStatus, string> = {
-  PENDING: '等待执行', WAITING_DEPENDENCY: '等待依赖', WAITING_EVIDENCE: '等待证据',
-  BLOCKED_LEGAL_HOLD: 'Legal Hold', FAILED: '失败', COMPLETED: '完成',
+  PENDING: '等待执行', WAITING_DEPENDENCY: '等待前置完成', WAITING_EVIDENCE: '等待人工证据',
+  BLOCKED_LEGAL_HOLD: '诉讼保全锁定', FAILED: '失败', COMPLETED: '完成',
 }
 
 function requestStatusLabel(status: MemoryErasureRequestStatus) { return requestLabels[status] || status }
 function domainStatusLabel(status: MemoryErasureDomainStatus) { return domainStatusLabels[status] || status }
 function domainLabel(code: string) { return domainLabels[code] || code }
+function ownerServiceLabel(owner: string) { return ownerServiceLabels[owner] || owner }
+function reasonLabel(code: string) { return reasonLabels[code] || code }
 function requestStatusType(status: MemoryErasureRequestStatus) {
   if (status === 'COMPLETED') return 'success'
   if (status === 'COMPLETED_WITH_RETENTION' || status === 'ACTION_REQUIRED' || status === 'RETRY') return 'warning'
@@ -415,6 +546,13 @@ function formatTime(value?: string | null) {
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, .65fr); align-items: start; gap: var(--layout-page-gap); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
 .current-summary { display: grid; justify-items: start; gap: 9px; margin-top: 18px; padding: 14px; border-radius: var(--radius-md); color: var(--text-secondary); background: var(--surface-glass-inset); box-shadow: var(--shadow-glass-inset); }
+.recent-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.recent-list__head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--text-secondary); }
+.recent-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; border: 1px solid var(--border-divider); border-radius: var(--radius-md); background: var(--surface-glass-inset); text-align: left; cursor: pointer; font: inherit; }
+.recent-item.is-active { border-color: var(--brand-primary); background: var(--brand-selected); }
+.recent-item__main { display: grid; gap: 2px; min-width: 0; }
+.recent-item__main strong { font-size: 13px; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-item__main small { font-size: 11px; color: var(--text-muted); }
 .current-summary code { overflow-wrap: anywhere; color: var(--text-primary); }
 .result-section { display: flex; flex-direction: column; gap: var(--layout-page-gap); }
 .result-header { display: flex; justify-content: space-between; align-items: center; gap: var(--layout-panel-padding); }

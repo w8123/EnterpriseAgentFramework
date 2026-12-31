@@ -19,17 +19,34 @@ function candidate(key: string, extra: Partial<HttpApiImportCandidate> = {}): Ht
 beforeEach(() => { vi.clearAllMocks() })
 
 describe('httpApiBatchImport', () => {
-  it('applies unified auth, group and per-row side effects', () => {
+  it('holds unresolved effects even when all imported operations are selected for acceptance', async () => {
+    const item = candidate('GET /stock/delete')
+    item.request.sideEffect = 'REVIEW_REQUIRED'
+    mocks.batch.mockResolvedValue({ data: { results: [{ index: 0, ok: true, apiId: 19 }] } })
+    const result = await runBatchImport(7, [item], { ...defaultBatchSettings(), acceptAfterImport: true }, 'openapi')
+    expect(result).toMatchObject({ saved: 1, accepted: 0 })
+    expect(mocks.accept).not.toHaveBeenCalled()
+    expect(mocks.get).not.toHaveBeenCalled()
+  })
+
+  it('keeps both OpenAPI media lists when applying batch settings', () => {
+    const item = candidate('POST /reservations')
+    const openApiMedia = { consumes: ['application/json'], produces: ['application/json', 'text/plain'] }
+    item.request.openApiMedia = openApiMedia
+    expect(buildBatchItem(item, defaultBatchSettings(), 'openapi')).toMatchObject({ origin: 'openapi', openApiMedia })
+  })
+
+  it('applies unified auth, preserves source tags and applies per-row side effects', () => {
     const item = candidate('POST /erp/stock/query')
     const settings = defaultBatchSettings()
     expect(buildBatchItem(item, settings, 'postman')).toMatchObject({ origin: 'postman', authentication: { mode: 'API_KEY_HEADER', headerName: 'X-Key' },
       businessGroups: ['库存'], sideEffect: 'READ_ONLY' })
-    Object.assign(settings, { authMode: 'NONE', groupMode: 'NONE', sideEffects: { 'POST /erp/stock/query': 'WRITE' } })
-    expect(buildBatchItem(item, settings, 'openapi')).toMatchObject({ authentication: { mode: 'NONE' }, businessGroups: [], sideEffect: 'WRITE' })
+    Object.assign(settings, { authMode: 'NONE', sideEffects: { 'POST /erp/stock/query': 'WRITE' } })
+    expect(buildBatchItem(item, settings, 'openapi')).toMatchObject({ authentication: { mode: 'NONE' }, businessGroups: ['库存'], sideEffect: 'WRITE' })
     Object.assign(settings, { authMode: 'API_KEY_HEADER', authHeaderName: 'bad header' })
     expect(validateSettings(settings)).toContain('请求头')
-    Object.assign(settings, { authHeaderName: 'X-Token', groupMode: 'CUSTOM', groupName: ' ' })
-    expect(validateSettings(settings)).toContain('分组')
+    settings.authHeaderName = 'X-Token'
+    expect(validateSettings(settings)).toBeNull()
   })
 
   it('selects importable, non-deprecated rows and filters', () => {
@@ -47,7 +64,7 @@ describe('httpApiBatchImport', () => {
     mocks.batch.mockImplementation(async (_project: number, apis: unknown[]) => ({ data: { saved: apis.length, failed: 0,
       results: apis.map((_, index) => index === 0 ? { index, ok: false, httpMethod: 'GET', path: '/x', message: '路径无效' }
         : { index, ok: true, apiId: 1000 + index, created: index % 2 === 0, httpMethod: 'GET', path: '/x' }) } }))
-    mocks.get.mockImplementation(async (id: number) => ({ data: { summary: { sourceStatus: id === 1001 ? 'ACCEPTED' : 'DISCOVERED',
+    mocks.get.mockImplementation(async (id: number) => ({ data: { summary: { id, projectId: 7, sourceStatus: id === 1001 ? 'ACCEPTED' : 'DISCOVERED',
       sourceConfirmed: true, sourceSetRevision: `r${id}`, sourceReason: null } } }))
     mocks.accept.mockResolvedValue({ data: {} })
     const settings = { ...defaultBatchSettings(), acceptAfterImport: true }
@@ -69,7 +86,7 @@ describe('httpApiBatchImport', () => {
       candidate('POST /orders/query')]
     mocks.batch.mockImplementation(async (_project: number, apis: unknown[]) => ({ data: { saved: apis.length, failed: 0,
       results: apis.map((_, index) => ({ index, ok: true, apiId: 10 + index, created: true, httpMethod: 'GET', path: '/x' })) } }))
-    mocks.get.mockImplementation(async (id: number) => ({ data: { summary: { sourceStatus: 'DISCOVERED', sourceConfirmed: true,
+    mocks.get.mockImplementation(async (id: number) => ({ data: { summary: { id, projectId: 7, sourceStatus: 'DISCOVERED', sourceConfirmed: true,
       sourceSetRevision: `r${id}`, sourceReason: null } } }))
     mocks.accept.mockResolvedValue({ data: {} })
     const settings = { ...defaultBatchSettings(), sideEffects: { 'POST /orders/query': 'WRITE' as const } }
@@ -77,6 +94,21 @@ describe('httpApiBatchImport', () => {
     expect(outcome.accepted).toBe(1)
     expect(mocks.accept).toHaveBeenCalledTimes(1)
     expect(mocks.accept).toHaveBeenCalledWith(10, 'r10')
+  })
+
+  it('stops further writes if the project changes or a saved API belongs to another project', async () => {
+    const rows = [candidate('GET /orders')]
+    mocks.batch.mockResolvedValue({ data: { results: [{ index: 0, ok: true, apiId: 42 }] } })
+    mocks.get.mockResolvedValue({ data: { summary: { id: 42, projectId: 8, sourceConfirmed: true } } })
+    const result = await runBatchImport(7, rows, defaultBatchSettings(), 'openapi')
+    expect(result.failures[0]?.message).toContain('无法核对所属项目')
+    let current = true
+    mocks.get.mockImplementation(async () => {
+      current = false
+      return { data: { summary: { id: 42, projectId: 7, sourceConfirmed: true } } }
+    })
+    await runBatchImport(7, rows, defaultBatchSettings(), 'openapi', undefined, () => current)
+    expect(mocks.accept).not.toHaveBeenCalled()
   })
 
   it('maps platform formats to their origins', () => {
@@ -87,7 +119,9 @@ describe('httpApiBatchImport', () => {
 
   it('stores the Dify key as a project credential and sets each API override', async () => {
     mocks.credential.mockResolvedValue({ data: { credentialRef: 'cred-1' } })
-    mocks.connection.mockResolvedValueOnce({ data: { overrideRevision: null } }).mockResolvedValueOnce({ data: { overrideRevision: 3 } })
+    const owner = { projectId: 7, projectCode: 'dify' }
+    mocks.connection.mockResolvedValueOnce({ data: { ...owner, overrideRevision: null } })
+      .mockResolvedValueOnce({ data: { ...owner, overrideRevision: 3 } })
     mocks.saveConnection.mockResolvedValue({ data: {} })
     const result = await configureDifyConnections({ projectId: 7, projectCode: 'dify', title: '合同审查', apiKey: 'app-x',
       origin: 'https://dify.example.com', apiIds: [11, 12] })
@@ -96,6 +130,14 @@ describe('httpApiBatchImport', () => {
       secret: { token: 'app-x' } }))
     expect(mocks.saveConnection).toHaveBeenNthCalledWith(2, 12, { origin: 'https://dify.example.com', authMode: 'BEARER',
       credentialRef: 'cred-1', expectedRevision: 3 })
+  })
+
+  it('does not apply a credential to another project', async () => {
+    mocks.credential.mockResolvedValue({ data: { credentialRef: 'cred-1' } })
+    mocks.connection.mockResolvedValue({ data: { projectId: 8, projectCode: 'other' } })
+    const result = await configureDifyConnections({ projectId: 7, projectCode: 'dify', title: '', apiKey: 'k', origin: 'https://d', apiIds: [1] })
+    expect(result.error).toContain('所属项目')
+    expect(mocks.saveConnection).not.toHaveBeenCalled()
   })
 
   it('reports a credential failure without touching connections', async () => {

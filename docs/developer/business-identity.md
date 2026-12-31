@@ -95,9 +95,9 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
 
 ## 放行 /reachai 路径
 
-`/reachai/**` 由 Starter 验签和验令牌保护。业务系统的登录拦截（Spring Security、Shiro、自定义 Filter）要放行这条路径，否则平台的调用会被业务系统当成「未登录」挡掉。
+平台回调和业务方法调用只对实际启用的服务端路由放行宿主登录拦截，仍须由 Starter 验证签名或调用令牌。
 
-放行的意思是「交给 Starter 鉴权」，不是取消鉴权。
+浏览器调用 `POST /reachai/embed/token` 换票必须保留宿主登录校验，由 `ReachAiEmbedPrincipalResolver` 读取当前已验证的用户。不要整体放行 `/reachai/**`。
 
 ## 记得声明 businessIdentityRequired
 
@@ -105,9 +105,9 @@ public class MySecurityBridge implements ReachAiSecurityContextBridge {
 
 - Workflow Studio 里的「只读试运行」（用的是项目测试身份）；
 - Agent 调试页（用的是你的平台账号）；
-- 自动化允许回退到服务账号，且执行授权人在该系统没有有效的运行时用户映射。要求员工账号时会在调用前停止。
+- 自动化选择了服务账号，或员工委托的原授权人、原员工账号已失效。执行身份不会自动切换。
 
-这些地方调不通是**预期行为**，不是 bug。有映射的自动化会以版本授权人的员工身份调用，能正常拿到当前用户。这类方法要在业务页面的助手里、或员工自己的 AI 工具里，用真实员工账号验证。
+这些地方调不通是**预期行为**，不是 bug。自动化仅在人员目录能核实版本授权人拥有当前项目中唯一有效的员工账号时，才会使用该员工身份。旧版运行时用户映射不再授予执行权限，升级时请按[执行身份说明](../manager/automations.md#自动化用谁的身份办事)核对归属。这类方法要在业务页面的助手里、或员工自己的 AI 工具里，用真实员工账号验证。
 
 ## 怎么验证
 

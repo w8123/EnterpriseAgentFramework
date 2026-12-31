@@ -133,11 +133,10 @@ function bearerToken(value) {
 }
 
 function normalizedEvidence(input) {
-  if (!Array.isArray(input)
-      && input?.schema !== 'reachai-memory-erasure-manual-evidence-v1') {
+  if (Array.isArray(input) || input?.schema !== 'reachai-memory-erasure-manual-evidence-v1') {
     throw new Error('manual evidence schema is invalid')
   }
-  const entries = Array.isArray(input) ? input : input?.domains
+  const entries = input.domains
   if (!Array.isArray(entries)) throw new Error('manual evidence must contain a domains array')
   if (entries.length !== MANUAL_DOMAINS.length) {
     throw new Error(`manual evidence must contain exactly ${MANUAL_DOMAINS.length} domains`)

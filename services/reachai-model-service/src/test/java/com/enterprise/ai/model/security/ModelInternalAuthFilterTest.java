@@ -23,6 +23,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class ModelInternalAuthFilterTest {
+    @Test
+    void defaultProductionProfileRejectsWeakSecrets() {
+        var environment = new MockEnvironment();
+        environment.setDefaultProfiles("production");
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, () ->
+                new ModelInternalAuthFilter("short", "", 300, 1024, mock(ModelInternalNonceStore.class), environment));
+    }
+
     private static final String SECRET = "model-internal-auth-fixture-secret-1234567890";
     private static final String CONTROL = InternalServiceAuthHeaders.CALLER_CONTROL;
     private static final String RUNTIME = InternalServiceAuthHeaders.CALLER_RUNTIME;

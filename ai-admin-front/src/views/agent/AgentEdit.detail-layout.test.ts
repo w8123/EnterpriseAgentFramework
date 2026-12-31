@@ -93,5 +93,6 @@ describe('Agent detail information hierarchy', () => {
     expect(agentEditTemplate).toContain('<SdkAgentReadinessDetail')
     expect(agentEditTemplate).toContain(':show-agent-link="false"')
     expect(agentEditTemplate).toContain('<ProjectResourceGrantsDrawer')
+    expect(agentEditTemplate).toContain('initial-usage="definitions"')
   })
 })

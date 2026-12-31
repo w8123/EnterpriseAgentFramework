@@ -1,3 +1,4 @@
+import { splitSseBuffer } from '@/utils/sseFrames'
 import { controlRequest } from './request'
 import type {
   AiCodingAcceptanceVerification,
@@ -6,7 +7,6 @@ import type {
   AiCodingCredentialPolicyUpdateRequest,
   AiCodingHandoffPackage,
   AiCodingTask,
-  AiCodingTaskCreateRequest,
   AiCodingTaskDetail,
   AiCodingTaskQuestion,
   AiCodingManagedExecutionDetail,
@@ -19,10 +19,6 @@ import { handlePlatformSessionFailure } from '@/auth/platformSession'
 const ROOT = '/api/ai-coding-console/tasks'
 const PROJECT_ROOT = '/api/ai-coding-console/projects'
 
-export function createAiCodingTask(data: AiCodingTaskCreateRequest) {
-  return controlRequest.post<AiCodingTask>(ROOT, data)
-}
-
 export function listAiCodingTasks(params: {
   projectId?: number
   projectCode?: string
@@ -33,9 +29,10 @@ export function listAiCodingTasks(params: {
   return controlRequest.get<AiCodingTask[]>(ROOT, { params })
 }
 
-export function getAiCodingTask(taskId: string) {
+export function getAiCodingTask(taskId: string, view?: 'workbench') {
   return controlRequest.get<AiCodingTaskDetail>(
     `${ROOT}/${encodeURIComponent(taskId)}`,
+    view ? { params: { view } } : undefined,
   )
 }
 
@@ -91,11 +88,8 @@ export async function streamManagedAiCodingExecution(
   const reader = response.body.getReader()
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let buffer = ''
-  let eventName = 'message'
-  let dataLines: string[] = []
-  const dispatch = () => {
-    if (eventName === 'managed.snapshot' && dataLines.length) {
-      const raw = dataLines.join('\n')
+  const dispatch = (eventName: string, raw: string) => {
+    if (eventName === 'managed.snapshot') {
       if (raw.length > 64 * 1024) throw new Error('隔离执行进度事件超过安全上限')
       const parsed = JSON.parse(raw) as Partial<ManagedExecutionProgressEvent>
       if (
@@ -111,8 +105,6 @@ export async function streamManagedAiCodingExecution(
     } else if (eventName === 'managed.error') {
       throw new Error('隔离执行进度流暂时不可用')
     }
-    eventName = 'message'
-    dataLines = []
   }
 
   try {
@@ -122,31 +114,10 @@ export async function streamManagedAiCodingExecution(
       if (buffer.length > 128 * 1024) {
         throw new Error('隔离执行进度缓冲超过安全上限')
       }
-      let newline = buffer.indexOf('\n')
-      while (newline >= 0) {
-        let line = buffer.slice(0, newline)
-        buffer = buffer.slice(newline + 1)
-        if (line.endsWith('\r')) line = line.slice(0, -1)
-        if (!line) {
-          dispatch()
-        } else if (!line.startsWith(':')) {
-          const delimiter = line.indexOf(':')
-          const field = delimiter < 0 ? line : line.slice(0, delimiter)
-          const valueText = delimiter < 0
-            ? ''
-            : line.slice(delimiter + 1).replace(/^ /, '')
-          if (field === 'event') eventName = valueText
-          if (field === 'data') dataLines.push(valueText)
-        }
-        newline = buffer.indexOf('\n')
-      }
-      if (done) {
-        if (buffer.trim()) {
-          if (buffer.startsWith('data:')) dataLines.push(buffer.slice(5).trimStart())
-        }
-        if (dataLines.length) dispatch()
-        return
-      }
+      const parsed = splitSseBuffer(done ? buffer + '\n\n' : buffer, raw => raw)
+      buffer = parsed.rest
+      for (const frame of parsed.frames) dispatch(frame.event, frame.rawData)
+      if (done) return
     }
   } finally {
     try {
@@ -183,10 +154,9 @@ export function downloadManagedAiCodingArtifact(
   )
 }
 
-export function issueAiCodingHandoff(taskId: string, issuedBy?: string) {
+export function issueAiCodingHandoff(taskId: string) {
   return controlRequest.post<AiCodingHandoffPackage>(
     `${ROOT}/${encodeURIComponent(taskId)}/claim-codes`,
-    issuedBy ? { issuedBy } : {},
   )
 }
 
@@ -194,18 +164,17 @@ export function answerAiCodingQuestion(
   taskId: string,
   questionId: string,
   answer: string,
-  answeredBy?: string,
 ) {
   return controlRequest.post<AiCodingTaskQuestion>(
     `${ROOT}/${encodeURIComponent(taskId)}/questions/${encodeURIComponent(questionId)}/answer`,
-    { answer, answeredBy },
+    { answer },
   )
 }
 
-export function cancelAiCodingTask(taskId: string, actor?: string) {
+export function cancelAiCodingTask(taskId: string) {
   return controlRequest.post<AiCodingTask>(
     `${ROOT}/${encodeURIComponent(taskId)}/cancel`,
-    actor ? { actor } : {},
+    {},
   )
 }
 
@@ -215,7 +184,7 @@ export function finishAiCodingAcceptance(
 ) {
   return controlRequest.post<AiCodingTask>(
     `${ROOT}/${encodeURIComponent(taskId)}/acceptance`,
-    data,
+    { passed: data.passed, message: data.message },
   )
 }
 

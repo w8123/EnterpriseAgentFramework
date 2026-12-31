@@ -1,7 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.document.job.*;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
@@ -15,7 +13,6 @@ import io.milvus.grpc.MilvusServiceGrpc;
 import io.milvus.grpc.MutationResult;
 import io.milvus.param.ConnectParam;
 import io.milvus.param.RetryParam;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -25,6 +22,8 @@ import java.util.concurrent.CountDownLatch;
 
 /** Child JVM entry used only by the explicitly enabled process-crash acceptance test. */
 public final class KnowledgeIndexProcessProbe {
+    static final Path ARTIFACT_ROOT = Path.of("../../output/tasks/knowledge-process-crash").toAbsolutePath().normalize();
+
     private KnowledgeIndexProcessProbe() { }
 
     public static void main(String[] args) throws Exception {
@@ -35,18 +34,17 @@ public final class KnowledgeIndexProcessProbe {
             throw new IllegalArgumentException("Invalid process fixture identity");
         }
         Path signal = Path.of(args[3]).toAbsolutePath().normalize();
-        Path artifactRoot = Path.of("../../output/tasks/architecture-audit-20260905/knowledge-process-crash").toAbsolutePath().normalize();
-        if (!signal.startsWith(artifactRoot)) throw new IllegalArgumentException("Signal outside process test artifacts");
+        if (!signal.startsWith(ARTIFACT_ROOT) || !signal.getParent().getParent().equals(ARTIFACT_ROOT)
+                || !signal.getParent().getFileName().toString().endsWith("_" + collection.substring("reachai_it_crash_".length()))
+                || !signal.getFileName().toString().equals(stage.equals("recover") ? "unused-signal.txt" : "barrier.txt")) {
+            throw new IllegalArgumentException("Signal outside process test artifacts");
+        }
         try (var source = KnowledgePublicationMysqlDatabase.attach(args[0])) {
             var jdbc = new JdbcTemplate(source);
             if (!collection.equals(jdbc.queryForObject("SELECT b.vector_collection_name FROM knowledge_document_import_job j JOIN knowledge_base b ON j.knowledge_base_id=b.id AND j.knowledge_base_code=b.code WHERE j.job_id='job' AND j.file_id='file' AND b.code='process-business-kb'", String.class))) {
                 throw new IllegalStateException("Parent job does not match the process fixture");
             }
-            var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
-            for (Class<?> type : List.of(DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class,
-                    KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class)) config.addMapper(type);
-            var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(config);
-            var session = new SqlSessionTemplate(factory.getObject());
+            var session = KnowledgeIndexTestSupport.session(source);
             var jobs = session.getMapper(DocumentImportJobRepository.class);
             var executions = session.getMapper(DocumentIndexExecutionRepository.class);
             var manager = new DataSourceTransactionManager(source);

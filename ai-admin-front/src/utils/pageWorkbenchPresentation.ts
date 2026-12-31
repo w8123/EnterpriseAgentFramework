@@ -49,18 +49,6 @@ export function pageWorkbenchPageName(page: ProjectPage) {
   return pageWorkbenchHumanText(page.name, `页面 · ${technicalReference}`)
 }
 
-export function pageWorkbenchPageDescription(page: ProjectPage) {
-  return pageWorkbenchHumanText(page.description, '尚未提供中文页面说明。')
-}
-
-export function pageWorkbenchModuleName(
-  name: string | null | undefined,
-  key: string | null | undefined,
-) {
-  if (!key || key === '__ungrouped__') return '未分组'
-  return pageWorkbenchHumanText(name, `业务模块 · ${key}`)
-}
-
 export function pageWorkbenchResourceName(
   resource: ProjectPageResource,
   typeLabel: string,
@@ -75,17 +63,6 @@ export function pageWorkbenchActionTitle(action: ProjectPageAction) {
   return pageWorkbenchHumanText(
     action.title,
     `页面操作 · ${action.actionKey}`,
-  )
-}
-
-export function pageWorkbenchSourceLabel(sourceType?: string) {
-  return (
-    {
-      AI_SCAN: 'AI 扫描',
-      AI_ONBOARDING: '项目接入工作台',
-      MANUAL: '手动添加',
-      SDK: 'SDK 同步',
-    }[sourceType || ''] || '来源待确认'
   )
 }
 
@@ -112,23 +89,5 @@ export function pageWorkbenchReadinessStatusLabel(status?: string) {
       WARN: '需注意',
       NOT_REQUIRED: '无需验收',
     }[status || ''] || '待确认'
-  )
-}
-
-export function pageWorkbenchTaskTitle(
-  value: string | null | undefined,
-  taskKindLabel: string,
-) {
-  return pageWorkbenchHumanText(value, `${taskKindLabel}任务`)
-}
-
-export function pageWorkbenchTaskSummary(
-  lastMessage: string | null | undefined,
-  objective: string | null | undefined,
-  statusLabel: string,
-) {
-  return pageWorkbenchHumanText(
-    lastMessage || objective,
-    `当前进度：${statusLabel}`,
   )
 }

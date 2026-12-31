@@ -43,6 +43,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { LiquidGlassButton, LiquidGlassSelect } from '@/components/common/liquid-glass'
 import { getBusinessMethods } from '@/api/businessMethod'
+import { isBusinessMethodCatalogPage } from '@/types/businessMethod'
 import { listHttpApis } from '@/api/httpApi'
 import { getModelInstances, modelChat } from '@/api/model'
 import { platformSessionId } from '@/auth/platformSession'
@@ -91,9 +92,10 @@ async function prepare() {
   const { projectId, code } = props
   open.value = loading.value = true
   try {
+    const methodQuery = { projectId, enabled: true, current: 1, size: 50 }
     const [instances, methods, apis] = await Promise.all([
       getModelInstances({ modelType: 'LLM' }),
-      getBusinessMethods({ projectId, enabled: true, current: 1, size: 50 }).catch(() => null),
+      getBusinessMethods(methodQuery).catch(() => null),
       listHttpApis({ projectId, current: 1, size: 50, sourceStatus: 'ACCEPTED' }).catch(() => null),
     ])
     if (id !== generation) return
@@ -101,7 +103,8 @@ async function prepare() {
       item.projectId === projectId && (!code || item.projectCode === code)
     const catalog = {
       项目: names([props.name])[0],
-      已接纳方法: names((methods?.data.records ?? []).filter(v => same(v) && v.status === 'ACCEPTED').map(v => v.title)),
+      已接纳方法: methods && isBusinessMethodCatalogPage(methods.data, methodQuery)
+        ? names(methods.data.records.filter(same).map(v => v.title)) : [],
       已接纳接口: names((apis?.data.records ?? []).filter(v => same(v) && v.sourceStatus === 'ACCEPTED').map(v => v.qualifiedName)),
       页面: names(props.pages.filter(v => code && v.projectCode === code && v.status === 'ACTIVE').map(v => v.name)),
       页面动作: names(props.actions.filter(v => code && v.projectCode === code && v.status === 'ACTIVE').map(v => v.title)),
@@ -135,8 +138,7 @@ async function generate() {
       ],
     })
     if (id !== generation) return
-    const result = (data?.data ?? data) as { content?: string }
-    const text = result?.content?.trim()
+    const text = data?.content?.trim()
     if (!text || text.length > 3000) throw new Error()
     draft.value = text
   } catch {

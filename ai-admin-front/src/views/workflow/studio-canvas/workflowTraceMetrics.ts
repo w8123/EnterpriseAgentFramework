@@ -14,7 +14,7 @@ export interface TraceWaterfallRow {
   nodeId: string
   label: string
   nodeType: string
-  status: 'success' | 'error' | 'waiting' | 'running' | 'pending'
+  status: ReturnType<typeof debugStepStatus>
   elapsedMs: number
   offsetMs: number
   offsetPct: number
@@ -56,7 +56,8 @@ function nonEmptyString(obj: Record<string, unknown>, ...keys: string[]): string
 }
 
 export function extractStepTokenBreakdown(step: WorkflowDebugStepResult): StepTokenBreakdown {
-  const candidates = [step.rawOutput, step.output, step.artifact]
+  // 仅模型步骤的计量元数据可用于汇总，nodeOutput 是用户业务数据。
+  const candidates = step.nodeType === 'LLM' ? [step.rawOutput, step.output, step.artifact] : []
   let model: string | undefined
   let provider: string | undefined
   for (const candidate of candidates) {
@@ -78,12 +79,6 @@ export function extractStepTokenBreakdown(step: WorkflowDebugStepResult): StepTo
     }
   }
   return { prompt: 0, completion: 0, total: 0, model, provider }
-}
-
-function normalizeStatus(raw?: string): TraceWaterfallRow['status'] {
-  const s = debugStepStatus(raw)
-  if (s === 'success' || s === 'error' || s === 'waiting' || s === 'running') return s
-  return 'pending'
 }
 
 export function buildTraceWaterfall(steps: WorkflowDebugStepResult[]): TraceWaterfallSummary {
@@ -125,7 +120,7 @@ export function buildTraceWaterfall(steps: WorkflowDebugStepResult[]): TraceWate
       nodeId: step.nodeId || `step_${index + 1}`,
       label: step.nodeName || step.nodeId || `步骤 ${index + 1}`,
       nodeType: step.nodeType || step.eventType || '',
-      status: normalizeStatus(step.status),
+      status: debugStepStatus(step.status),
       elapsedMs,
       offsetMs,
       tokens,

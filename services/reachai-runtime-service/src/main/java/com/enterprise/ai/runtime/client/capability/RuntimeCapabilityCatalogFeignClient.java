@@ -25,12 +25,6 @@ public interface RuntimeCapabilityCatalogFeignClient {
     @GetMapping("/internal/capability/tools/{qualifiedName}")
     Map<String, Object> getToolDefinition(@PathVariable("qualifiedName") String qualifiedName);
 
-    @PostMapping(value = RuntimeCapabilityInternalAuthSigner.TOOL_EXECUTE_PATH_TEMPLATE,
-            consumes = MediaType.APPLICATION_JSON_VALUE)
-    CapabilityInvocationResponse invokeTool(@PathVariable("qualifiedName") String qualifiedName,
-                                            @RequestHeader Map<String, String> internalAuthHeaders,
-                                            @RequestBody byte[] exactBody);
-
     @PostMapping(value = RuntimeCapabilityInternalAuthSigner.CAPABILITY_INVOCATION_PATH,
             consumes = MediaType.APPLICATION_JSON_VALUE)
     CapabilityInvocationResponse invokeCapability(
@@ -54,6 +48,12 @@ public interface RuntimeCapabilityCatalogFeignClient {
             consumes = MediaType.APPLICATION_JSON_VALUE)
     HttpApiConsoleContracts.ExecutionContext httpApiExecutionContext(
             @PathVariable("apiId") Long apiId,
+            @RequestHeader Map<String, String> internalAuthHeaders,
+            @RequestBody byte[] exactBody);
+
+    @PostMapping(value = RuntimeCapabilityInternalAuthSigner.HTTP_API_MCP_EXECUTION_PATH,
+            consumes = MediaType.APPLICATION_JSON_VALUE)
+    HttpApiConsoleContracts.McpExecutionContext httpApiMcpExecutionContext(
             @RequestHeader Map<String, String> internalAuthHeaders,
             @RequestBody byte[] exactBody);
 

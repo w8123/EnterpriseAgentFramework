@@ -62,7 +62,6 @@ public static class ReachAiServiceExtensions
             if (handler.Declaration.BusinessIdentityRequired && !hasBusinessIdentity) return Results.Unauthorized();
             if (handler.Declaration.RequiredRoles.Length > 0 && (!hasBusinessIdentity || !invocation.Claims.TryGetProperty("roles", out var roles) || roles.ValueKind != JsonValueKind.Array || !roles.EnumerateArray().Any(role => role.ValueKind == JsonValueKind.String && handler.Declaration.RequiredRoles.Contains(role.GetString(), StringComparer.Ordinal)))) return Results.StatusCode(403);
             object?[] boundArguments;
-            ReachBusinessIndexGuard.Scope? scope;
             try {
                 // Bind and validate before any host bridge or business code runs: invalid input is a 400,
                 // never an ambiguous "execution failed" that a caller might treat as an unknown write outcome.
@@ -70,7 +69,6 @@ public static class ReachAiServiceExtensions
                 using var limited = new MemoryStream();
                 await CopyLimitedAsync(context.Request.Body, limited, context.RequestAborted);
                 var arguments = JsonSerializer.Deserialize<JsonElement>(limited.ToArray(), Wire.Json);
-                scope = handler.IsBusinessIndexResolver ? ReachBusinessIndexGuard.RequireScope(invocation, options.ProjectCode, name, arguments) : null;
                 boundArguments = CapabilityCatalog.BindArguments(handler, arguments, context.RequestAborted);
             } catch (UnauthorizedAccessException) { return Results.Unauthorized(); }
             catch (Exception e) when (e is JsonException or ArgumentException or KeyNotFoundException or InvalidOperationException or NotSupportedException) { return Results.Json(new { error = "INVALID_ARGUMENTS" }, statusCode: 400); }
@@ -87,7 +85,6 @@ public static class ReachAiServiceExtensions
                 }
                 var result = await Execute(0);
                 if (!invoked) throw new InvalidOperationException("Security bridge did not invoke the capability");
-                if (scope != null) ReachBusinessIndexGuard.Validate(scope, result);
                 return Results.Json(result, Wire.Json);
             } catch (Exception) { return Results.Json(new { success = false, code = "CAPABILITY_EXECUTION_FAILED", message = "业务方法执行失败" }, statusCode: 500); }
             finally { accessor.Current = null; }
@@ -129,8 +126,8 @@ public sealed class ReachAiEmbedClient(ReachAiRegistryClient registry, ReachAiOp
             pageInstanceId = request.PageInstanceId, route = request.Route, origin = request.Origin,
             principal = new { principal.ExternalUserId, principal.GlobalUserId, principal.UserName, roles = principal.Roles ?? [], attributes = principal.Attributes ?? new() },
             businessSessionId = principal.BusinessSessionId, businessSessionExpiresAt = principal.BusinessSessionExpiresAt }, false, true, ct);
-        if (response.TryGetProperty("code", out var code) && code.ToString() != "200") throw new InvalidOperationException("Embed exchange rejected");
-        var payload = response.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object ? data : response;
+        if (!SignedProjectHttp.IsSuccess(response) || !response.TryGetProperty("data", out var payload)
+            || payload.ValueKind != JsonValueKind.Object) throw new InvalidOperationException("Embed exchange rejected");
         if (!string.IsNullOrWhiteSpace(principal.BusinessSessionId) && (!payload.TryGetProperty("businessSessionBound", out var bound) || bound.ValueKind != JsonValueKind.True)) throw new InvalidOperationException("Business session binding not confirmed");
         if (principal.BusinessSessionExpiresAt != null && (!payload.TryGetProperty("businessSessionExpiryApplied", out var expiry) || expiry.ValueKind != JsonValueKind.True)) throw new InvalidOperationException("Business session expiry not confirmed");
         if (!payload.TryGetProperty("token", out var token) || string.IsNullOrWhiteSpace(token.GetString()) || !payload.TryGetProperty("expiresIn", out var ttl) || ttl.GetInt64() <= 0) throw new InvalidOperationException("Invalid Embed response");
@@ -140,6 +137,6 @@ public sealed class ReachAiEmbedClient(ReachAiRegistryClient registry, ReachAiOp
     {
         if (string.IsNullOrWhiteSpace(businessSessionId)) throw new ArgumentException("Business session required");
         var response = await registry.PostAsync("/api/embed/token/business-session/revoke", new { projectCode = options.ProjectCode, businessSessionId }, false, true, ct);
-        if (!response.TryGetProperty("code", out var code) || code.ToString() != "200") throw new InvalidOperationException("Business session revocation rejected");
+        if (!SignedProjectHttp.IsSuccess(response)) throw new InvalidOperationException("Business session revocation rejected");
     }
 }

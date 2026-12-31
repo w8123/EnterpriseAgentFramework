@@ -1,6 +1,5 @@
 package com.enterprise.ai.model.service;
 
-import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.AllArgsConstructor;
@@ -24,18 +23,11 @@ public class ChatRequest {
     private List<ChatMessage> messages;
     private JsonNode tools;
 
-    @JsonAlias("tool_choice")
     private JsonNode toolChoice;
 
     private Map<String, Object> options;
-
-    public ChatRequest(String modelInstanceId,
-                       List<ChatMessage> messages,
-                       JsonNode tools,
-                       JsonNode toolChoice,
-                       Map<String, Object> options) {
-        this(modelInstanceId, null, messages, tools, toolChoice, options);
-    }
+    /** Pin a signed caller's selected model, including when the instance has a fallback chain. */
+    private Boolean disableFallback;
 
     @Data
     @Builder
@@ -46,18 +38,14 @@ public class ChatRequest {
         private String role;
         private String content;
 
-        @JsonAlias("reasoning_content")
         private String reasoningContent;
 
-        @JsonAlias("tool_calls")
         private JsonNode toolCalls;
 
-        @JsonAlias("tool_call_id")
         private String toolCallId;
 
         private String name;
 
-        @JsonAlias("image_urls")
         private List<String> imageUrls;
     }
 }

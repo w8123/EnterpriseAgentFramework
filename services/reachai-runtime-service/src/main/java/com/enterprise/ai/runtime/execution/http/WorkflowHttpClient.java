@@ -108,30 +108,63 @@ public class WorkflowHttpClient {
         this.credentialService = credentialService;
     }
 
+    /** Validates egress and the current employee token without contacting the business endpoint or signing in. */
+    public void preflightEmployeeWrite(HttpExecutionRequest request) {
+        if (request == null || !request.employeeTokenRequired() || request.followRedirects()
+                || request.identity() == null || !request.identity().canResolveUserAcl()) throw employeeLoginRequired();
+        resolveAndValidate(appendQuery(request.url(), request.queryParams()), false, request.identity().projectCode());
+        injectCredential(new LinkedHashMap<>(), new LinkedHashMap<>(), request, false, new LoginAttempt());
+    }
+
+    private static final class LoginAttempt {
+        String employeeToken;
+        String sharedKey;
+        LoginToken sharedToken;
+    }
+
     public HttpExecutionResult execute(HttpExecutionRequest request) {
-        // [0] shared sign-in cache key, [1] non-null when employee's own token was sent, [2] exact shared token used
-        String[] loginKey = new String[3];
-        HttpExecutionResult result = executeOnce(request, loginKey);
-        if (loginKey[1] != null && loginExpired(result)) {
-            // The business system no longer accepts the employee's own token. Forget it first.
-            employeeTokens.expired(request.identity());
-            String method = normalizeMethod(request.method());
-            boolean safeRead = "GET".equals(method) || "HEAD".equals(method);
-            if (!safeRead) {
-                // Never silently escalate a rejected employee write to the shared project credential.
-                return new HttpExecutionResult(false, "RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", 0, Map.of(),
-                        "你的业务系统登录已失效，为避免越权写入，已阻止改用共用凭据重试；请到 ReachAI 登录页用业务账号重新登录后再试",
-                        null, null, result.durationMs(), 0, 0, request.url(), false);
-            }
-            result = executeOnce(request, new String[3]);
-        } else if (loginKey[0] != null && loginExpired(result)) {
-            // Compare-and-remove the exact failed token so concurrent 401s never evict a freshly refreshed token.
-            String failedToken = loginKey[2];
-            loginTokens.computeIfPresent(loginKey[0], (k, existing) ->
-                    failedToken == null || java.util.Objects.equals(existing.token(), failedToken) ? null : existing);
-            result = executeOnce(request, new String[3]);
+        var login = new LoginAttempt();
+        HttpExecutionResult result = executeOnce(request, login);
+        if (!expireRejectedLogin(request, login, result)) return result;
+
+        if (canRetryAfterLoginExpiry(request, login)) {
+            login = new LoginAttempt();
+            result = executeOnce(request, login);
+            if (!expireRejectedLogin(request, login, result)) return result;
         }
-        return result;
+        if (login.employeeToken != null) {
+            return new HttpExecutionResult(false, "RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED", 0, Map.of(),
+                    "你的业务系统登录已失效，已阻止改用共用凭据重试，请用业务账号重新登录后再试",
+                    null, null, result.durationMs(), 0, 0, result.urlSummary(), false);
+        }
+        if (!result.success()) return result;
+        // A 2xx auth failure came from the business endpoint, after dispatch. Do not report a successful write.
+        return new HttpExecutionResult(false, "RUNTIME_HTTP_LOGIN_EXPIRED", result.statusCode(), Map.of(),
+                "业务系统登录已失效，未取得有效业务结果", null, null, result.durationMs(), result.bodyBytes(),
+                result.redirectCount(), result.urlSummary(), false);
+    }
+
+    private boolean expireRejectedLogin(HttpExecutionRequest request, LoginAttempt login, HttpExecutionResult result) {
+        if ((login.employeeToken == null && login.sharedToken == null) || !loginExpired(result)) return false;
+        if (login.employeeToken != null) {
+            employeeTokens.expired(request.identity());
+        } else {
+            // A late 401 must never evict a concurrent refresh, even if the issuer reused the token text.
+            loginTokens.computeIfPresent(login.sharedKey, (key, current) -> current == login.sharedToken ? null : current);
+        }
+        return true;
+    }
+
+    private boolean canRetryAfterLoginExpiry(HttpExecutionRequest request, LoginAttempt login) {
+        // Single-dispatch calls opt out even on read verbs. Redirect permission alone cannot authorize a write replay.
+        if (!request.followRedirects() || request.employeeTokenRequired()) return false;
+        return login.employeeToken == null
+                ? isIdempotentMethod(request.method())
+                : isEmployeeRead(normalizeMethod(request.method()));
+    }
+
+    private static boolean isEmployeeRead(String normalizedMethod) {
+        return "GET".equals(normalizedMethod) || "HEAD".equals(normalizedMethod);
     }
 
     /** HTTP 401, or an explicit auth failure inside a 200 envelope with no business payload. */
@@ -161,7 +194,7 @@ public class WorkflowHttpClient {
         return false;
     }
 
-    private HttpExecutionResult executeOnce(HttpExecutionRequest request, String[] loginKey) {
+    private HttpExecutionResult executeOnce(HttpExecutionRequest request, LoginAttempt login) {
         long started = System.currentTimeMillis();
         try {
             String method = normalizeMethod(request.method());
@@ -189,8 +222,7 @@ public class WorkflowHttpClient {
             // Validate outbound target egress before invoking any external credential login or Control token RPC.
             String callerProjectCode = request.identity() == null ? null : request.identity().projectCode();
             ResolvedTarget initialTarget = resolveAndValidate(appendQuery(request.url(), queryParams), false, callerProjectCode);
-            boolean safeRead = "GET".equals(method) || "HEAD".equals(method);
-            CredentialInjection credential = injectCredential(headers, queryParams, request, safeRead, loginKey);
+            CredentialInjection credential = injectCredential(headers, queryParams, request, isEmployeeRead(method), login);
             String url = appendQuery(request.url(), queryParams);
             ResolvedTarget target = new ResolvedTarget(URI.create(url), initialTarget.address());
 
@@ -264,6 +296,12 @@ public class WorkflowHttpClient {
                             ? ""
                             : new String(responseBytes, StandardCharsets.UTF_8);
                     parsedBody = tryParseJson(contentType, bodyText);
+                    if (request.employeeTokenRequired() && login.employeeToken != null
+                            && (bodyText.contains(login.employeeToken)
+                                || parsedBody != null && parsedBody.toString().contains(login.employeeToken))) {
+                        throw new WorkflowHttpExecutionException("RUNTIME_HTTP_EMPLOYEE_TOKEN_EXPOSED",
+                                "目标系统的响应包含员工凭据，已阻止传递");
+                    }
                 }
                 Map<String, List<String>> responseHeaders = redactHeaders(
                         response.headers(), credential.sensitiveHeaderNames());
@@ -330,8 +368,9 @@ public class WorkflowHttpClient {
                                                  Map<String, String> queryParams,
                                                  HttpExecutionRequest request,
                                                  boolean safeRead,
-                                                 String[] loginKey) {
+                                                 LoginAttempt attempt) {
         if (!StringUtils.hasText(request.credentialRef())) {
+            if (request.employeeTokenRequired()) throw employeeLoginRequired();
             return CredentialInjection.none();
         }
         if (credentialService == null) {
@@ -360,14 +399,15 @@ public class WorkflowHttpClient {
         Set<String> sensitive = WorkflowCredentialTypes.sensitiveHeaderNames(secret, type);
         Map<String, Object> login = WorkflowCredentialTypes.login(secret);
         String ownToken = employeeToken(identity, request.url(), type, safeRead);
-        if (ownToken != null) loginKey[1] = "own";
+        if (request.employeeTokenRequired() && !StringUtils.hasText(ownToken)) throw employeeLoginRequired();
+        attempt.employeeToken = ownToken;
         String loginToken = null;
         if (login != null && ownToken == null) {
             // The sign-in settings are part of the key, so a changed password signs in afresh at once.
             String key = credential.credentialRef() + ":" + credential.revision() + ":" + login.hashCode();
-            loginToken = loginToken(key, login, identity);
-            loginKey[0] = key;
-            if (loginKey.length > 2) loginKey[2] = loginToken;
+            attempt.sharedKey = key;
+            attempt.sharedToken = loginToken(key, login, identity);
+            loginToken = attempt.sharedToken.token();
         }
         switch (type) {
             case WorkflowCredentialTypes.BEARER -> {
@@ -456,6 +496,11 @@ public class WorkflowHttpClient {
         return own.token();
     }
 
+    private static WorkflowHttpExecutionException employeeLoginRequired() {
+        return new WorkflowHttpExecutionException("RUNTIME_HTTP_EMPLOYEE_LOGIN_REQUIRED",
+                "独立应用需要目标系统的员工登录凭据，请先确认该系统的员工登录和接口鉴权配置");
+    }
+
     /** {@code scheme://host:port}, the form login entries' addresses are compared in; "" when not a URL. */
     private static String origin(String url) {
         try {
@@ -473,7 +518,7 @@ public class WorkflowHttpClient {
      * A failed sign-in is remembered for a minute so a wrong password is not retried on every call,
      * which could lock the account in the business system.
      */
-    private String loginToken(String key, Map<String, Object> login, WorkflowExecutionIdentity identity) {
+    private LoginToken loginToken(String key, Map<String, Object> login, WorkflowExecutionIdentity identity) {
         Object lock = loginLocks[Math.floorMod(key.hashCode(), loginLocks.length)];
         synchronized (lock) {
             long now = System.currentTimeMillis();
@@ -482,14 +527,15 @@ public class WorkflowHttpClient {
                 if (cached.token() == null) {
                     throw new WorkflowHttpExecutionException("RUNTIME_HTTP_LOGIN_FAILED", cached.failure());
                 }
-                return cached.token();
+                return cached;
             }
             if (loginTokens.size() > 2000) loginTokens.clear();
             try {
                 String token = signIn(login, identity);
                 long ttlMs = ((Number) login.getOrDefault("ttlMinutes", 30)).longValue() * 60_000L;
-                loginTokens.put(key, new LoginToken(token, null, now + ttlMs));
-                return token;
+                LoginToken fresh = new LoginToken(token, null, now + ttlMs);
+                loginTokens.put(key, fresh);
+                return fresh;
             } catch (WorkflowHttpExecutionException failed) {
                 // Never negative-cache egress denials so newly allowlisted hosts work immediately.
                 if (failed.code() == null || !failed.code().startsWith("RUNTIME_HTTP_EGRESS_")) {
@@ -509,7 +555,7 @@ public class WorkflowHttpClient {
         if (sendsBody) headers.put("Content-Type", String.valueOf(login.get("contentType")));
         HttpExecutionResult response = executeOnce(new HttpExecutionRequest(method, String.valueOf(login.get("url")),
                 null, headers, sendsBody ? "raw" : "none", sendsBody ? body : null, 15_000, null, identity, null,
-                false), new String[3]);
+                false), new LoginAttempt());
         if (response.code() != null && response.code().startsWith("RUNTIME_HTTP_EGRESS_")) {
             throw new WorkflowHttpExecutionException(response.code(), "登录地址被 HTTP 出站策略拒绝");
         }
@@ -1287,8 +1333,17 @@ public class WorkflowHttpClient {
             String credentialRef,
             WorkflowExecutionIdentity identity,
             String expectedCredentialRevision,
-            boolean followRedirects
+            boolean followRedirects,
+            boolean employeeTokenRequired
     ) {
+        public HttpExecutionRequest(String method, String url, Map<String, String> queryParams,
+                                    Map<String, String> headers, String bodyType, String body,
+                                    Integer timeoutMs, String credentialRef, WorkflowExecutionIdentity identity,
+                                    String expectedCredentialRevision, boolean followRedirects) {
+            this(method, url, queryParams, headers, bodyType, body, timeoutMs, credentialRef, identity,
+                    expectedCredentialRevision, followRedirects, false);
+        }
+
         public HttpExecutionRequest(String method, String url, Map<String, String> queryParams,
                                     Map<String, String> headers, String bodyType, String body,
                                     Integer timeoutMs, String credentialRef, WorkflowExecutionIdentity identity,
@@ -1300,22 +1355,6 @@ public class WorkflowHttpClient {
                                     Map<String, String> headers, String bodyType, String body,
                                     Integer timeoutMs, String credentialRef, WorkflowExecutionIdentity identity) {
             this(method, url, queryParams, headers, bodyType, body, timeoutMs, credentialRef, identity, null);
-        }
-
-        public HttpExecutionRequest(String method,
-                                    String url,
-                                    Map<String, String> queryParams,
-                                    Map<String, String> headers,
-                                    String bodyType,
-                                    String body,
-                                    Integer timeoutMs,
-                                    String credentialRef,
-                                    Long projectId,
-                                    String projectCode) {
-            this(method, url, queryParams, headers, bodyType, body, timeoutMs, credentialRef,
-                    projectId != null || StringUtils.hasText(projectCode)
-                            ? WorkflowExecutionIdentity.fromAgent(projectId, projectCode)
-                            : WorkflowExecutionIdentity.untrustedDebug(), null);
         }
     }
 

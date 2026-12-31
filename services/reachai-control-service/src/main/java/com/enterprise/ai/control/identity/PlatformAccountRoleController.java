@@ -36,18 +36,14 @@ import java.util.stream.Collectors;
 
 /**
  * Enterprise account, role, permission and authorization-audit workbench API.
- *
- * <p>The compatibility identity controller keeps login and the original role
- * assignment endpoints. This controller owns the richer administration
- * contract so account lifecycle and custom-role behavior stay explicit and
- * independently testable.</p>
  */
 @RestController
 @RequiredArgsConstructor
 public class PlatformAccountRoleController {
 
+    private static final String DIRECTORY_REVISION = "X-ReachAI-Directory-Revision";
     private static final Set<String> SYSTEM_ROLE_CODES = Set.of(
-            "PLATFORM_ADMIN", "DEVELOPER", "OPERATOR", "MANAGER", "PROJECT_ADMIN", "PROJECT_EDITOR", "PROJECT_VIEWER");
+            "PLATFORM_ADMIN", "DEVELOPER", "MANAGER", "PROJECT_ADMIN", "PROJECT_EDITOR", "PROJECT_VIEWER");
     private static final Set<String> RESERVED_CUSTOM_PERMISSIONS = Set.of(
             PlatformPermissions.ALL, PlatformPermissions.PLATFORM_ADMIN, PlatformPermissions.PROJECT_MEMBER_MANAGE);
     private static final Pattern USERNAME_PATTERN = Pattern.compile("[A-Za-z][A-Za-z0-9._-]{2,95}");
@@ -67,11 +63,14 @@ public class PlatformAccountRoleController {
     private final CapabilityProjectOnboardingClient projectClient;
     private final PlatformAuthProviderMapper authProviderMapper;
     private final PersonnelDirectory directory;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private BusinessUserMapper businessUserMapper;
 
     @GetMapping("/api/platform/account-management/users")
     public ResponseEntity<List<AccountUserView>> listUsers(HttpServletRequest request) {
         requireAdmin(request);
-        return ResponseEntity.ok(accountUserViews());
+        String revision = directory.revision();
+        return ResponseEntity.ok().header(DIRECTORY_REVISION, revision).body(accountUserViews());
     }
 
     @PostMapping("/api/platform/account-management/users")
@@ -149,10 +148,10 @@ public class PlatformAccountRoleController {
                 && Objects.equals(actor.user().getId(), entity.getId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "the current account cannot deactivate itself");
         }
-        if (!"ACTIVE".equals(nextStatus) && "ACTIVE".equalsIgnoreCase(entity.getStatus())) {
-            ensureNotFinalAdministrator(entity.getId());
-        }
+        boolean deactivating = !"ACTIVE".equals(nextStatus) && "ACTIVE".equalsIgnoreCase(entity.getStatus());
+        if (deactivating) ensureNotFinalAdministrator(entity.getId());
         directory.bump();
+        if (deactivating) directory.requireHandoverComplete(entity.getId());
         String previousStatus = entity.getStatus();
         String nextWecom = command.wecomUserId() != null
                 ? ImIdentityBindingService.normalizeImUserId(command.wecomUserId(), "企业微信 ID")
@@ -238,9 +237,7 @@ public class PlatformAccountRoleController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "role grants can be changed only for an ACTIVE account");
         }
-        String revision = request.getHeader("X-ReachAI-Directory-Revision");
-        if (revision != null) directory.lock(revision);
-        else directory.bump();
+        directory.lock(request.getHeader(DIRECTORY_REVISION));
         var previous = grantViews(userId);
         List<NormalizedGrant> grants = normalizeGrants(commands, previous);
         ensureAdministratorGrantInvariant(userId, grants);
@@ -282,7 +279,7 @@ public class PlatformAccountRoleController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "role code already exists");
         }
         String status = normalizeStatus(command.status(), "ACTIVE");
-        List<PlatformPermissionEntity> permissions = normalizeCustomPermissions(command.permissionIds(), status);
+        List<PlatformPermissionEntity> permissions = normalizeCustomPermissions(null, command.permissionIds(), status);
         LocalDateTime now = LocalDateTime.now();
         PlatformRoleEntity role = new PlatformRoleEntity();
         role.setRoleCode(roleCode);
@@ -309,6 +306,8 @@ public class PlatformAccountRoleController {
             @PathVariable Long roleId,
             @RequestBody RoleUpdateCommand command) {
         PlatformAuthenticatedSession actor = requireAdmin(request);
+        // Serialize permission changes with user-grant approvals before taking any role binding locks.
+        directory.bump();
         PlatformRoleEntity role = requireRole(roleId);
         if (isSystemRole(role)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -322,7 +321,7 @@ public class PlatformAccountRoleController {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "deactivating an assigned role requires impact acknowledgement");
         }
-        List<PlatformPermissionEntity> permissions = normalizeCustomPermissions(command.permissionIds(), status);
+        List<PlatformPermissionEntity> permissions = normalizeCustomPermissions(roleId, command.permissionIds(), status);
         role.setRoleName(requireLength(command.roleName(), "roleName", 128));
         role.setDescription(optionalLength(command.description(), "description", 512));
         role.setRoleKind("CUSTOM");
@@ -440,6 +439,14 @@ public class PlatformAccountRoleController {
                     && !Objects.equals(existing.getId(), excludeId)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已绑定其他平台账号");
             }
+            if (businessUserMapper != null) {
+                BusinessUserEntity bizExisting = businessUserMapper.selectOne(new LambdaQueryWrapper<BusinessUserEntity>()
+                        .eq(BusinessUserEntity::getWecomUserId, wecomUserId)
+                        .last("limit 1"));
+                if (bizExisting != null && Objects.equals(wecomUserId, bizExisting.getWecomUserId())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "该企业微信 ID 已在「业务身份关联」中绑定业务用户");
+                }
+            }
         }
         if (StringUtils.hasText(feishuUserId)) {
             PlatformUserEntity existing = userMapper.selectOne(new LambdaQueryWrapper<PlatformUserEntity>()
@@ -448,6 +455,14 @@ public class PlatformAccountRoleController {
             if (existing != null && Objects.equals(feishuUserId, existing.getFeishuUserId())
                     && !Objects.equals(existing.getId(), excludeId)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已绑定其他平台账号");
+            }
+            if (businessUserMapper != null) {
+                BusinessUserEntity bizExisting = businessUserMapper.selectOne(new LambdaQueryWrapper<BusinessUserEntity>()
+                        .eq(BusinessUserEntity::getFeishuUserId, feishuUserId)
+                        .last("limit 1"));
+                if (bizExisting != null && Objects.equals(feishuUserId, bizExisting.getFeishuUserId())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "该飞书 ID 已在「业务身份关联」中绑定业务用户");
+                }
             }
         }
     }
@@ -563,9 +578,16 @@ public class PlatformAccountRoleController {
         Map<Long, Set<String>> roleScopes = new LinkedHashMap<>();
         for (RoleGrantCommand command : requested) {
             PlatformRoleEntity role = roles.get(command.roleId());
+            roleKind(role);
             String scopeType = text(command.scopeType()).toUpperCase(Locale.ROOT);
-            if (!Set.of("GLOBAL", "PROJECT").contains(scopeType)) throw badRequest("unsupported scopeType");
-            String scopeValue = "GLOBAL".equals(scopeType) ? "*" : text(command.scopeValue());
+            if (!Set.of("GLOBAL", "PROJECT", ResourceAccessPolicy.INDEPENDENT).contains(scopeType)) throw badRequest("unsupported scopeType");
+            String scopeValue = text(command.scopeValue());
+            if (ResourceAccessPolicy.INDEPENDENT.equals(scopeType)) {
+                if (!"*".equals(scopeValue) || !"CUSTOM".equals(role.getRoleKind()) || isSystemRole(role)) {
+                    throw badRequest("独立资源范围仅支持自定义角色，范围值须为 *");
+                }
+                requireIndependentPermissions(roleManagementView(role).permissionCodes());
+            }
             if (ProjectAccessService.PROJECT_ONLY.contains(role.getRoleCode()) && !"PROJECT".equals(scopeType)) {
                 throw badRequest("项目角色必须选择具体项目");
             }
@@ -577,17 +599,23 @@ public class PlatformAccountRoleController {
                 throw badRequest("PLATFORM_ADMIN must use GLOBAL/* scope");
             }
             if (!retained && "PROJECT".equals(scopeType)) validateProjectScope(scopeValue);
-            if ("GLOBAL".equals(scopeType) && StringUtils.hasText(command.scopeValue()) && !"*".equals(command.scopeValue().trim())) {
+            if ("GLOBAL".equals(scopeType) && !"*".equals(scopeValue)) {
                 throw badRequest("GLOBAL role scopeValue must be *");
             }
             Set<String> scopes = roleScopes.computeIfAbsent(command.roleId(), ignored -> new LinkedHashSet<>());
             scopes.add(scopeType);
-            if (scopes.size() > 1) throw badRequest("one role cannot be both GLOBAL and PROJECT scoped");
+            if (scopes.size() > 1) throw badRequest("同一人员的同一角色只能使用一种授权范围");
             String key = command.roleId() + "|" + scopeType + "|" + scopeValue;
             if (!keys.add(key)) throw badRequest("duplicate role grant");
             normalized.add(new NormalizedGrant(command.roleId(), scopeType, scopeValue));
         }
         return List.copyOf(normalized);
+    }
+
+    private void requireIndependentPermissions(List<String> codes) {
+        if (codes.isEmpty() || !codes.stream().allMatch(ResourceAccessPolicy::independentPermission)) {
+            throw badRequest("独立资源角色仅支持智能体、工作流、知识库、模型和 Skill 的资源操作权限");
+        }
     }
 
     private void validateProjectScope(String projectCode) {
@@ -601,12 +629,25 @@ public class PlatformAccountRoleController {
         }
     }
 
-    private List<PlatformPermissionEntity> normalizeCustomPermissions(List<Long> ids, String roleStatus) {
-        Set<Long> requested = ids == null ? Set.of() : ids.stream().filter(Objects::nonNull)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        List<PlatformPermissionEntity> permissions = requested.isEmpty() ? List.of()
-                : permissionMapper.selectBatchIds(requested);
-        if (permissions.size() != requested.size()) throw badRequest("all permissionIds must exist");
+    private List<PlatformPermissionEntity> normalizeCustomPermissions(Long roleId, List<Long> ids, String roleStatus) {
+        Set<Long> requested = ids == null ? Set.of() : new LinkedHashSet<>(ids);
+        if (requested.stream().anyMatch(id -> id == null || id <= 0)) {
+            throw badRequest("all permissionIds must be positive");
+        }
+        if (roleId != null) {
+            // Serialize replacements of the same role's bindings.
+            rolePermissionMapper.selectList(new LambdaQueryWrapper<PlatformRolePermissionEntity>()
+                    .eq(PlatformRolePermissionEntity::getRoleId, roleId).last("for update"));
+        }
+        List<PlatformPermissionEntity> permissions = requested.isEmpty() ? List.of() : permissionMapper.selectBatchIds(requested);
+        if (!requested.equals(permissions.stream().map(PlatformPermissionEntity::getId).collect(Collectors.toSet()))) {
+            throw badRequest("all permissionIds must exist");
+        }
+        if (roleId != null && userRoleMapper.selectCount(new LambdaQueryWrapper<PlatformUserRoleEntity>()
+                .eq(PlatformUserRoleEntity::getRoleId,roleId)
+                .eq(PlatformUserRoleEntity::getScopeType,ResourceAccessPolicy.INDEPENDENT)) > 0) {
+            requireIndependentPermissions(permissions.stream().map(PlatformPermissionEntity::getPermissionCode).toList());
+        }
         List<String> reserved = permissions.stream().map(PlatformPermissionEntity::getPermissionCode)
                 .filter(RESERVED_CUSTOM_PERMISSIONS::contains).toList();
         if (!reserved.isEmpty()) {
@@ -707,8 +748,11 @@ public class PlatformAccountRoleController {
     }
 
     private String roleKind(PlatformRoleEntity role) {
-        if (StringUtils.hasText(role.getRoleKind())) return role.getRoleKind().trim().toUpperCase(Locale.ROOT);
-        return SYSTEM_ROLE_CODES.contains(role.getRoleCode()) ? "SYSTEM" : "CUSTOM";
+        String kind = role.getRoleKind();
+        if (!"SYSTEM".equals(kind) && !"CUSTOM".equals(kind)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "roleKind must be SYSTEM or CUSTOM");
+        }
+        return kind;
     }
 
     String normalizeUsername(String value) {
@@ -778,16 +822,6 @@ public class PlatformAccountRoleController {
             String updatedAt, long activeSessionCount,
             List<PlatformIdentityController.PlatformUserRoleGrantView> grants,
             String loginSubject, String wecomUserId, String feishuUserId) {
-
-        public AccountUserView(
-                Long id, String username, String displayName, String email, String mobile,
-                String status, String sourceProvider, String lastLoginAt, String createdAt,
-                String updatedAt, long activeSessionCount,
-                List<PlatformIdentityController.PlatformUserRoleGrantView> grants,
-                String loginSubject) {
-            this(id, username, displayName, email, mobile, status, sourceProvider, lastLoginAt,
-                    createdAt, updatedAt, activeSessionCount, grants, loginSubject, null, null);
-        }
     }
 
     /**
@@ -799,26 +833,11 @@ public class PlatformAccountRoleController {
             String password, String status, List<RoleGrantCommand> grants,
             String loginProvider, String loginSubject,
             String wecomUserId, String feishuUserId) {
-
-        public AccountUserCreateCommand(String username, String displayName, String email, String mobile,
-                                        String password, String status, List<RoleGrantCommand> grants,
-                                        String loginProvider, String loginSubject) {
-            this(username, displayName, email, mobile, password, status, grants, loginProvider, loginSubject, null, null);
-        }
-
-        public AccountUserCreateCommand(String username, String displayName, String email, String mobile,
-                                        String password, String status, List<RoleGrantCommand> grants) {
-            this(username, displayName, email, mobile, password, status, grants, null, null, null, null);
-        }
     }
 
     public record AccountUserUpdateCommand(
             String displayName, String email, String mobile, String status,
             String wecomUserId, String feishuUserId) {
-
-        public AccountUserUpdateCommand(String displayName, String email, String mobile, String status) {
-            this(displayName, email, mobile, status, null, null);
-        }
     }
 
     public record PasswordResetCommand(String password) {

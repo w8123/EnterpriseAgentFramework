@@ -44,8 +44,19 @@ class ActivityServiceTest {
         assertThat(failed.getErrorMessage()).isEqualTo("手机号 138****5678 已存在");
         assertThat(failed.getPagePath()).isEqualTo("/erp/customer");
         assertThat(failed.getUserName()).isEqualTo("芋艿");
+        assertThat(failed.getEventType()).isEqualTo("OPERATION");
         assertThat(failed.getSource()).isEqualTo("java-starter");
         assertThat(saved.getAllValues().get(1).getKeyword()).isEqualTo("张三 138****5678");
+    }
+
+    @Test
+    void rejectsUnknownOutcomeInsteadOfRecordingSuccess() throws Exception {
+        var result = service.ingest("yudao-erp", body("""
+                [{"operation":"POST /erp/create","userId":"1","outcome":"ERROR"},
+                 {"operation":"POST /erp/create","userId":"1","outcome":"FAILURE"}]
+                """));
+        assertThat(result.accepted()).isZero();
+        assertThat(result.dropped()).isEqualTo(2);
     }
 
     @Test

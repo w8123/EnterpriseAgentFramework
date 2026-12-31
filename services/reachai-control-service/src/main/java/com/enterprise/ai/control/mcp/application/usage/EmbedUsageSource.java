@@ -11,9 +11,6 @@ public interface EmbedUsageSource {
     record EmbedUserRow(String appId, String projectCode, String externalUserId, long runs, long sessions,
                         long failed, LocalDateTime lastAt, String tenantId, String globalUserId,
                         long completed, long timedOut, long cancelled, long suspended) {
-        public EmbedUserRow(String app, String project, String user, long runs, long sessions, long failed, LocalDateTime at) {
-            this(app, project, user, runs, sessions, failed, at, "default", null, runs - failed, 0, 0, 0);
-        }
         public AiUsageReader.AccountKey key() {
             return new AiUsageReader.AccountKey(tenantId, appId == null ? projectCode : appId, externalUserId);
         }

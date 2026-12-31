@@ -49,6 +49,19 @@ class DeterministicA2aAgentCardGeneratorTest {
                 card.at("/supportedInterfaces/0/url").asText());
         assertEquals("X-ReachAI-A2A-Key",
                 card.at("/securitySchemes/reachaiApiKey/apiKeySecurityScheme/name").asText());
+        assertEquals("a2a:message:send", card.at("/securityRequirements/0/schemes/reachaiApiKey/list/0").asText());
+        var policy = org.mockito.Mockito.mock(A2aOutboundTargetPolicy.class);
+        var endpoint = java.net.URI.create("https://agent.example.com/a2a/v1");
+        org.mockito.Mockito.when(policy.validate(endpoint)).thenReturn(
+                new A2aOutboundTargetPolicy.ValidatedTarget(endpoint, endpoint.getHost(), null));
+        var parsed = new JacksonA2aRemoteCardParser(objectMapper, policy)
+                .parse(first.agentCardJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var assessment = new JacksonA2aRemoteAuthenticationPlanner(objectMapper)
+                .assess(parsed.securitySchemesJson(), parsed.securityRequirementsJson());
+        assertEquals(true, assessment.authenticationRequired());
+        assertFalse(assessment.anonymousAllowed());
+        assertEquals("X-ReachAI-A2A-Key", assessment.options().get(0).headerName());
+        assertEquals(List.of("a2a:message:send"), assessment.options().get(0).scopes());
         assertFalse(card.at("/capabilities/streaming").asBoolean(true));
         assertFalse(first.agentCardJson().contains("\"kind\""));
         assertFalse(first.agentCardJson().toLowerCase().contains("credential"));
@@ -106,7 +119,7 @@ class DeterministicA2aAgentCardGeneratorTest {
                 1L, "support-partners", "Support partners", null,
                 A2aDirection.INBOUND, environment,
                 anonymous ? A2aTrustLevel.KNOWN : A2aTrustLevel.TRUSTED,
-                methods, Set.of("support.read"),
+                methods, Set.of("a2a:message:send"),
                 new A2aAuthorizationPolicy(Set.of("support-agent"),
                         Set.of("*"),
                         Set.of("answer-question"), Set.of("message:send"), Set.of("*")),

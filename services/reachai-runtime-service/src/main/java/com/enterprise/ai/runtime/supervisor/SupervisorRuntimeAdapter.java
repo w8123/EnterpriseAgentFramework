@@ -12,6 +12,7 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
+import com.enterprise.ai.runtime.interaction.a2ui.AgentUiTurn;
 import java.util.List;
 import java.util.Map;
 
@@ -19,6 +20,18 @@ import java.util.Map;
 public interface SupervisorRuntimeAdapter {
 
     SupervisorResult execute(SupervisorRequest request);
+
+    /** Resolve the stable identity used by the input continuation before consuming a selection. */
+    default SupervisorRuntimeAdapter forInteractiveProfile(RuntimeAgentView agent,
+            com.enterprise.ai.runtime.agent.AgentExecutionPolicies policy) { return this; }
+
+    /** Server profile fingerprint. Built-in engines without an external profile leave it unset. */
+    default String interactiveBinding() { return null; }
+    /** Stable identity for pinned input continuations. Null disables interactive turns. */
+    default String interactiveEngine() { return null; }
+
+    /** Read planners may use validated parameters at dispatch, never automatic context or write tools. */
+    default boolean readOnlyPlanner() { return false; }
 
     /**
      * Continues a Supervisor run after a Workflow interaction completes.
@@ -43,154 +56,55 @@ public interface SupervisorRuntimeAdapter {
                              List<RuntimeAgentSkillBindingSnapshot> skills,
                              List<RemoteAgentBinding> remoteAgents,
                              RuntimeEvalExecutionContext evalContext,
-                             EmbedPageContext page) {
-
-        public SupervisorRequest(RuntimeAgentView agent, RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools, Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant, RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation, WorkflowExecutionIdentity identity,
-                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets, TrustedPersonalMemoryContext personalMemory,
-                                 List<RuntimeAgentSkillBindingSnapshot> skills, List<RemoteAgentBinding> remoteAgents,
-                                 RuntimeEvalExecutionContext evalContext) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation, identity,
-                    resolvedTargets, personalMemory, skills, remoteAgents, evalContext, EmbedPageContext.EMPTY);
-        }
-
+                             EmbedPageContext page,
+                             AgentUiTurn ui,
+                             RuntimeMemoryAccess.Grant memoryGrant) {
         public SupervisorRequest {
             workflowTools = workflowTools == null ? List.of() : List.copyOf(workflowTools);
             eventSink = eventSink == null ? RuntimeAgentExecutionEventSink.NOOP : eventSink;
             cancellation = cancellation == null ? RuntimeAgentExecutionCancellation.NOOP : cancellation;
             resolvedTargets = resolvedTargets == null ? List.of() : List.copyOf(resolvedTargets);
-            personalMemory = personalMemory == null ? TrustedPersonalMemoryContext.empty() : personalMemory;
             skills = skills == null ? List.of() : List.copyOf(skills);
             remoteAgents = remoteAgents == null ? List.of() : List.copyOf(remoteAgents);
             page = page == null ? EmbedPageContext.EMPTY : page;
             evalContext = evalContext == null ? RuntimeEvalExecutionContext.none() : evalContext;
+            memoryGrant = memoryGrant == null ? RuntimeMemoryAccess.Grant.NONE : memoryGrant.restrict(config, identity,
+                    evalContext.isEvaluation() || approvalGrant != null || ui != null && ui.query() != null);
+            personalMemory = !memoryGrant.read() || personalMemory == null || agent == null
+                    ? TrustedPersonalMemoryContext.empty() : personalMemory.forProject(agent.projectCode());
         }
 
         /** Replace turn input while retaining the published bindings and trusted execution context. */
         public SupervisorRequest withInput(Map<String, Object> nextInput) {
             return new SupervisorRequest(agent, config, workflowTools, nextInput, approvalGrant, eventSink,
-                    cancellation, identity, resolvedTargets, personalMemory, skills, remoteAgents, evalContext, page);
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation,
-                                 WorkflowExecutionIdentity identity,
-                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets,
-                                 TrustedPersonalMemoryContext personalMemory,
-                                 List<RuntimeAgentSkillBindingSnapshot> skills,
-                                 List<RemoteAgentBinding> remoteAgents) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation,
-                    identity, resolvedTargets, personalMemory, skills, remoteAgents,
-                    RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation,
-                                 WorkflowExecutionIdentity identity,
-                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets,
-                                 TrustedPersonalMemoryContext personalMemory,
-                                 List<RuntimeAgentSkillBindingSnapshot> skills) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation,
-                    identity, resolvedTargets, personalMemory, skills, List.of(),
-                    RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation,
-                                 WorkflowExecutionIdentity identity,
-                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets,
-                                 TrustedPersonalMemoryContext personalMemory) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation,
-                    identity, resolvedTargets, personalMemory, List.of(), List.of(),
-                    RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation,
-                                 WorkflowExecutionIdentity identity,
-                                 List<RuntimeResolvedWorkflowTarget> resolvedTargets) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation, identity,
-                    resolvedTargets, TrustedPersonalMemoryContext.empty(), List.of(), List.of(),
-                    RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation,
-                                 WorkflowExecutionIdentity identity) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation, identity, List.of(),
-                    TrustedPersonalMemoryContext.empty(), List.of(), List.of(), RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink,
-                                 RuntimeAgentExecutionCancellation cancellation) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink, cancellation, null, List.of(),
-                    TrustedPersonalMemoryContext.empty(), List.of(), List.of(), RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant,
-                                 RuntimeAgentExecutionEventSink eventSink) {
-            this(agent, config, workflowTools, input, approvalGrant, eventSink,
-                    RuntimeAgentExecutionCancellation.NOOP, null, List.of(), TrustedPersonalMemoryContext.empty(),
-                    List.of(), List.of(), RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input,
-                                 PolicyApprovalGrant approvalGrant) {
-            this(agent, config, workflowTools, input, approvalGrant, RuntimeAgentExecutionEventSink.NOOP,
-                    RuntimeAgentExecutionCancellation.NOOP, null, List.of(), TrustedPersonalMemoryContext.empty(),
-                    List.of(), List.of(), RuntimeEvalExecutionContext.none());
-        }
-
-        public SupervisorRequest(RuntimeAgentView agent,
-                                 RuntimeAgentConfigSnapshot config,
-                                 List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                 Map<String, Object> input) {
-            this(agent, config, workflowTools, input, null, RuntimeAgentExecutionEventSink.NOOP,
-                    RuntimeAgentExecutionCancellation.NOOP, null, List.of(), TrustedPersonalMemoryContext.empty(),
-                    List.of(), List.of(), RuntimeEvalExecutionContext.none());
+                    cancellation, identity, resolvedTargets, personalMemory, skills, remoteAgents, evalContext, page, ui, memoryGrant);
         }
     }
 
     /** Immutable execution snapshot; Supervisor never receives the A2A persistence entity. */
+    static List<RemoteAgentBinding> remoteAgentSnapshots(
+            com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContext context) {
+        if (context == null || context.remoteAgents() == null || context.remoteAgents().isEmpty()) {
+            return List.of();
+        }
+        return context.remoteAgents().stream()
+                .filter(java.util.Objects::nonNull)
+                .map(binding -> new SupervisorRuntimeAdapter.RemoteAgentBinding(
+                        binding.getId(),
+                        binding.getPrincipalId(),
+                        binding.getRemoteAgentId(),
+                        binding.getRemoteAgentRevisionId(),
+                        binding.getRemoteAgentKeySnapshot(),
+                        binding.getToolName(),
+                        binding.getDescriptionSnapshot(),
+                        binding.getAllowedSkillIdsJson(),
+                        binding.getOutputModesJson(),
+                        binding.getRiskLevel(),
+                        binding.getPermissionKey(),
+                        binding.getEnabled()))
+                .toList();
+    }
+
     record RemoteAgentBinding(Long id,
                               Long principalId,
                               Long remoteAgentId,

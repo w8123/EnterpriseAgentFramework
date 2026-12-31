@@ -32,7 +32,6 @@ class ModelCatalogManualSyncServiceTest {
         runMapper = mock(ModelCatalogSyncRunMapper.class);
         worker = mock(ModelCatalogSyncWorker.class);
         properties = new ModelCatalogSyncProperties();
-        properties.setAnalyzerModelInstanceId("catalog-analyzer");
         properties.setMaxAttempts(3);
         settingsService = mock(ModelCatalogSettingsService.class);
         when(settingsService.analyzerConfigured()).thenReturn(true);

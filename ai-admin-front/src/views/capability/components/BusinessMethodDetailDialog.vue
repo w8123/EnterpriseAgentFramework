@@ -42,18 +42,29 @@
               <header class="section-heading"><h3>输入参数 <span>{{ capabilityParameterCount(parameters.inputs) }}</span></h3><el-button v-if="parameters.inputs.length" text :icon="CopyDocument" @click="copyText(businessMethodInputContract(method), '输入契约')">复制输入契约</el-button></header>
               <CapabilityParameterTable v-if="parameters.inputs.length" :parameters="parameters.inputs" />
               <div v-else class="inspector-empty-inline"><el-icon><CircleCheck /></el-icon>无需输入参数</div>
+              <InputDefaultPolicy v-if="method.projectCode && method.qualifiedName" :project-code="method.projectCode"
+                source-kind="CAPABILITY" :source-ref="method.qualifiedName" :can-write="canWrite" />
             </section>
             <section class="inspector-section">
               <header class="section-heading"><h3>返回结果 <span v-if="parameters.outputs.length">{{ capabilityParameterCount(parameters.outputs) }}</span></h3></header>
               <CapabilityParameterTable v-if="parameters.outputs.length" :parameters="parameters.outputs" output />
               <div v-else class="response-definition"><code>{{ method.responseType || '未声明返回类型' }}</code><p>来源尚未提供返回字段说明。</p></div>
             </section>
+            <slot name="relations" />
+          </el-tab-pane>
+
+          <el-tab-pane label="业务语义" name="semantics" lazy>
+            <CapabilitySemanticPanel v-if="modelValue" asset-kind="BUSINESS_METHOD"
+              :project-code="method.projectCode" :qualified-name="method.qualifiedName" :can-write="canWrite"
+              @navigate="navigate" @dirty-change="semanticDirty = $event" @saved="emit('semantic-saved')" />
           </el-tab-pane>
 
           <el-tab-pane label="试调用" name="invocation">
             <BusinessMethodInvocationPanel
               v-if="method"
               :method-name="method.name"
+              :project-id="method.projectId"
+              :qualified-name="method.qualifiedName"
               :project-code="method.projectCode"
               :context-key="contextKey"
               :active="tab === 'invocation'"
@@ -104,7 +115,10 @@
           <div class="aside-label">调用状态 <el-button text :icon="Refresh" :aria-label="`重新读取${assetLabel}状态`" @click="loadDetail" /></div>
           <div class="readiness-title"><el-icon><component :is="readiness.tone === 'success' ? CircleCheck : Warning" /></el-icon><strong>{{ readiness.title }}</strong></div>
           <p>{{ readiness.description }}</p>
-          <el-button v-if="method.projectCode && readiness.tone !== 'success' && method.enabled" text type="primary" :icon="ArrowRight" @click="openChanges">检查当前{{ assetLabel }}变化</el-button>
+          <div v-if="method.projectCode" class="method-changes">
+            <el-button v-if="pendingChange || (readiness.tone !== 'success' && method.enabled)" text type="primary" :icon="ArrowRight" @click="openChanges()">检查当前{{ assetLabel }}变化</el-button>
+            <el-button text :icon="Clock" @click="openChanges(true)">变更记录</el-button>
+          </div>
         </section>
         <section class="aside-section">
           <h3>调用须知</h3>
@@ -114,7 +128,7 @@
         </section>
         <section class="aside-section source-section">
           <h3>来源项目</h3><strong>{{ method.sourceProjectName || method.projectCode || '项目未提供' }}</strong>
-          <p>{{ capabilitySourceLabel(method.source, method.sourceLocation) }}<template v-if="metadata.domain"> · {{ metadata.domain }}</template></p>
+          <p>{{ capabilitySourceLabel(method.source) }}<template v-if="metadata.domain"> · {{ metadata.domain }}</template></p>
           <el-button v-if="method.projectCode" :icon="FolderOpened" @click="openSourceProject()">查看来源项目</el-button>
         </section>
       </aside>
@@ -130,7 +144,8 @@
     :close-on-click-modal="false"
     @update:model-value="closeDiscardConfirmation"
   >
-    <p class="discard-copy">当前试调用输入尚未提交。放弃后会从页面内存中清除；最近调用记录只保留调用 ID 和时间。</p>
+    <p v-if="semanticDirty" class="discard-copy">业务语义尚未保存。放弃后会清除本次编辑和未提交的试调用输入。</p>
+    <p v-else class="discard-copy">当前试调用输入尚未提交。放弃后会从页面内存中清除；最近调用记录只保留调用 ID 和时间。</p>
     <template #footer>
       <LiquidGlassButton ref="discardCancel" native-type="button" @click="cancelDiscard">继续编辑</LiquidGlassButton>
       <LiquidGlassButton native-type="button" type="danger" @click="confirmDiscard">放弃输入</LiquidGlassButton>
@@ -139,18 +154,21 @@
 </template>
 
 <script setup lang="ts">
+import InputDefaultPolicy from '@/views/capability/components/InputDefaultPolicy.vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter, type LocationQueryRaw, type RouteLocationRaw } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { ArrowRight, CircleCheck, Connection, CopyDocument, FolderOpened, Loading, Refresh, Share, User, Warning } from '@element-plus/icons-vue'
+import { ArrowRight, CircleCheck, Clock, Connection, CopyDocument, FolderOpened, Loading, Refresh, Share, User, Warning } from '@element-plus/icons-vue'
+import { withoutCapabilityOverlay } from '@/views/registry/resources/resourceModel'
+import CapabilitySemanticPanel from '@/components/semantics/CapabilitySemanticPanel.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
+import { platformSessionUser } from '@/auth/platformSession'
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WRITE } from '@/auth/platformAccess'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { getBusinessMethod, getBusinessMethodReferences } from '@/api/businessMethod'
 import type { AssetReferences } from '@/types/assetReferences'
 import { isBusinessMethodInfo, type BusinessMethodInfo } from '@/types/businessMethod'
 import { copyAiCodingText } from '@/utils/aiCodingClipboard'
-import { withProjectScopeQuery } from '@/utils/projectScope'
-import { BUSINESS_METHOD_CATALOG_PATH } from '../businessCapabilityRoutes'
 import { capabilityDescription, capabilityDescriptionHasEncodingIssue, capabilityDisplayName, capabilityEndpoint, capabilityParameterCount, capabilitySideEffectLabel, capabilitySideEffectTone, capabilitySourceLabel, capabilityStableName } from '../capabilityGovernance'
 import { capabilityExecutionFacts, businessMethodInputContract, businessMethodReadiness, splitAssetParameters } from '../businessMethodDetail'
 import { referenceKindLabel, referenceStage, usageRoute } from '../referenceUsage'
@@ -161,19 +179,22 @@ import { LiquidGlassNotice, LiquidGlassTabs, LiquidGlassButton } from '@/compone
 const props = withDefaults(defineProps<{
   modelValue: boolean
   method: BusinessMethodInfo | null
-  contextKey?: string
-  freshDetail?: boolean
+  contextKey: string
+  pendingChange?: boolean
+  initialTab?: 'contract' | 'semantics'
 }>(), {
-  contextKey: '',
-  freshDetail: false,
+  initialTab: 'contract',
 })
-const emit = defineEmits<{ 'update:modelValue': [value: boolean]; refreshed: [method: BusinessMethodInfo] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; 'semantic-saved': [] }>()
 const router = useRouter()
 const route = useRoute()
 const method = ref<BusinessMethodInfo | null>(null)
+const canWrite = computed(() => !!method.value?.projectCode && hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WRITE, 'PROJECT', null, method.value.projectCode))
 const loading = ref(false)
 const loadError = ref('')
 const tab = ref('contract')
+const semanticDirty = ref(false)
 const references = ref<AssetReferences | null>(null)
 const referencesLoading = ref(false)
 const referencesError = ref('')
@@ -184,7 +205,7 @@ const pendingNavigation = ref<RouteLocationRaw | null>(null)
 let sequence = 0
 let referenceSequence = 0
 const assetLabel = '业务方法'
-const catalogLabel = '业务方法目录'
+const catalogLabel = '业务方法'
 const technicalEndpointLabel = 'HTTP 传输入口'
 const parameters = computed(() => splitAssetParameters(method.value?.parameters))
 const readiness = computed(() => businessMethodReadiness(method.value!))
@@ -222,10 +243,20 @@ async function loadDetail() {
   try {
     const { data } = await getBusinessMethod(name)
     if (current !== sequence) return
+    if (data?.status === 'REMOVED') {
+      method.value = null
+      loadError.value = '这项业务方法已不存在，请刷新目录。'
+      return
+    }
     if (!isBusinessMethodInfo(data) || data.name !== name || data.assetId !== props.method?.assetId
-      || data.projectId !== props.method?.projectId) throw new Error('Invalid business method owner response')
-    method.value = data; emit('refreshed', data)
-  } catch (error) { if (current === sequence) loadError.value = errorText(error) }
+      || data.projectId !== props.method?.projectId || data.projectCode !== props.method.projectCode
+      || data.qualifiedName !== props.method.qualifiedName) throw new Error('Invalid business method owner response')
+    method.value = data
+  } catch (error) {
+    if (current !== sequence) return
+    if ((error as { response?: { status?: number } })?.response?.status === 404) method.value = null
+    loadError.value = errorText(error)
+  }
   finally { if (current === sequence) { loading.value = false; if (!loadError.value && tab.value === 'references') void loadReferences() } }
 }
 async function loadReferences() {
@@ -250,7 +281,7 @@ async function copyText(value: string, label: string) {
   else ElMessage.warning('复制未成功，请选择内容后手动复制。')
 }
 function shouldConfirmDiscard() {
-  return invocationDirty.value
+  return invocationDirty.value || semanticDirty.value
 }
 function openDiscardConfirmation() {
   discardConfirmation.value = true
@@ -271,15 +302,36 @@ function handleDetailBeforeClose(done: () => void) {
   done()
 }
 function closeDiscardConfirmation(value: boolean) {
-  if (!value) discardConfirmation.value = false
+  if (!value) cancelDiscard()
 }
-function cancelDiscard() { discardConfirmation.value = false; pendingNavigation.value = null }
+let pendingLeave: ((allowed: boolean) => void) | undefined
+function guardDraft() {
+  if (!props.modelValue || !shouldConfirmDiscard()) return true
+  pendingNavigation.value = null
+  openDiscardConfirmation()
+  return new Promise<boolean>(resolve => { pendingLeave?.(false); pendingLeave = resolve })
+}
+onBeforeRouteLeave(guardDraft)
+onBeforeRouteUpdate(guardDraft)
+onBeforeUnmount(() => pendingLeave?.(false))
+function cancelDiscard() {
+  discardConfirmation.value = false
+  pendingNavigation.value = null
+  pendingLeave?.(false)
+  pendingLeave = undefined
+}
 function confirmDiscard() {
   discardConfirmation.value = false
+  semanticDirty.value = false
   invocationDirty.value = false
   const target = pendingNavigation.value
   pendingNavigation.value = null
-  emit('update:modelValue', false)
+  if (pendingLeave) {
+    pendingLeave(true)
+    pendingLeave = undefined
+    return
+  }
+  if (!target) emit('update:modelValue', false)
   if (target) void router.push(target)
 }
 function navigate(target: RouteLocationRaw) {
@@ -288,22 +340,7 @@ function navigate(target: RouteLocationRaw) {
     openDiscardConfirmation()
     return
   }
-  emit('update:modelValue', false)
   void router.push(target)
-}
-function ownerScopeQuery(owner: BusinessMethodInfo): LocationQueryRaw {
-  const query = withProjectScopeQuery(route.query, {
-    kind: 'project',
-    project: {
-      id: owner.projectId,
-      projectCode: owner.projectCode,
-      name: owner.sourceProjectName || owner.projectCode,
-    },
-  }) as LocationQueryRaw
-  delete query.subjectType
-  delete query.subjectId
-  delete query.subjectKey
-  return query
 }
 function openSourceProject() {
   const owner = method.value
@@ -311,29 +348,39 @@ function openSourceProject() {
   navigate({
     name: 'RegistryProjectDetail',
     params: { projectCode: owner.projectCode },
-    query: ownerScopeQuery(owner),
+    query: {},
   })
 }
-function openChanges() {
+function openChanges(history = false) {
   const owner = method.value
-  if (!owner?.projectCode) return
+  if (!owner?.projectCode || !owner.qualifiedName) return
   navigate({
-    path: BUSINESS_METHOD_CATALOG_PATH,
+    name: 'ProjectBusinessResources',
+    params: { projectCode: owner.projectCode },
     query: {
-      ...ownerScopeQuery(owner),
-      changes: 'open',
-      changeSearch: capabilityStableName(owner),
+      ...withoutCapabilityOverlay(route.query),
+      tab: 'capabilities',
+      tool: 'changes',
+      changeMethod: owner.qualifiedName,
+      changes: history ? 'history' : undefined,
     },
   })
 }
-watch([() => props.modelValue, () => props.method?.name, () => props.contextKey], (_next, previous) => {
+watch([() => props.modelValue, () => props.method?.name, () => props.contextKey, () => props.method?.status], (_next, previous) => {
   ++sequence; ++referenceSequence
+  semanticDirty.value = false
   invocationDirty.value = false
   discardConfirmation.value = false
   pendingNavigation.value = null
   if (!props.modelValue) return
-  method.value = props.method; tab.value = 'contract'
-  if (props.freshDetail && isBusinessMethodInfo(props.method) && (!previous || !previous[0] || previous[1] !== props.method.name)) {
+  if (props.method?.status === 'REMOVED') {
+    method.value = null
+    loading.value = false
+    loadError.value = '这项业务方法已不存在，请刷新目录。'
+    return
+  }
+  method.value = props.method; tab.value = props.initialTab
+  if (isBusinessMethodInfo(props.method) && (!previous || !previous[0] || previous[1] !== props.method.name)) {
     loading.value = false; loadError.value = ''; references.value = null; referencesError.value = ''; referencesLoading.value = false
   } else void loadDetail()
 }, { immediate: true })
@@ -381,7 +428,8 @@ onBeforeUnmount(() => { ++sequence; ++referenceSequence })
 .is-danger .readiness-title .el-icon { color: var(--status-danger); }
 .is-neutral .readiness-title .el-icon { color: var(--status-neutral); }
 .readiness-panel p, .aside-section p { color: var(--text-secondary); font-size: 12px; line-height: 1.8; margin: 8px 0 0; }
-.readiness-panel > .el-button { font-size: 12px; padding: 4px 0; margin-top: 10px; }
+.method-changes { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-top: 8px; }
+.method-changes > .el-button { font-size: 12px; padding: 4px 0; margin: 0; }
 .aside-section { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border-divider); }
 .aside-section h3 { margin-bottom: 12px; }
 .execution-facts { margin: 14px 0 0; display: grid; gap: 10px; }

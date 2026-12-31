@@ -3,7 +3,6 @@ package com.enterprise.ai.pipeline;
 import com.enterprise.ai.pipeline.document.DocumentParseResult;
 import com.enterprise.ai.pipeline.document.DocumentChunkSource;
 import lombok.Data;
-import org.springframework.web.multipart.MultipartFile;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,9 +30,6 @@ public class PipelineContext {
 
     // ==================== 输入参数 ====================
 
-    /** 上传的原始文件 */
-    private MultipartFile file;
-
     /** 文件业务ID */
     private String fileId;
 
@@ -49,7 +45,7 @@ public class PipelineContext {
     private String importJobId;
     /** Unique worker lease for this indexing execution, separate from the durable job ID. */
     private String importLeaseOwner;
-    /** Independent identity for a synchronous PIPELINE, DIRECT or REEMBED write. */
+    /** Independent identity for a workflow upsert or a chunk replacement. */
     private String indexExecutionId;
     private String indexOperation;
     private com.enterprise.ai.pipeline.document.job.DocumentIndexTargetSnapshot indexTarget;
@@ -107,12 +103,6 @@ public class PipelineContext {
     /** 各步骤耗时记录 (stepName → ms) */
     private Map<String, Long> stepDurations = new HashMap<>();
 
-    /** 是否已中断 */
-    private boolean aborted = false;
-
-    /** 中断原因 */
-    private String abortReason;
-
     // ==================== 便捷方法 ====================
 
     /**
@@ -120,13 +110,5 @@ public class PipelineContext {
      */
     public void recordDuration(String stepName, long durationMs) {
         stepDurations.put(stepName, durationMs);
-    }
-
-    /**
-     * 中断流水线
-     */
-    public void abort(String reason) {
-        this.aborted = true;
-        this.abortReason = reason;
     }
 }

@@ -19,6 +19,19 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class RuntimeAgentGraphSyncServiceTest {
+
+    @Test
+    void registrationRejectsMissingOrCoercedRevisionsAndUnsupportedGraphFields() throws Exception {
+        var mapper = new ObjectMapper();
+        for (String json : List.of("{}", "{\"sourceRevision\":0}", "{\"sourceRevision\":-4}",
+                "{\"sourceRevision\":1.5}", "{\"sourceRevision\":\"2\"}",
+                "{\"sourceRevision\":1,\"systemPrompt\":\"hidden\"}",
+                "{\"sourceRevision\":1,\"visibility\":\"PRIVATE\"}")) {
+            assertThrows(java.io.IOException.class, () -> mapper.readValue(json, AgentGraphRegistration.class));
+        }
+        assertEquals(2L, mapper.readValue("{\"sourceRevision\":2}", AgentGraphRegistration.class).sourceRevision());
+    }
+
     @Test
     void diffOnlyMapsOwnerReceiptsWithoutReportingWrites() {
         var projects = mock(RuntimeCapabilityCatalogClient.class);
@@ -65,12 +78,27 @@ class RuntimeAgentGraphSyncServiceTest {
     }
 
     @Test
+    void missingOrMismatchedProjectIdentityCannotRouteSync() {
+        var projects = mock(RuntimeCapabilityCatalogClient.class);
+        var owner = mock(RuntimeSdkWorkflowSyncService.class);
+        var registry = new RuntimeAgentGraphSyncService(projects, owner, new ObjectMapper());
+        for (var response : List.<Map<String, Object>>of(Map.of("projectId", 7L),
+                Map.of("projectId", 7, "projectCode", "foreign"),
+                Map.of("projectId", 7.5, "projectCode", "orders"))) {
+            when(projects.getProject("orders")).thenReturn(response);
+            assertThrows(IllegalArgumentException.class, () -> registry.sync("orders",
+                    new AgentGraphSyncRequest("sync-1", "SDK", true, List.of(graph("helper")))));
+        }
+        verifyNoInteractions(owner);
+    }
+
+    @Test
     void missingGraphIsRejectedBeforeCallingTheOwner() {
         var projects = mock(RuntimeCapabilityCatalogClient.class);
         var owner = mock(RuntimeSdkWorkflowSyncService.class);
         when(projects.getProject("orders")).thenReturn(Map.of("projectId", 7L, "projectCode", "orders"));
         var registry = new RuntimeAgentGraphSyncService(projects, owner, new ObjectMapper());
-        var missing = new AgentGraphRegistration("helper", "Helper", null, null, null, null, null, null, Map.of());
+        var missing = new AgentGraphRegistration("helper", "Helper", null, null, null, null, null, null, Map.of(), null, 1L);
         assertThrows(IllegalArgumentException.class, () -> registry.sync("orders",
                 new AgentGraphSyncRequest("sync-1", "SDK", true, List.of(missing))));
         verifyNoInteractions(owner);
@@ -80,6 +108,6 @@ class RuntimeAgentGraphSyncServiceTest {
         var spec = GraphSpec.builder().node(GraphSpec.Node.builder().id("answer").type("LLM")
                 .config(Map.of("modelInstanceId", "model-a")).build())
                 .entryNodeId("answer").exitNodeIds(List.of("answer")).build();
-        return new AgentGraphRegistration(code, "Helper", null, null, null, null, null, spec, Map.of("team", "ops"));
+        return new AgentGraphRegistration(code, "Helper", null, null, null, null, null, spec, Map.of("team", "ops"), null, 1L);
     }
 }

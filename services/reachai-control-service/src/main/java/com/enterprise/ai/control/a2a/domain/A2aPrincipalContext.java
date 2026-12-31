@@ -10,8 +10,7 @@ public record A2aPrincipalContext(
         String tenantScope,
         A2aAuthenticationMethod authenticationMethod,
         A2aTrustLevel trustLevel,
-        Set<String> scopes,
-        DelegatedUserAttestation delegatedUser) {
+        Set<String> scopes) {
 
     public A2aPrincipalContext {
         if (principalId <= 0) {
@@ -23,21 +22,5 @@ public record A2aPrincipalContext(
         }
         tenantScope = tenantScope == null ? "" : tenantScope.trim();
         scopes = scopes == null ? Set.of() : Set.copyOf(scopes);
-    }
-
-    public boolean hasScope(String requiredScope) {
-        return requiredScope != null && scopes.contains(requiredScope);
-    }
-
-    public record DelegatedUserAttestation(
-            String delegatedUserId,
-            String attestationType,
-            String attestationReference) {
-
-        public DelegatedUserAttestation {
-            delegatedUserId = A2aDomainText.requireText(delegatedUserId, "delegatedUserId");
-            attestationType = A2aDomainText.requireText(attestationType, "attestationType");
-            attestationReference = A2aDomainText.requireText(attestationReference, "attestationReference");
-        }
     }
 }

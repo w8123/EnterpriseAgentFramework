@@ -2,8 +2,7 @@ package com.enterprise.ai.runtime.agent;
 
 /**
  * Agent identity and entry-surface contract.
- * Supervisor runtime configuration is versioned separately through
- * {@code /api/agents/{agentId}/config-versions/draft}.
+ * Supervisor runtime configuration is edited separately with revision-checked draft commands.
  */
 public record RuntimeAgentIdentityRequest(
         String id,

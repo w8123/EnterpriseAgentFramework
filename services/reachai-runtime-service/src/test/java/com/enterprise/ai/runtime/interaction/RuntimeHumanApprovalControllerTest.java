@@ -30,7 +30,7 @@ class RuntimeHumanApprovalControllerTest {
         RuntimeHumanApprovalController controller = new RuntimeHumanApprovalController(service);
         RuntimeHumanApprovalService.PendingHumanApprovalView approval =
                 new RuntimeHumanApprovalService.PendingHumanApprovalView(
-                        "approval-1", "trace-1", "session-1", "u-1", "agent-7", "node-1", "PENDING",
+                        "approval-1", "trace-1", "session-1", "u-1", "agent-7", "node-1", "WAITING_USER",
                         null, null, null, "Approve", "Confirm?", java.util.Map.of(), java.util.Map.of());
         when(service.listPendingHumanApprovals("agent-7", "u-1", 50)).thenReturn(List.of(approval));
 

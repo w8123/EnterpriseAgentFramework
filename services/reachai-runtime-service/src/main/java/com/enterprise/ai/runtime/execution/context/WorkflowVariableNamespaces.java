@@ -2,7 +2,6 @@ package com.enterprise.ai.runtime.execution.context;
 
 import org.springframework.util.StringUtils;
 
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -61,14 +60,7 @@ public final class WorkflowVariableNamespaces {
     }
 
     public static boolean isReservedAlias(String alias) {
-        if (!StringUtils.hasText(alias)) {
-            return true;
-        }
-        String normalized = alias.trim();
-        if (normalized.startsWith("__")) {
-            return true;
-        }
-        return RESERVED_ROOTS.contains(normalized);
+        return isReservedRoot(alias);
     }
 
     /**
@@ -135,7 +127,4 @@ public final class WorkflowVariableNamespaces {
         return VAR_ROOT + "." + normalized;
     }
 
-    public static String lookupKey(String raw) {
-        return raw == null ? "" : raw.trim().replace('-', '_').toUpperCase(Locale.ROOT);
-    }
 }

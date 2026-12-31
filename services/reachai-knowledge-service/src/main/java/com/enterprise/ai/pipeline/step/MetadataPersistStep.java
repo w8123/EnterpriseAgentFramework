@@ -88,8 +88,7 @@ public class MetadataPersistStep implements PipelineStep {
         fileInfo.setFileName(context.getFileName());
         fileInfo.setChunkCount(chunks.size());
         fileInfo.setStatus(1);
-        fileInfo.setFileSize(context.getSourceFileSize() != null ? context.getSourceFileSize()
-                : context.getFile() != null ? context.getFile().getSize() : 0L);
+        fileInfo.setFileSize(context.getSourceFileSize() != null ? context.getSourceFileSize() : 0L);
         DocumentParseResult parsedDocument = context.getParsedDocument();
         String suffix = parsedDocument != null && parsedDocument.getFormat() != null
                 ? parsedDocument.getFormat().getExtension()
@@ -114,7 +113,7 @@ public class MetadataPersistStep implements PipelineStep {
             chunk.setKnowledgeBaseId(kb.getId());
             chunk.setContent(chunks.get(i));
             chunk.setChunkIndex(i);
-            chunk.setVectorId(i < vectorIds.size() ? vectorIds.get(i) : null);
+            chunk.setVectorId(vectorIds.get(i));
             chunk.setCollectionName(context.getVectorCollectionName());
             chunk.setHitCount(0);
             chunk.setEnabled(1);

@@ -243,4 +243,31 @@ describe('ConversationMessageItem markdown', () => {
     expect(user.find('.reachai-block__markdown').exists()).toBe(false)
     expect(user.text()).toContain('**不要加粗**')
   })
+
+  it('renders personal memory action receipt pills when metadata reports memory mutations', () => {
+    const assistant = mount(ConversationMessageItem, {
+      props: {
+        message: assistantMessage({
+          metadata: {
+            personalMemoryActions: [
+              { action: 'SAVED', memoryId: 12, layerName: '芋道 ERP', groupName: '偏好', title: '默认仓库' },
+              { action: 'FORGOTTEN', memoryId: 9 },
+              { action: 'UNKNOWN' }, { action: 'FAILED' }, { action: 'PENDING' },
+              { action: 'APPLIED', appliedDefaults: ['显示格式'] },
+              { action: 'APPLIED_FAILED', appliedDefaults: ['查询周期'] },
+            ],
+          },
+        }),
+      },
+    })
+    const receipts = assistant.find('[data-reachai-part="memory-receipts"]')
+    expect(receipts.exists()).toBe(true)
+    expect(receipts.text()).toContain('已记住 · 芋道 ERP · 偏好（默认仓库）')
+    expect(receipts.text()).toContain('已删除记忆')
+    expect(receipts.text()).toContain('记忆变更结果未知')
+    expect(receipts.text()).toContain('记忆变更未完成')
+    expect(receipts.text()).toContain('待本人确认')
+    expect(receipts.text()).toContain('已使用查询默认值 · 显示格式')
+    expect(receipts.text()).toContain('查询失败，已使用默认条件 · 查询周期')
+  })
 })

@@ -34,17 +34,13 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
     private final RuntimeAgentWorkflowAttachmentService agentAttachments;
     private final ObjectMapper objectMapper;
 
-    public AttachmentResult attach(Long pathProjectId, AttachRequest request) {
-        if (request == null || !StringUtils.hasText(request.workflowId())) {
-            throw new AiCodingAttachmentException("WORKFLOW_NOT_FOUND", "workflowId is required");
-        }
-        return attach(resolveProject(pathProjectId, null), request, false);
-    }
-
     @Override
     public AttachmentResult attachInKnownProject(Long projectId, String projectCode, AttachRequest request) {
         if (request == null || !StringUtils.hasText(request.workflowId())) {
             throw new AiCodingAttachmentException("WORKFLOW_NOT_FOUND", "workflowId is required");
+        }
+        if (projectId == null && projectCode == null && StringUtils.hasText(request.agentId())) {
+            return attach(new ProjectRef(null, null, null), request, false);
         }
         if (projectId == null || !StringUtils.hasText(projectCode)) {
             throw new AiCodingAttachmentException(
@@ -86,7 +82,7 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
         try {
             boolean defaultReadOnly = !"PAGE_ASSISTANT".equalsIgnoreCase(workflowKind);
             WorkflowToolRequest tool = new WorkflowToolRequest(workflow.getId(),
-                    firstText(request.toolName(), fallbackToolName(workflow.getKeySlug())),
+                    firstText(request.toolName(), RuntimeWorkflowAgentAttachmentPort.fallbackToolName(workflow.getKeySlug())),
                     firstText(request.descriptionOverride(), workflow.getDescription()),
                     writeJsonOrNull(request.inputSchema()), writeJsonOrNull(request.outputSchema()),
                     firstText(request.riskLevel(), defaultReadOnly ? "READ" : "PAGE_ACTION"),
@@ -95,7 +91,7 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
             var result = agentAttachments.attach(new RuntimeAgentWorkflowAttachmentService.ProjectRef(
                             project.projectId(), project.projectCode(), project.visibility()),
                     new RuntimeAgentWorkflowAttachmentService.Command(request.agentId(), request.agentKeySlug(),
-                            request.modelInstanceId(), firstText(request.publishedBy(), "Cursor"), tool,
+                            request.modelInstanceId(), request.publishedBy(), tool,
                             firstText(request.replaceWorkflowId()), !hasToolOverrides(request), request.baseRevision(), createTarget));
             return toResult(project, new AgentRef(result.agentId(), result.agentKeySlug()), workflow,
                     result.config(), !result.reused(), result.reused(), firstText(request.replaceWorkflowId()));
@@ -124,7 +120,7 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
         ProjectRef project = resolveProject(request.projectId(), request.projectCode());
         RuntimeWorkflowDefinitionView workflow = pageAssistantWorkflow(workflowId, project);
         return attach(project, new AttachRequest(workflow.getId(), request.agentId(), null, request.modelInstanceId(),
-                request.publishedBy(), null, null, null, null, null, null, null, null, request.replaceWorkflowId()), false);
+                request.publishedBy(), null, null, null, null, null, null, null, null, request.replaceWorkflowId(), null), false);
     }
 
     @Override
@@ -283,21 +279,7 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
                 }
             }
         }
-        return fallbackToolName(workflow.getKeySlug());
-    }
-
-    private String fallbackToolName(String keySlug) {
-        String source = StringUtils.hasText(keySlug) ? keySlug.trim() : "workflow_tool";
-        String normalized = source.replaceAll("[^A-Za-z0-9_]", "_")
-                .replaceAll("_+", "_")
-                .replaceAll("^_+|_+$", "");
-        if (normalized.isEmpty() || !Character.isLetter(normalized.charAt(0))) {
-            normalized = "workflow_" + normalized;
-        }
-        if (normalized.length() < 2) {
-            normalized = "workflow_tool";
-        }
-        return normalized.length() <= 128 ? normalized : normalized.substring(0, 128);
+        return RuntimeWorkflowAgentAttachmentPort.fallbackToolName(workflow.getKeySlug());
     }
 
     private ProjectRef resolveProject(Long projectId, String projectCode) {
@@ -330,6 +312,10 @@ public class RuntimeAgentSupervisorWorkflowAttachmentService implements RuntimeW
     }
 
     private void validateWorkflowProject(RuntimeWorkflowDefinitionView workflow, ProjectRef project) {
+        if (project.projectId() == null && project.projectCode() == null) {
+            if (workflow.getProjectId() == null && workflow.getProjectCode() == null) return;
+            throw new AiCodingAttachmentException("WORKFLOW_PROJECT_MISMATCH", "仅支持独立工作流");
+        }
         if (workflow.getProjectId() == null && !StringUtils.hasText(workflow.getProjectCode())) {
             throw new AiCodingAttachmentException(
                     "WORKFLOW_PROJECT_MISSING", "workflow is missing project ownership");

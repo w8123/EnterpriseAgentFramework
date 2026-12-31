@@ -81,12 +81,12 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
         });
         when(roots.finish(any(), any())).thenReturn(true);
         engine = new RuntimeGraphSpecExecutor(json, mock(RuntimeModelServiceClient.class), capability,
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         executor = new RuntimeAutomationTargetExecutor(mock(RuntimeAgentPublishedConfigQuery.class),
                 mock(RuntimeAgentExecutionService.class), published, engine, lifecycle, roots,
                 new RuntimeTraceEvidenceWriter(spans, tools), mock(RuntimeAutomationInteractionTerminationService.class),
                 new RuntimeAutomationJsonSupport(json), scheduler,
-                new RuntimeAutomationRunAs(mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class)));
+                serviceAuthorization());
     }
 
     @AfterEach
@@ -186,7 +186,7 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
                     new RuntimeTraceEvidenceWriter(database.mapper(RuntimeTraceSpanMapper.class),
                             database.mapper(RuntimeToolCallLogMapper.class)),
                     mock(RuntimeAutomationInteractionTerminationService.class), new RuntimeAutomationJsonSupport(json), scheduler,
-                    new RuntimeAutomationRunAs(mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class)));
+                    serviceAuthorization());
             var result = execute();
             assertEquals(success, result.success());
             var persisted = runs.selectList(null);
@@ -216,6 +216,14 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
         return handle.getValue();
     }
 
+    private RuntimeAutomationRunAs serviceAuthorization() {
+        var cc = mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class);
+        when(cc.resolveAutomationRunAs(any())).thenReturn(
+                new com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.AutomationRunAsResolution(
+                        "SERVICE_AUTHORIZED", "tenant-a", null, java.util.List.of()));
+        return new RuntimeAutomationRunAs(cc);
+    }
+
     private RuntimeAutomationTargetExecutor.ExecutionOutcome execute() {
         var automation = new RuntimeAutomationEntity();
         automation.setTenantId("tenant-a");
@@ -225,7 +233,11 @@ class RuntimeAutomationWorkflowTraceEvidenceTest {
         version.setTargetType("WORKFLOW");
         version.setTargetId("wf-count");
         version.setTargetVersionId(31L);
-        version.setPrincipalId("automation-test");
+        automation.setAutomationKey("test");
+        version.setPrincipalType("SERVICE_ACCOUNT");
+        version.setPrincipalId("automation:test");
+        version.setRunAsUserId("platform-user:7");
+        version.setRequireEmployee(false);
         return executor.execute(automation, version, new RuntimeAutomationOccurrenceEntity(), "trace-automation",
                 Map.of("parentId", "private-parent-id", "customerNote", "private-business-note"));
     }

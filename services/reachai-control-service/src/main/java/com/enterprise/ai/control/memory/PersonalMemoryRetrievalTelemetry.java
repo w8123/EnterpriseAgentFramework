@@ -43,14 +43,14 @@ public class PersonalMemoryRetrievalTelemetry {
 
         List<Long> projected = attempt.ids().stream().limit(Math.max(1, topK)).toList();
         List<Long> canonical = canonicalSelectedIds.stream().limit(Math.max(1, topK)).toList();
+        if (canonical.isEmpty() && projected.isEmpty()) {
+            meterRegistry.counter(PREFIX + ".empty_pairs", "provider", "knowledge", "mode", mode).increment();
+            return;
+        }
         Set<Long> projectedSet = new HashSet<>(projected);
         long overlap = canonical.stream().filter(projectedSet::contains).count();
-        double canonicalCoverage = canonical.isEmpty()
-                ? (projected.isEmpty() ? 1.0d : 0.0d)
-                : (double) overlap / canonical.size();
-        double projectedPrecision = projected.isEmpty()
-                ? (canonical.isEmpty() ? 1.0d : 0.0d)
-                : (double) overlap / projected.size();
+        double canonicalCoverage = canonical.isEmpty() ? 0 : (double) overlap / canonical.size();
+        double projectedPrecision = projected.isEmpty() ? 0 : (double) overlap / projected.size();
         long invalid = projected.stream().filter(id -> !canonicalCandidateIds.contains(id)).count();
         double invalidRatio = projected.isEmpty() ? 0.0d : (double) invalid / projected.size();
 

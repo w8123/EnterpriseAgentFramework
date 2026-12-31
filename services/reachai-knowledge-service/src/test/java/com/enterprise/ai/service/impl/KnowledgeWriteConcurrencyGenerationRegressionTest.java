@@ -129,13 +129,13 @@ class KnowledgeWriteConcurrencyGenerationRegressionTest {
         var knowledgeService = new KnowledgeServiceImpl(
                 mock(KnowledgeOperationsQuery.class),
                 writeService,
-                lookup,
                 mock(KnowledgeRetrievalEngine.class),
                 deletion,
                 mock(KnowledgeBaseLifecycleService.class),
                 mock(KnowledgeContentQuery.class),
                 mock(KnowledgeChunkEditingService.class));
-        controller = new KnowledgeWorkflowWriteInternalController(lookup, knowledgeService);
+        controller = new KnowledgeWorkflowWriteInternalController(lookup, knowledgeService,
+                com.enterprise.ai.workflowwrite.ChunkStrategyTestSupport.factory());
     }
 
     @AfterEach

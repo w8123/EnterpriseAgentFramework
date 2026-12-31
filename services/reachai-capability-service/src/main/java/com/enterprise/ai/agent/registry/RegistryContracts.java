@@ -19,8 +19,6 @@ public final class RegistryContracts {
             String visibility,
             String baseUrl,
             String contextPath,
-            String appKey,
-            String appSecret,
             List<String> allowedOrigins,
             List<String> allowedAgentIds,
             Integer tokenTtlSeconds,
@@ -47,15 +45,11 @@ public final class RegistryContracts {
     public record CapabilitySyncRequest(
             String syncId,
             String source,
-            Boolean apply,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            String serviceCode,
             List<CapabilityRegistration> capabilities,
             List<HttpApiRegistration> httpApis
     ) {
-        /** Compatibility constructor for source clients that predate the HTTP API inventory. */
-        public CapabilitySyncRequest(String syncId, String source, Boolean apply,
-                                     List<CapabilityRegistration> capabilities) {
-            this(syncId, source, apply, capabilities, null);
-        }
     }
 
     public record CapabilityRegistration(
@@ -105,23 +99,6 @@ String sourceKey,
             String sideEffect,
         List<String> businessGroups
 ) {
-    public HttpApiRegistration(String sourceKey,
-            String sourceLocation,
-            String httpMethod,
-            String contextPath,
-            String endpointPath,
-            List<String> consumes,
-            List<String> produces,
-            List<HttpApiMappingConditionRegistration> mappingConditions,
-            List<HttpApiParameterRegistration> parameters,
-            HttpApiRequestBodyRegistration requestBody,
-            List<HttpApiResponseRegistration> responses,
-            String authenticationState,
-            List<String> authenticationSchemes,
-            List<String> requiredHeaderNames,
-            String sideEffect) {
-        this(sourceKey, sourceLocation, httpMethod, contextPath, endpointPath, consumes, produces, mappingConditions, parameters, requestBody, responses, authenticationState, authenticationSchemes, requiredHeaderNames, sideEffect, List.of());
-    }
     public HttpApiRegistration { businessGroups = businessGroups == null ? List.of() : List.copyOf(businessGroups); }
 
     }
@@ -182,12 +159,6 @@ String sourceKey,
             List<CapabilityDiffItem> items,
             HttpApiSyncSummary httpApis
     ) {
-        public CapabilitySyncResponse(String syncId, Long projectId, String projectCode,
-                                      int received, int added, int changed, int unchanged, int applied,
-                                      List<CapabilityDiffItem> items) {
-            this(syncId, projectId, projectCode, received, added, changed, unchanged, applied, items,
-                    new HttpApiSyncSummary(false, 0, 0, 0));
-        }
     }
 
     /** Separate receipt summary for the HTTP API inventory within the same registry sync. */

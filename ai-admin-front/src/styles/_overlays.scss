@@ -122,11 +122,6 @@ body.el-popup-parent--hidden .sidebar-aside {
   overflow: hidden;
 }
 
-.app-dialog.el-dialog .el-dialog__body.app-dialog__body--delegated-scroll {
-  max-block-size: none;
-  overflow: visible;
-}
-
 .app-dialog.el-dialog .el-dialog__footer,
 .app-drawer.el-drawer .el-drawer__footer {
   display: flex;

@@ -38,6 +38,33 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RuntimeExecutableDebugSessionServiceTest {
+    @Test
+    void supersededDebugTargetsDoNotDispatch() {
+        for (var target : List.of("AGENT_WORKING_COPY", "EXECUTABLE_WORKING_COPY")) {
+            var request = new RuntimeExecutableDebugSessionService.CreateRequest(
+                    target, Map.of("graphSpecJson", "{}"), "message", Map.of(), Map.of(), null);
+            assertThrows(IllegalArgumentException.class, () -> service.create(OWNER, request));
+        }
+        var legacy = new RuntimeExecutableDebugSessionService.CreateRequest("WORKFLOW_WORKING_COPY",
+                Map.of("graphSpec", Map.of("nodes", List.of())), "message", Map.of(), Map.of(), null);
+        assertThrows(IllegalArgumentException.class, () -> service.create(OWNER, legacy));
+        verify(workflowDebugService, never()).captureDefinition(any());
+    }
+
+    @Test
+    void concurrentParentAndChildCancellationDeliversEachRegistrationOnce() throws Exception {
+        for (int i = 0; i < 50; i++) {
+            var parent = new RuntimeGraphSpecExecutionCancellation();
+            var child = RuntimeGraphSpecExecutionCancellation.childOf(parent);
+            var calls = new java.util.concurrent.atomic.AtomicInteger();
+            var cancel = CompletableFuture.runAsync(parent::cancel);
+            child.onCancel(calls::incrementAndGet);
+            child.cancel();
+            cancel.get(2, TimeUnit.SECONDS);
+            assertEquals(1, calls.get());
+        }
+    }
+
     private static final com.enterprise.ai.runtime.debug.RuntimeDebugSessionOwner OWNER =
             new com.enterprise.ai.runtime.debug.RuntimeDebugSessionOwner("default", "42");
 
@@ -52,7 +79,9 @@ class RuntimeExecutableDebugSessionServiceTest {
         database = new com.enterprise.ai.runtime.support.RuntimeQueryTestDatabase(
                 List.of("runtime_executable_debug_session"), RuntimeExecutableDebugSessionMapper.class);
         mapper = org.mockito.Mockito.spy(database.mapper(RuntimeExecutableDebugSessionMapper.class));
-        service = new RuntimeExecutableDebugSessionService(mapper, workflowDebugService, objectMapper, mock(RuntimeDebugExecutionLifecycle.class));
+        service = new RuntimeExecutableDebugSessionService(
+                new RuntimeDebugSessionStore(mapper, objectMapper, mock(RuntimeDebugExecutionLifecycle.class)),
+                workflowDebugService, objectMapper, null, 8000);
         when(workflowDebugService.captureDefinition(any())).thenAnswer(invocation -> {
             RuntimeWorkflowDebugService.DebugRunRequest request = invocation.getArgument(0);
             return new RuntimeWorkflowDebugService.DebugDefinition(null, null, null, "GENERAL", null, null,
@@ -101,7 +130,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                         Map.of("graphSpecJson", "{\"schemaVersion\":2,\"entryNodeId\":\"answer\",\"nodes\":[{\"id\":\"answer\",\"type\":\"ANSWER\"}],\"edges\":[],\"exitNodeIds\":[\"answer\"]}"),
                         "hello",
                         Map.of("channel", "studio"),
-                        Map.of()));
+                        Map.of(), null));
 
         ArgumentCaptor<RuntimeExecutableDebugSessionEntity> captor =
                 ArgumentCaptor.forClass(RuntimeExecutableDebugSessionEntity.class);
@@ -138,7 +167,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                         Map.of("graphSpecJson", "{\"schemaVersion\":2,\"entryNodeId\":\"answer\",\"nodes\":[{\"id\":\"answer\",\"type\":\"ANSWER\"}],\"edges\":[],\"exitNodeIds\":[\"answer\"]}"),
                         "hello",
                         Map.of(),
-                        Map.of()));
+                        Map.of(), null));
 
         assertNotNull(emitter);
         assertTrue(persisted.await(5, TimeUnit.SECONDS));
@@ -172,7 +201,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                 new RuntimeExecutableDebugSessionService.SubmitRequest(
                         "submit",
                         Map.of("approved", true),
-                        null));
+                        null, "wfi_debug1", "submit-1"));
 
         ArgumentCaptor<RuntimeWorkflowDebugService.DebugInput> requestCaptor =
                 ArgumentCaptor.forClass(RuntimeWorkflowDebugService.DebugInput.class);
@@ -327,13 +356,12 @@ class RuntimeExecutableDebugSessionServiceTest {
 
         RuntimeExecutableDebugSessionService.SessionView view = service.submit(OWNER,
                 "session-1",
-                new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null));
+                new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null, "ix-1", "cancel-1"));
 
         assertEquals("CANCELLED", view.status());
         assertNull(view.currentNodeId());
         assertNull(view.uiRequest());
         verify(workflowDebugService, never()).resumeSessionDebug(any(), any(), any(), any(), any());
-        assertEquals("CANCELLED", mapper.selectById("session-1").getStatus());
         assertEquals("CANCELLED", mapper.selectById("session-1").getStatus());
         assertNull(mapper.selectById("session-1").getCurrentNodeId());
     }
@@ -348,7 +376,7 @@ class RuntimeExecutableDebugSessionServiceTest {
 
         RuntimeExecutableDebugSessionService.SessionView view = service.submit(OWNER,
                 "session-1",
-                new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null));
+                new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null, "ix-1", "cancel-1"));
 
         assertEquals("CANCELLED", view.status());
         assertNull(view.currentNodeId());
@@ -358,8 +386,7 @@ class RuntimeExecutableDebugSessionServiceTest {
 
         List<String> eventNames = new ArrayList<>();
         List<Object> payloads = new ArrayList<>();
-        // 生产路径同一 emitSessionEvents(view, sink)，非旁路辅助函数
-        service.emitSessionEvents(view, (eventName, data) -> {
+        service.emitTerminalSessionEvents(view, (eventName, data) -> {
             eventNames.add(eventName);
             payloads.add(data);
         });
@@ -385,26 +412,15 @@ class RuntimeExecutableDebugSessionServiceTest {
 
         List<String> eventNames = new ArrayList<>();
         AtomicReference<Map<String, Object>> cancelledPayload = new AtomicReference<>();
-        CompletableFuture<Void> done = new CompletableFuture<>();
-
-        // 模拟 streamSubmitInternal：submit → emitSessionEvents → session.completed
-        RuntimeExecutableDebugSessionService.SessionView view = service.submit(OWNER,
-                "session-1",
-                new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null));
-        service.emitSessionEvents(view, (eventName, data) -> {
+        service.runStreamSubmit(OWNER, (eventName, data) -> {
             eventNames.add(eventName);
             if ("turn.cancelled".equals(eventName) && data instanceof Map<?, ?> map) {
                 Map<String, Object> copy = new LinkedHashMap<>();
                 map.forEach((k, v) -> copy.put(String.valueOf(k), v));
                 cancelledPayload.set(copy);
             }
-            if ("turn.failed".equals(eventName)) {
-                done.completeExceptionally(new AssertionError("unexpected turn.failed"));
-            }
-        });
-        eventNames.add("session.completed");
-        done.complete(null);
-        done.get(2, TimeUnit.SECONDS);
+        }, "session-1", new RuntimeExecutableDebugSessionService.SubmitRequest("cancel", Map.of(), null, "ix-1", "cancel-1"),
+                new RuntimeGraphSpecExecutionCancellation());
 
         assertTrue(eventNames.contains("turn.cancelled"));
         assertTrue(eventNames.contains("session.completed"));
@@ -527,7 +543,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                         Map.of("graphSpecJson", "{\"schemaVersion\":2,\"entryNodeId\":\"n1\",\"nodes\":[{\"id\":\"n1\",\"type\":\"USER_INPUT\"}],\"edges\":[],\"exitNodeIds\":[\"n1\"]}"),
                         "hello",
                         Map.of(),
-                        Map.of()),
+                        Map.of(), null),
                 new RuntimeGraphSpecExecutionCancellation());
 
         assertEquals(1, eventNames.stream().filter("turn.cancelled"::equals).count(),
@@ -561,7 +577,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                     Map.of("graphSpecJson", "{\"schemaVersion\":2,\"entryNodeId\":\"n1\",\"nodes\":[{\"id\":\"n1\",\"type\":\"LLM\"}],\"edges\":[],\"exitNodeIds\":[\"n1\"]}"),
                     "hello",
                     Map.of(),
-                    Map.of()), cancellation);
+                    Map.of(), null), cancellation);
         } catch (IllegalStateException ignored) {
             // 生产 catch 会吞掉；此处直接调用 runStreamCreate 会抛出
         }
@@ -597,7 +613,7 @@ class RuntimeExecutableDebugSessionServiceTest {
                         Map.of("graphSpecJson", "{\"schemaVersion\":2,\"entryNodeId\":\"n1\",\"nodes\":[{\"id\":\"n1\",\"type\":\"LLM\"}],\"edges\":[],\"exitNodeIds\":[\"n1\"]}"),
                         "hello",
                         Map.of(),
-                        Map.of()),
+                        Map.of(), null),
                 new RuntimeGraphSpecExecutionCancellation());
 
         assertTrue(eventNames.contains("turn.failed"), "got " + eventNames);

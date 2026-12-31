@@ -16,6 +16,8 @@ import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.model.ToolSchema;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -37,6 +39,55 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReachAiAgentScopeChatModelTest {
+
+    @Test
+    void explicitModelSelectionPinsProviderRequestsWithoutChangingLegacyRouting() {
+        List<ModelChatRequest> requests = new ArrayList<>();
+        RuntimeModelServiceClient client = request -> {
+            requests.add(request);
+            return new ModelChatResult(200, "success",
+                    new ModelChatData("hi", "test", "test", new ModelUsage(1, 1, 2), null, null, "stop"));
+        };
+        var model = new ReachAiAgentScopeChatModel("selected", client, new ObjectMapper());
+        var turn = List.of(Msg.builder().role(MsgRole.USER).name("user").textContent("hello").build());
+        model.stream(turn, List.of(), null).blockLast();
+        model.pinModel();
+        model.stream(turn, List.of(), null).blockLast();
+        org.junit.jupiter.api.Assertions.assertNull(requests.get(0).getDisableFallback());
+        assertEquals(Boolean.TRUE, requests.get(1).getDisableFallback());
+        assertEquals("selected", requests.get(1).getModelInstanceId());
+    }
+
+    @Test
+    void correctsOnlyThisTurnsUnknownFunctionMatchingAVisibleCatalogEntry() {
+        List<ModelChatRequest> requests = new ArrayList<>();
+        RuntimeModelServiceClient client = request -> {
+            requests.add(request);
+            return new ModelChatResult(200, "success",
+                    new ModelChatData("hi", "test", "test", new ModelUsage(1, 1, 2), null, null, "stop"));
+        };
+        var model = new ReachAiAgentScopeChatModel("model-1", client, new ObjectMapper());
+        var wrapper = ToolSchema.builder().name("call_business_capability").description("query")
+                .parameters(Map.of("properties", Map.of("name", Map.of("enum", List.of("available_rooms"))))).build();
+        var direct = ToolSchema.builder().name("available_rooms").description("direct").parameters(Map.of()).build();
+        var user = Msg.builder().role(MsgRole.USER).name("user").textContent("rooms").build();
+        var call = Msg.builder().role(MsgRole.ASSISTANT).name("assistant").content(ToolUseBlock.builder()
+                .id("c1").name("available_rooms").input(Map.of()).content("{}").build()).build();
+        var result = Msg.builder().role(MsgRole.TOOL).name("tool").content(ToolResultBlock
+                .error("Tool not found: available_rooms").withIdAndName("c1", "available_rooms")).build();
+        var turn = List.of(user, call, result);
+        model.stream(turn, List.of(wrapper), null).blockLast();
+        model.stream(turn, List.of(wrapper, direct), null).blockLast();
+        model.stream(turn, List.of(), null).blockLast();
+        model.stream(List.of(user, call, result, user), List.of(wrapper), null).blockLast();
+        String corrected = requests.get(0).getMessages().get(2).getContent();
+        assertTrue(corrected.contains("call_business_capability"));
+        assertTrue(corrected.contains("\"name\":\"available_rooms\""));
+        for (var request : requests.subList(1, 4)) {
+            assertFalse(request.getMessages().stream().anyMatch(m -> m.getContent() != null
+                    && m.getContent().contains("call_business_capability")));
+        }
+    }
 
     @Test
     void suppliesBothStructuredInputAndJsonContentRequiredByAgentScope2() throws Exception {
@@ -84,7 +135,8 @@ class ReachAiAgentScopeChatModelTest {
 
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto d1 = new ModelStreamEventDto();
                 d1.type = "content.delta";
                 d1.text = "planning ";
@@ -140,7 +192,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 throw new IllegalStateException("stream boom before events");
             }
         };
@@ -162,6 +215,7 @@ class ReachAiAgentScopeChatModelTest {
                 .blockLast();
 
         assertEquals(1, syncCalls.get());
+        assertEquals("stream_failed_before_events", model.safeStreamMetadata().get("fallbackReason"));
         assertFalse(model.didStreamContent());
         assertTrue(response != null && response.getContent() != null && !response.getContent().isEmpty());
     }
@@ -172,7 +226,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto d1 = new ModelStreamEventDto();
                 d1.type = "content.delta";
                 d1.text = "partial";
@@ -207,7 +262,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto tool = new ModelStreamEventDto();
                 tool.type = "tool_call.delta";
                 tool.toolCall = new ToolCallDeltaDto();
@@ -246,7 +302,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto reasoning = new ModelStreamEventDto();
                 reasoning.type = "reasoning.delta";
                 reasoning.text = "secret-reasoning-body";
@@ -276,7 +333,7 @@ class ReachAiAgentScopeChatModelTest {
         assertEquals(0, syncCalls.get());
         assertFalse(failure.getMessage().contains("secret-reasoning-body"));
         assertFalse(String.valueOf(failure.toSafeMetadata()).contains("secret-reasoning-body"));
-        assertEquals(1, failure.diagnostics().toSafeMap().get("reasoningDeltaCount"));
+        assertEquals(1, failure.diagnostics().eventCounts().get("reasoningDeltaCount"));
         assertEquals(false, failure.diagnostics().toSafeMap().get("completedReceived"));
     }
 
@@ -287,7 +344,8 @@ class ReachAiAgentScopeChatModelTest {
         List<String> publicDeltas = new CopyOnWriteArrayList<>();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto delta = new ModelStreamEventDto();
                 delta.type = "content.delta";
                 delta.text = "partial-only";
@@ -317,7 +375,7 @@ class ReachAiAgentScopeChatModelTest {
         assertEquals(ModelStreamFailure.MODEL_STREAM_INTERRUPTED, failure.code());
         assertEquals(0, syncCalls.get());
         assertTrue(publicDeltas.isEmpty(), "must not flush partial content as public answer");
-        assertEquals(1, failure.diagnostics().toSafeMap().get("contentDeltaCount"));
+        assertEquals(1, failure.diagnostics().eventCounts().get("contentDeltaCount"));
         assertEquals(false, failure.diagnostics().toSafeMap().get("completedReceived"));
     }
 
@@ -326,7 +384,8 @@ class ReachAiAgentScopeChatModelTest {
         ObjectMapper objectMapper = new ObjectMapper();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto usage = new ModelStreamEventDto();
                 usage.type = "usage";
                 usage.usage = Map.of("promptTokens", 11, "completionTokens", 22, "totalTokens", 33);
@@ -356,6 +415,7 @@ class ReachAiAgentScopeChatModelTest {
         Map<String, Object> usage = (Map<String, Object>) failure.toSafeMetadata().get("usage");
         assertEquals(11, usage.get("promptTokens"));
         assertEquals(22, usage.get("completionTokens"));
+        assertEquals(33L, model.safeRoundDiagnostics().get("tokenCost"));
         assertEquals(false, failure.diagnostics().toSafeMap().get("completedReceived"));
     }
 
@@ -365,7 +425,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto reasoning = new ModelStreamEventDto();
                 reasoning.type = "reasoning.delta";
                 reasoning.text = "secret-reasoning-body";
@@ -408,7 +469,8 @@ class ReachAiAgentScopeChatModelTest {
         ObjectMapper objectMapper = new ObjectMapper();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto content = new ModelStreamEventDto();
                 content.type = "content.delta";
                 content.text = "ok";
@@ -446,7 +508,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto reasoning = new ModelStreamEventDto();
                 reasoning.type = "reasoning.delta";
                 reasoning.text = "secret-reasoning-body";
@@ -488,11 +551,41 @@ class ReachAiAgentScopeChatModelTest {
     }
 
     @Test
+    void chargesLastReceiptExactlyOnceWhenOnlyReasoningWasReturned() {
+        var mapper = new ObjectMapper();
+        var stream = new RuntimeModelStreamHttpClient(mapper, "http://localhost") {
+            @Override
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> receive,
+                                         ModelStreamSubscription subscription) {
+                var event = new ModelStreamEventDto();
+                event.type = "usage";
+                event.usage = Map.of("promptTokens", 45, "completionTokens", 21, "reasoningTokens", 21);
+                receive.accept(event);
+                receive.accept(event);
+                var done = new ModelStreamEventDto();
+                done.type = "completed";
+                done.finishReason = "stop";
+                receive.accept(done);
+            }
+        };
+        var seen = new java.util.ArrayList<String>();
+        var model = new ReachAiAgentScopeChatModel("fixture", request -> {
+            throw new AssertionError("Must not repeat a consumed call");
+        }, stream, mapper, text -> {}).onUsage((id, input, output) -> seen.add(input + "/" + output));
+        var messages = List.of(Msg.builder().name("user").role(MsgRole.USER).textContent("query").build());
+        var error = assertThrows(Exception.class, () -> model.stream(messages, List.of(), null).collectList().block());
+        assertEquals(ModelStreamFailure.MODEL_EMPTY_RESPONSE, ModelStreamFailure.findIn(error).code());
+        assertEquals(List.of("45/21"), seen);
+        assertEquals(66L, model.safeRoundDiagnostics().get("tokenCost"));
+    }
+
+    @Test
     void mapsStopEmptyContentToEmptyResponse() {
         ObjectMapper objectMapper = new ObjectMapper();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto usage = new ModelStreamEventDto();
                 usage.type = "usage";
                 usage.usage = Map.of("promptTokens", 1, "completionTokens", 0, "totalTokens", 1);
@@ -538,7 +631,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto reasoning = new ModelStreamEventDto();
                 reasoning.type = "reasoning.delta";
                 reasoning.text = "partial-reason";
@@ -575,7 +669,8 @@ class ReachAiAgentScopeChatModelTest {
 
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 streamCalls.incrementAndGet();
                 ModelStreamEventDto a = new ModelStreamEventDto();
                 a.type = "content.delta";
@@ -614,7 +709,8 @@ class ReachAiAgentScopeChatModelTest {
 
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 try {
                     ModelStreamEventDto a = new ModelStreamEventDto();
                     a.type = "content.delta";
@@ -739,7 +835,8 @@ class ReachAiAgentScopeChatModelTest {
         List<String> publicDeltas = new CopyOnWriteArrayList<>();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 throw new IllegalStateException("upstream unavailable");
             }
         };
@@ -776,7 +873,8 @@ class ReachAiAgentScopeChatModelTest {
         AtomicInteger syncCalls = new AtomicInteger();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto error = new ModelStreamEventDto();
                 error.type = "error";
                 error.message = "Model provider API error: HTTP 402 {\"message\":\"Insufficient Balance\"}";
@@ -897,7 +995,8 @@ class ReachAiAgentScopeChatModelTest {
         phase.enterPublicFinal();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto tool = new ModelStreamEventDto();
                 tool.type = "tool_call.delta";
                 tool.toolCall = new ToolCallDeltaDto();
@@ -930,11 +1029,72 @@ class ReachAiAgentScopeChatModelTest {
         assertEquals(ReachAiAgentScopeChatModel.PUBLIC_FINAL_TOOL_CALL_CODE, failure.code());
     }
 
+    @Test
+    void publicFinalChecksSyncCallsBeforePublishingAndKeepsTheUsageReceipt() {
+        var mapper = new ObjectMapper();
+        var phase = new AgentScopeAnswerPhase();
+        phase.enterPublicFinal();
+        var calls = mapper.valueToTree(List.of(Map.of("id", "c1", "type", "function",
+                "function", Map.of("name", "lookup", "arguments", "{}"))));
+        var messages = List.of(Msg.builder().name("system").role(MsgRole.SYSTEM).textContent("original").build(),
+                Msg.builder().name("user").role(MsgRole.USER).textContent("question").build());
+        for (String reason : List.of("stop", "tool_calls", "function_call")) {
+            var deltas = new ArrayList<String>();
+            var count = new AtomicInteger();
+            RuntimeModelServiceClient client = request -> {
+                count.incrementAndGet();
+                assertEquals("none", request.getToolChoice().asText());
+                assertEquals(null, request.getTools());
+                assertEquals(2, request.getMessages().size());
+                assertTrue(request.getMessages().get(0).getContent().startsWith("original"));
+                assertTrue(request.getMessages().get(0).getContent().contains("Tool execution is over"));
+                assertEquals("question", request.getMessages().get(1).getContent());
+                return new ModelChatResult(200, "success", new ModelChatData("not safe to publish",
+                        "test", "test", new ModelUsage(2, 3, 5), null, "stop".equals(reason) ? calls : null, reason));
+            };
+            var model = new ReachAiAgentScopeChatModel("model-1", client, null, mapper, deltas::add, phase);
+            var error = assertThrows(Exception.class, () -> model.stream(messages, List.of(), null).collectList().block());
+            assertEquals(ReachAiAgentScopeChatModel.PUBLIC_FINAL_TOOL_CALL_CODE, ModelStreamFailure.findIn(error).code());
+            assertEquals(1, count.get());
+            assertEquals(5L, model.safeRoundDiagnostics().get("tokenCost"));
+            assertTrue(deltas.isEmpty());
+            assertEquals("original", messages.get(0).getTextContent());
+        }
+    }
+
+    @Test
+    void publicFinalRejectsToolFinishEvenWithoutDeltasAndDoesNotReplay() {
+        var mapper = new ObjectMapper();
+        var phase = new AgentScopeAnswerPhase();
+        phase.enterPublicFinal();
+        var sync = new AtomicInteger();
+        var stream = new RuntimeModelStreamHttpClient(mapper, "http://localhost") {
+            @Override
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
+                assertTrue(request.getMessages().get(0).getContent().contains("Tool execution is over"));
+                var done = new ModelStreamEventDto();
+                done.type = "completed";
+                done.finishReason = "tool_calls";
+                onEvent.accept(done);
+            }
+        };
+        var model = new ReachAiAgentScopeChatModel("model-1", request -> {
+            sync.incrementAndGet();
+            return null;
+        }, stream, mapper, ignored -> {}, phase);
+        var messages = List.of(Msg.builder().name("user").role(MsgRole.USER).textContent("q").build());
+        var error = assertThrows(Exception.class, () -> model.stream(messages, List.of(), null).collectList().block());
+        assertEquals(ReachAiAgentScopeChatModel.PUBLIC_FINAL_TOOL_CALL_CODE, ModelStreamFailure.findIn(error).code());
+        assertEquals(0, sync.get());
+    }
+
     private static ModelStreamFailure emptyFinishFailure(String finishReason) {
         ObjectMapper objectMapper = new ObjectMapper();
         RuntimeModelStreamHttpClient streamClient = new RuntimeModelStreamHttpClient(objectMapper, "http://localhost") {
             @Override
-            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent) {
+            public void streamChatEvents(ModelChatRequest request, Consumer<ModelStreamEventDto> onEvent,
+                                         ModelStreamSubscription subscription) {
                 ModelStreamEventDto reasoning = new ModelStreamEventDto();
                 reasoning.type = "reasoning.delta";
                 reasoning.text = "x";

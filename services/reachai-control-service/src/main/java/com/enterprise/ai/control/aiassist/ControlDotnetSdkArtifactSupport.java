@@ -44,11 +44,11 @@ public final class ControlDotnetSdkArtifactSupport {
                 + " --version " + VERSION + " --source <verified-local-feed>";
         return new ControlAiAssistProjectController.SdkArtifact(
                 "nuget", "csharp", PACKAGE_NAME + ":" + VERSION, null, null, PACKAGE_NAME,
-                VERSION, "platform-artifact-download", List.of(), command,
+                VERSION, "platform-artifact-download", List.of(),
                 "Download the nupkg using the platform's authenticated session and verify integritySha256. "
                         + "Store it in a project-local NuGet feed and configure that feed persistently for subsequent restores. "
                         + "The package is not published to a public feed; a missing checksum means the Control build has no verified package.",
-                "nuget-package", downloadUrl(baseUrl), integritySha256(), command, "fail-closed",
+                "nuget-package", downloadUrl(baseUrl), integritySha256(), "fail-closed",
                 List.of(FILE_NAME), null, "business-backend-dotnet-project", command, null, null);
     }
 

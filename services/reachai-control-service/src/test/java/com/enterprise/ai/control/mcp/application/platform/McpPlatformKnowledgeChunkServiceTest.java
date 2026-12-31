@@ -50,10 +50,25 @@ class McpPlatformKnowledgeChunkServiceTest {
         doReturn(ResponseEntity.ok(Map.of("id", 7, "content", "改写后的内容", "enabled", 1))).when(chunks).change(eq(Operation.UPDATE), eq(7L), any());
         assertEquals(200, service.execute(actor, "approval").getStatusCode().value());
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
+        verify(chunks).change(Operation.UPDATE, 7L, Map.of("content", "改写后的内容", "title", "第一节",
+                "expectedVectorId", "v-7", "expectedTitle", "第一节", "expectedEnabled", 1));
 
         doReturn(ResponseEntity.status(503).build()).when(chunks).change(eq(Operation.UPDATE), eq(7L), any());
         assertEquals(202, service.execute(actor, "approval").getStatusCode().value());
         verify(approvals).finish(actor, "approval", "UNKNOWN", "PLATFORM_APPROVAL_EXECUTION_UNKNOWN");
+    }
+
+    @Test void approvedDisableCarriesTheReviewedVersionToTheOwner() {
+        doReturn(ResponseEntity.ok(file("原文", 1))).when(catalog).fileChunksForWrite(actor.session(), "file_1");
+        service.request(actor, Operation.TOGGLE, "file_1", 7L, Map.of("enabled", false), "00000000-0000-0000-0000-000000000002");
+        @SuppressWarnings("unchecked") ArgumentCaptor<Map<String, Object>> frozen = ArgumentCaptor.forClass(Map.class);
+        verify(approvals).prepare(eq(actor), eq("KNOWLEDGE_CHUNK_CHANGE"), eq("KNOWLEDGE_CHUNK:7"), frozen.capture());
+        when(approvals.claim(actor, "approval", "KNOWLEDGE_CHUNK_CHANGE"))
+                .thenReturn(new PlatformAiApprovalService.Claim("approval", "KNOWLEDGE_CHUNK_CHANGE", "KNOWLEDGE_CHUNK:7", frozen.getValue()));
+        doReturn(ResponseEntity.status(409).build()).when(chunks).change(Operation.TOGGLE, 7L,
+                Map.of("enabled", 0, "expectedVectorId", "v-7", "expectedTitle", "第一节", "expectedEnabled", 1));
+        assertEquals(409, service.execute(actor, "approval").getStatusCode().value());
+        verify(approvals).finish(actor, "approval", "FAILED", "PLATFORM_APPROVAL_KNOWLEDGE_CHUNK_REJECTED");
     }
 
     @Test void toggleMustChangeTheState() {

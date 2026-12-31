@@ -2,8 +2,8 @@ import { computed, inject, provide, type ComputedRef, type InjectionKey, type Re
 import {
   PLATFORM_PERMISSION_ADMIN,
   PLATFORM_PERMISSION_AGENT_EVALUATE,
-  PLATFORM_PERMISSION_MCP_HUB_READ,
-  PLATFORM_PERMISSION_RUNOPS_READ,
+  AI_USAGE_PERMISSIONS,
+  hasPlatformPermission,
 } from '@/auth/platformAccess'
 
 export const MOBILE_SHELL_INJECTION_KEY: InjectionKey<ComputedRef<boolean> | Ref<boolean>> =
@@ -57,35 +57,6 @@ export function isMobileShellForced(search?: string): boolean {
   return new URLSearchParams(raw).get('mobile') === '1'
 }
 
-/**
- * Console routes adapted for mobile devices (business users & managers).
- * Developer authoring / Studio canvas / heavy system configuration routes return false
- * and display a friendly desktop-only prompt on mobile phones.
- */
-export function isMobileAllowedConsolePath(rawPath: string): boolean {
-  const path = (rawPath || '/').split(/[?#]/)[0]
-  if (
-    path === '/' ||
-    path === '/me' ||
-    path === '/me/ai-approvals' ||
-    path === '/me/documents' ||
-    path === '/me/memories' ||
-    path === '/dashboard' ||
-    path === '/usage'
-  ) {
-    return true
-  }
-  // Read-only run center inspection when drilled down from mobile manager overview
-  if (path === '/run-center' || path.startsWith('/runops') || path.startsWith('/traces')) {
-    return true
-  }
-  // Standalone workflow form application runner
-  if (/^\/workflows\/[^/]+\/app(?:\/|$)/.test(path)) {
-    return true
-  }
-  return false
-}
-
 export function isManagerOrAdminOnMobile(
   roles: readonly string[] = [],
   permissions: readonly string[] = [],
@@ -96,10 +67,13 @@ export function isManagerOrAdminOnMobile(
   return (
     permissions.includes('*') ||
     permissions.includes(PLATFORM_PERMISSION_ADMIN) ||
-    permissions.includes(PLATFORM_PERMISSION_MCP_HUB_READ) ||
-    permissions.includes(PLATFORM_PERMISSION_RUNOPS_READ) ||
+    canReadUsage(permissions) ||
     permissions.includes(PLATFORM_PERMISSION_AGENT_EVALUATE)
   )
+}
+
+function canReadUsage(permissions: readonly string[]) {
+  return AI_USAGE_PERMISSIONS.some(code => hasPlatformPermission(permissions, code))
 }
 
 export function resolveMobileNavItems(
@@ -108,16 +82,16 @@ export function resolveMobileNavItems(
 ): MobileNavItem[] {
   if (isManagerOrAdminOnMobile(roles, permissions)) {
     return [
-      { key: 'chat', path: '/me', label: '对话' },
-      { key: 'approvals', path: '/me/ai-approvals', label: '审批' },
-      { key: 'usage', path: '/usage', label: '用量' },
+      { key: 'chat', path: '/me', label: '工作台' },
+      { key: 'approvals', path: '/me/work', label: '消息与待办' },
+      ...(canReadUsage(permissions) ? [{ key: 'usage' as const, path: '/usage', label: '用量' }] : []),
       { key: 'overview', path: '/dashboard', label: '概览' },
       { key: 'memories', path: '/me/memories', label: '记忆' },
     ]
   }
   return [
-    { key: 'chat', path: '/me', label: '对话办事' },
-    { key: 'approvals', path: '/me/ai-approvals', label: '待办审核' },
+    { key: 'chat', path: '/me', label: '工作台' },
+    { key: 'approvals', path: '/me/work', label: '消息与待办' },
     { key: 'memories', path: '/me/memories', label: '我的记忆' },
   ]
 }

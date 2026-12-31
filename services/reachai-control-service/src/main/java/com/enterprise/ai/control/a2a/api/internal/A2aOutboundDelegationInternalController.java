@@ -21,9 +21,6 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/internal/control/a2a-hub/delegations")
 public class A2aOutboundDelegationInternalController {
 
-    public static final String SEND_PATH =
-            "/internal/control/a2a-hub/delegations/message:send";
-
     private final ControlInternalServiceAuthVerifier authVerifier;
     private final A2aOutboundDelegationService service;
     private final ObjectMapper objectMapper;

@@ -6,6 +6,5 @@ import java.util.List;
 public record ProviderAccountInstancesRequest(List<Item> models) {
 
     public record Item(String modelName, String modelType, String name, String protocol) {
-        public Item(String modelName,String modelType,String name) { this(modelName,modelType,name,null); }
     }
 }

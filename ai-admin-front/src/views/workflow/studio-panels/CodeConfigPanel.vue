@@ -191,7 +191,7 @@ import StudioVariableSelect from './StudioVariableSelect.vue'
 import SandboxEnvironmentSelect from '@/components/sandbox/SandboxEnvironmentSelect.vue'
 import { computed, ref, watch } from 'vue'
 import type { CanvasNodeData, CodeExecutionMode, CodeNodeConfig, StudioVariableOption } from '@/types/studio'
-import { DEFAULT_CODE_TEMPLATE, DEFAULT_PYTHON_CODE_TEMPLATE } from '@/utils/studio/defaults'
+import { defaultCodeConfig, DEFAULT_CODE_TEMPLATE, DEFAULT_PYTHON_CODE_TEMPLATE } from '@/utils/studio/defaults'
 import { useSandboxOptions } from '@/composables/useSandboxOptions'
 import type { SandboxSelectionEvaluation } from '@/utils/sandboxConsumer'
 
@@ -309,10 +309,8 @@ def main(inputs):
   },
 ]
 
-const FALLBACK: CodeNodeConfig = { language: 'expression', code: '', outputs: { result: 'lastOutput' } }
-
 /** Read-only view; opening the panel never writes into the node. */
-const config = computed<CodeNodeConfig>(() => props.data.codeConfig || FALLBACK)
+const config = computed<CodeNodeConfig>(() => props.data.codeConfig ?? defaultCodeConfig())
 
 function write(patch: Partial<CodeNodeConfig>) {
   props.data.codeConfig = { ...config.value, ...patch }
@@ -349,7 +347,7 @@ function switchTask(mode: string | number | boolean) {
     }
   } else if (mode === 'CODE' && managed.value) {
     taskDraft.value = config.value
-    props.data.codeConfig = scriptDraft.value || { ...FALLBACK }
+    props.data.codeConfig = scriptDraft.value ?? defaultCodeConfig()
   }
 }
 

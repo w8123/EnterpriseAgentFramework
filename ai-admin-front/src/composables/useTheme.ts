@@ -37,7 +37,6 @@ const densityOptions: Array<{ value: Density; label: string }> = [
 
 // 存储键与 index.html 首屏脚本保持一致，避免刷新时闪色。
 const STORAGE_KEYS = {
-  theme: 'theme',
   themeMode: 'themeMode',
   brand: 'brandTheme',
   density: 'density',
@@ -104,7 +103,6 @@ function applyTheme(t: Theme) {
   } else {
     html.classList.remove('dark')
   }
-  writeStorage(STORAGE_KEYS.theme, t)
 }
 
 function applyBrand(value: BrandTheme) {
@@ -168,10 +166,6 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
 }
 
 export function useTheme() {
-  function toggleTheme() {
-    themeMode.value = theme.value === 'dark' ? 'light' : 'dark'
-  }
-
   function setThemeMode(value: ThemeMode) {
     themeMode.value = value
   }
@@ -202,7 +196,6 @@ export function useTheme() {
     brandOptions,
     themeModeOptions,
     densityOptions,
-    toggleTheme,
     setThemeMode,
     setBrand,
     setDensity,
@@ -210,9 +203,3 @@ export function useTheme() {
     setGlassRefraction,
   }
 }
-
-/**
- * 深色模式入口与维护说明见 ai-admin-front/DESIGN.md。
- * 默认仍为浅色；若后续新页面未适配深色，可临时置回 false 关闭外观面板中的明暗选项。
- */
-export const DARK_THEME_ENTRY_READY = true

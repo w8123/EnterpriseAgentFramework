@@ -2,6 +2,8 @@ package com.enterprise.ai.control;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -11,6 +13,9 @@ import org.springframework.boot.test.context.SpringBootTest;
                 "spring.datasource.driver-class-name=org.h2.Driver",
                 "spring.datasource.username=sa",
                 "spring.datasource.password=",
+                "eaf.embed-token.secret=${random.uuid}",
+                "reachai.ai-coding-task.secret-pepper=${random.uuid}",
+                "reachai.registry.enabled=false",
                 "reachai.auth.local.bootstrap-admin.enabled=false",
                 "reachai.skill.builtin-bootstrap-enabled=false",
                 "reachai.context.personal-memory.outbox-enabled=false",
@@ -19,6 +24,10 @@ import org.springframework.boot.test.context.SpringBootTest;
                 "services.runtime-service.url=http://localhost:18602"
         })
 class ReachAiControlServiceApplicationStartupTest {
+
+    // This test starts the real context against an empty H2 database.
+    @MockitoBean(name = "taskScheduler")
+    private TaskScheduler taskScheduler;
 
     @Test
     void applicationContextStarts() {

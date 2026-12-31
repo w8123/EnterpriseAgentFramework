@@ -9,17 +9,19 @@ describe('useSidebarFooterPopover', () => {
     const setWorkspace = vi.fn()
     const popover = useSidebarFooterPopover({ collapsed, router, setWorkspace, logout: vi.fn() })
 
-    popover.toggleFooterPanel('profile')
+    popover.toggleFooterPanel()
     expect(popover.activeFooterPanel.value).toBe('profile')
 
-    popover.toggleFooterPanel('settings')
+    popover.activeFooterPanel.value = 'settings'
+    expect(popover.activeFooterPanel.value).toBe('settings')
+    popover.toggleFooterPanel()
     expect(popover.activeFooterPanel.value).toBeNull()
 
     await popover.switchWorkspace('developer')
     expect(setWorkspace).toHaveBeenCalledWith('developer')
     expect(router.push).toHaveBeenCalledWith('/dashboard')
 
-    popover.toggleFooterPanel('profile')
+    popover.toggleFooterPanel()
     await popover.openMyAiConnections()
     expect(popover.activeFooterPanel.value).toBeNull()
     expect(router.push).toHaveBeenCalledWith('/me/ai-connections')
@@ -50,7 +52,7 @@ describe('useSidebarFooterPopover', () => {
     popover.sidebarFooterRef.value = footer
     popover.footerPopoverContentRef.value = content
 
-    popover.toggleFooterPanel('profile')
+    popover.toggleFooterPanel()
     await nextTick()
     popover.focusFooterPanel()
     expect(document.activeElement).toBe(title)
@@ -64,13 +66,14 @@ describe('useSidebarFooterPopover', () => {
     expect(popover.activeFooterPanel.value).toBeNull()
     expect(document.activeElement).toBe(trigger)
 
-    popover.toggleFooterPanel('settings')
+    popover.toggleFooterPanel()
+    popover.activeFooterPanel.value = 'settings'
     await nextTick()
     document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }))
     await nextTick()
     expect(popover.activeFooterPanel.value).toBeNull()
 
-    popover.toggleFooterPanel('profile')
+    popover.toggleFooterPanel()
     await nextTick()
     collapsed.value = true
     await nextTick()
@@ -89,7 +92,7 @@ describe('useSidebarFooterPopover', () => {
       .mockResolvedValueOnce(undefined)
     const popover = useSidebarFooterPopover({ collapsed, router, setWorkspace: vi.fn(), logout })
 
-    popover.toggleFooterPanel('profile')
+    popover.toggleFooterPanel()
     const first = popover.handleLogout()
     const second = popover.handleLogout()
     expect(logout).toHaveBeenCalledTimes(1)

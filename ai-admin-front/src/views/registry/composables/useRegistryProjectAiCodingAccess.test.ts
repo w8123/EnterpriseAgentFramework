@@ -34,10 +34,10 @@ vi.mock('element-plus', () => ({
 function createAccess(
   project = ref({
     id: 27,
-    projectCode: 'qmssmp-local-e2e',
-    name: 'QMSSMP Local E2E',
+    projectCode: 'demoqa-local-e2e',
+    name: 'DEMOQA Local E2E',
   } as ScanProject),
-  projectCode = ref('qmssmp-local-e2e'),
+  projectCode = ref('demoqa-local-e2e'),
 ) {
   return useRegistryProjectAiCodingAccess({
     project,
@@ -326,5 +326,34 @@ describe('useRegistryProjectAiCodingAccess', () => {
     expect(access.handoffActivationTtlHours.value).toBe(24)
     expect(access.taskTokenTtlHours.value).toBe(48)
     expect(mocks.success).not.toHaveBeenCalled()
+  })
+
+  it('tags info rows with explicit category keys and saves credential policy with updated toast', async () => {
+    mocks.updateAiCodingCredentialPolicy.mockResolvedValueOnce({
+      data: {
+        handoffActivationTtlHours: 48,
+        taskTokenTtlHours: 96,
+        customized: true,
+      },
+    })
+    const access = createAccess()
+    await access.loadAiCodingAccess(27)
+
+    expect(access.aiCodingInfoRows.value.filter((r) => r.category === 'identity').map((r) => r.label)).toEqual([
+      'ReachAI 平台地址',
+      '项目 ID',
+      '项目编码',
+      '项目名称',
+    ])
+    expect(access.aiCodingInfoRows.value.filter((r) => r.category === 'secret').map((r) => r.label)).toEqual([
+      'AI Coding 接入秘钥',
+    ])
+    expect(access.aiCodingInfoRows.value.filter((r) => r.category === 'endpoint').map((r) => r.label)).toEqual([
+      'AI Coding Gateway Manifest',
+      'AI Coding Header',
+    ])
+
+    await access.saveCredentialPolicy()
+    expect(mocks.success).toHaveBeenCalledWith('任务凭据有效期已保存')
   })
 })

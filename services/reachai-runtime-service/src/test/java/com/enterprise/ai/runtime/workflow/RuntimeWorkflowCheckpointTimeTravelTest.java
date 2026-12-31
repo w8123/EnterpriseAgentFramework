@@ -10,6 +10,7 @@ import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionServ
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class RuntimeWorkflowCheckpointTimeTravelTest {
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
 
     private static final String GRAPH_JSON = """
             {
@@ -69,7 +74,8 @@ class RuntimeWorkflowCheckpointTimeTravelTest {
     private RuntimeWorkflowVersionMapper versionMapper;
     private RuntimePublishedWorkflowSnapshotQuery snapshotQuery;
     private RuntimeProjectWorkflowExecutionStore executionStore;
-    private RuntimeWorkflowCheckpointStore checkpointStore;
+    @RegisterExtension
+    final RuntimeWorkflowCheckpointFixture checkpoints = new RuntimeWorkflowCheckpointFixture();
     private RuntimeGraphSpecExecutor executor;
     private RuntimeWorkflowCheckpointService checkpointService;
     private RuntimeProjectWorkflowExecutionService executionService;
@@ -98,17 +104,17 @@ class RuntimeWorkflowCheckpointTimeTravelTest {
         when(versionMapper.selectById(7L)).thenReturn(ver);
 
         when(snapshotQuery.resolve("wf_quote", 7L)).thenReturn(
-                new RuntimePublishedWorkflowSnapshot("wf_quote", 7L, GRAPH_JSON, "GENERAL", 101L, "proj_demo", null, null));
+                new RuntimePublishedWorkflowSnapshot("wf_quote", 7L, GRAPH_JSON, "GENERAL", 101L, "proj_demo", null, null, null));
 
-        executionStore = new RuntimeProjectWorkflowExecutionStore(null, mapper);
-        checkpointStore = new RuntimeWorkflowCheckpointStore(null);
+        executionStore = persistence.executionStore(mapper);
         executor = new RuntimeGraphSpecExecutor(
                 mapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         checkpointService = new RuntimeWorkflowCheckpointService(
-                checkpointStore, executionStore, snapshotQuery, workflowMapper, executor, mapper);
+                checkpoints.store(), executionStore, snapshotQuery, workflowMapper, executor, mapper,
+                mock(RuntimeWorkflowInteractionSessionService.class));
         executionService = new RuntimeProjectWorkflowExecutionService(
                 workflowMapper, versionMapper, snapshotQuery, executor,
                 mock(RuntimeWorkflowInteractionSessionService.class),
@@ -192,8 +198,8 @@ class RuntimeWorkflowCheckpointTimeTravelTest {
                   "nodes": [
                     {"id": "write_kb", "type": "KNOWLEDGE_WRITE", "config": {
                       "knowledgeBaseCode": "kb_audit",
-                      "title": "Audit Log",
-                      "content": "entry-1"
+                      "titleExpression": "Audit Log",
+                      "contentExpression": "entry-1"
                     }},
                     {"id": "done", "type": "ANSWER", "config": {"template": "logged"}}
                   ],
@@ -201,7 +207,7 @@ class RuntimeWorkflowCheckpointTimeTravelTest {
                 }
                 """;
         when(snapshotQuery.resolve("wf_quote", 7L)).thenReturn(
-                new RuntimePublishedWorkflowSnapshot("wf_quote", 7L, writeGraph, "GENERAL", 101L, "proj_demo", null, null));
+                new RuntimePublishedWorkflowSnapshot("wf_quote", 7L, writeGraph, "GENERAL", 101L, "proj_demo", null, null, null));
         RuntimeKnowledgeWriteClient kbWrite = mock(RuntimeKnowledgeWriteClient.class);
         when(kbWrite.writeText(any())).thenReturn(new RuntimeKnowledgeWriteClient.WriteResult(200, "ok", Map.of("fileId", 1L)));
         executor.setKnowledgeWriteClient(kbWrite);

@@ -6,25 +6,15 @@ import { useDashboardLayoutEditor } from './useDashboardLayoutEditor'
 
 function memoryRepository(): DashboardLayoutRepository & {
   store: DashboardLayoutDocument[]
-  failNextSave: () => void
 } {
   const store: DashboardLayoutDocument[] = []
   return {
     store,
-    failNextSave: () => {
-      store.push = () => {
-        throw new Error('should not push')
-      }
-    },
-    sourceLabel: '测试仓储',
     load: () => store[0] ?? null,
     save(document) {
       const next = { ...document, revision: document.revision + 1 }
       store[0] = next
       return next
-    },
-    clear: () => {
-      store.length = 0
     },
   }
 }
@@ -82,18 +72,14 @@ describe('useDashboardLayoutEditor', () => {
     })
     editor.beginEdit()
     const firstId = editor.layoutForRender.value.items[0].instanceId
-    // 制造 6 次移动（每次都产生实际变化）
-    for (let i = 0; i < 6; i += 1) {
-      editor.moveWidgetInstanceBy(firstId, 1, 0)
-    }
-    // 6 次变更全部可撤销，说明截断没有吞掉正常历史
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 1; i <= 51; i++) editor.updateWidgetConfig(firstId, { title: '变更' + i })
+    for (let i = 51; i > 1; i--) {
+      expect(editor.layoutForRender.value.items[0].config.title).toBe('变更' + i)
       expect(editor.canUndo.value).toBe(true)
       editor.undo()
     }
     expect(editor.canUndo.value).toBe(false)
-    expect(editor.layoutForRender.value.items.find((item) => item.instanceId === firstId)!.rect.x)
-      .toBe(defaultConsoleLayout.items[0].rect.x)
+    expect(editor.layoutForRender.value.items[0].config.title).toBe('变更1')
   })
 
   it('保存失败时保留草稿与编辑状态，暴露 saveError，重试成功后清错', () => {
@@ -118,7 +104,7 @@ describe('useDashboardLayoutEditor', () => {
     editor.saveEdit()
     expect(editor.editing.value).toBe(false)
     expect(editor.saveError.value).toBeNull()
-    expect(editor.savedRevision.value).toBe(defaultConsoleLayout.revision + 1)
+    expect(editor.layoutForRender.value.revision).toBe(defaultConsoleLayout.revision + 1)
     expect(repository.store[0].items).toHaveLength(defaultConsoleLayout.items.length - 1)
   })
 

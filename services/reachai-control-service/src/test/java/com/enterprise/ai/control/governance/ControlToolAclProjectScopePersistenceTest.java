@@ -10,11 +10,19 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.identity.PlatformPermissions;
+import com.enterprise.ai.control.identity.PlatformPrincipal;
+import com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.Operation;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Exercises the real controller and mapper so batch scope cannot drift from its SQL predicate. */
 class ControlToolAclProjectScopePersistenceTest {
@@ -32,7 +40,11 @@ class ControlToolAclProjectScopePersistenceTest {
                   id BIGINT AUTO_INCREMENT PRIMARY KEY, role_code VARCHAR(64),
                   project_id BIGINT, project_code VARCHAR(96), target_kind VARCHAR(16),
                   target_name VARCHAR(128), permission VARCHAR(16), note VARCHAR(128),
-                  enabled BOOLEAN, created_at TIMESTAMP, updated_at TIMESTAMP)
+                  enabled BOOLEAN, created_at TIMESTAMP, updated_at TIMESTAMP,
+                  project_scope_id BIGINT GENERATED ALWAYS AS (COALESCE(project_id, 0)),
+                  project_scope_code VARCHAR(96) GENERATED ALWAYS AS (COALESCE(project_code, '')),
+                  CONSTRAINT uk_role_kind_target_scope UNIQUE
+                    (role_code, target_kind, target_name, project_scope_id, project_scope_code))
                 """);
         var configuration = new MybatisConfiguration();
         configuration.setMapUnderscoreToCamelCase(true);
@@ -48,6 +60,34 @@ class ControlToolAclProjectScopePersistenceTest {
     @AfterEach
     void closeSession() {
         if (session != null) session.close();
+    }
+
+    @Test
+    void uniqueScopeAlsoCoversGlobalAndPartialIdentities() {
+        create(null, null, "DENY");
+        create(null, "orders", "DENY");
+        create(7L, null, "DENY");
+        create(7L, "orders", "DENY");
+        for (Long id : new Long[] {null, 7L}) {
+            for (String code : new String[] {null, "orders"}) {
+                assertThrows(org.springframework.dao.DuplicateKeyException.class,
+                        () -> jdbc.update("""
+                                INSERT INTO control_tool_acl(role_code, target_kind, target_name, project_id, project_code)
+                                VALUES ('ops', 'TOOL', 'orders.search', ?, ?)
+                                """, id, code));
+            }
+        }
+        assertEquals(4, rowCount());
+    }
+
+    @Test
+    void invalidScopeCannotCreateOrOverwriteAGlobalRule() {
+        var global = create(null, null, "DENY");
+        assertThrows(IllegalArgumentException.class, () -> create(0L, null, "ALLOW"));
+        assertThrows(IllegalArgumentException.class, () -> batch(-1L, "orders", "ALLOW"));
+        assertThrows(IllegalArgumentException.class, () -> batch(null, "  ", "ALLOW"));
+        assertEquals(1, rowCount());
+        assertEquals("DENY", permission(global.getId()));
     }
 
     @Test
@@ -134,6 +174,22 @@ class ControlToolAclProjectScopePersistenceTest {
     }
 
     @Test
+    void omittedValuesCannotEnableOrGrantAnExistingRule() throws Exception {
+        var existing = create(7L, "orders", "DENY");
+        controller.toggle(existing.getId(), new ControlToolAclController.ToggleRequest(false));
+        assertThrows(IllegalArgumentException.class,
+                () -> controller.toggle(existing.getId(), new ControlToolAclController.ToggleRequest(null)));
+        assertThrows(IllegalArgumentException.class, () -> batch(7L, "orders", null));
+        var edit = new ObjectMapper().readValue("""
+                {"roleCode":"ops","targetKind":"TOOL","targetName":"orders.search"}
+                """, ControlToolAclController.ToolAclUpdateRequest.class);
+        assertThrows(IllegalArgumentException.class, () -> controller.update(existing.getId(), edit));
+        edit.setPermission("DENY");
+        assertEquals(false, controller.update(existing.getId(), edit).getBody().getEnabled());
+        assertEquals("DENY", permission(existing.getId()));
+    }
+
+    @Test
     void editWithoutProjectFieldsPreservesTheStoredScopeAndReturnedIdentity() throws Exception {
         var current = create(7L, "orders", "ALLOW");
         var request = new ObjectMapper().readValue("""
@@ -177,6 +233,49 @@ class ControlToolAclProjectScopePersistenceTest {
         assertEquals("orders", jdbc.queryForObject("SELECT project_code FROM control_tool_acl WHERE id=?", String.class, current.getId()));
     }
 
+    private PlatformAuthenticatedSession delegate() {
+        return new PlatformAuthenticatedSession(new PlatformPrincipal(9L, "admin", "Admin"), "session",
+                java.time.LocalDateTime.now().plusHours(1), List.of(),
+                List.of(PlatformPermissions.TOOL_ACL_READ, PlatformPermissions.TOOL_ACL_MANAGE), List.of());
+    }
+
+    @Test
+    void approvalChecksOriginalSnapshotUnderLockBeforeAnyMutation() {
+        var operations = new ControlToolAclPlatformOperations(controller, session.getMapper(ControlToolAclMapper.class));
+        var actor = delegate();
+        var id = create(7L, "orders", "DENY").getId();
+        var target = List.of(Map.of("kind", "TOOL", "name", "orders.search"));
+        var overwritten = operations.batchExisting(actor, "ops", 7L, "orders", target);
+        var before = new java.util.LinkedHashMap<>(overwritten.get(0));
+        before.remove("id");
+        before.put("projectId", 7);
+        var after = new java.util.LinkedHashMap<>(before);
+        after.remove("updatedAt");
+        after.put("permission", "ALLOW");
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                operations.change(actor, Operation.UPDATE, id, after, before)).getStatusCode().value());
+        assertEquals(200, operations.change(actor, Operation.UPDATE, id, before, after).getStatusCode().value());
+        jdbc.update("UPDATE control_tool_acl SET permission='DENY', note='changed' WHERE id=?", id);
+        session.clearCache();
+        for (var operation : List.of(Operation.UPDATE, Operation.DELETE, Operation.TOGGLE)) {
+            assertEquals(409, assertThrows(ResponseStatusException.class,
+                    () -> operations.change(actor, operation, id, before, after)).getStatusCode().value());
+        }
+        var batch = Map.<String, Object>of("roleCode", "ops", "projectId", 7, "projectCode", "orders",
+                "permission", "ALLOW", "targets", target);
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> operations.grantBatch(actor, batch, overwritten)).getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> operations.grantBatch(actor, batch, List.of())).getStatusCode().value());
+        assertEquals("DENY", jdbc.queryForObject("SELECT permission FROM control_tool_acl WHERE id=?", String.class, id));
+        assertEquals("changed", jdbc.queryForObject("SELECT note FROM control_tool_acl WHERE id=?", String.class, id));
+        jdbc.update("DELETE FROM control_tool_acl WHERE id=?", id);
+        session.clearCache();
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+                () -> operations.change(actor, Operation.DELETE, id, before, Map.of())).getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> controller.delete(id)).getStatusCode().value());
+    }
+
     private ControlToolAclEntity create(Long projectId, String projectCode, String permission) {
         var rule = new ControlToolAclEntity();
         rule.setRoleCode("ops");
@@ -185,6 +284,7 @@ class ControlToolAclProjectScopePersistenceTest {
         rule.setTargetKind("TOOL");
         rule.setTargetName("orders.search");
         rule.setPermission(permission);
+        rule.setEnabled(true);
         return controller.create(rule).getBody();
     }
 

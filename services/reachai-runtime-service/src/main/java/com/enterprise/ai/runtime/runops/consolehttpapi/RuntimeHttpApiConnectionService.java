@@ -2,7 +2,7 @@ package com.enterprise.ai.runtime.runops.consolehttpapi;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
-import com.enterprise.ai.common.capability.HttpApiConsolePolicy;
+import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialRuntime;
 import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialService;
@@ -66,7 +66,7 @@ public class RuntimeHttpApiConnectionService {
         String origin = origin(save.origin(), owner.projectCode());
         String mode = save.authMode() == null ? "" : save.authMode().toUpperCase(Locale.ROOT);
         RuntimeWorkflowCredentialRuntime credential = selectedCredential(mode, save.credentialRef(), owner);
-        String authReason = HttpApiConsolePolicy.connectionAuthReason(owner.acceptedContract(), mode,
+        String authReason = HttpApiRequestPolicy.connectionAuthReason(owner.acceptedContract(), mode,
                 credential == null ? null : credential.type(), credentialHeader(credential));
         if (authReason != null) throw new Conflict("HTTP_API_AUTH_MISMATCH", authReason);
         RuntimeHttpApiConnectionEntity existing = connections.selectByRefForUpdate(owner.qualifiedName());
@@ -212,12 +212,6 @@ public class RuntimeHttpApiConnectionService {
     public record ConnectionSnapshot(Long projectId, String projectCode, String environment,
                                      String origin, String authMode, String credentialRef, Long revision,
                                      String source, Long sourceRevision) {
-        /** Override-shaped snapshot kept for existing fixtures. */
-        public ConnectionSnapshot(Long projectId, String projectCode, String environment,
-                                  String origin, String authMode, String credentialRef, Long revision) {
-            this(projectId, projectCode, environment, origin, authMode, credentialRef, revision,
-                    HttpApiConsoleContracts.ConnectionView.SOURCE_OVERRIDE, revision);
-        }
         public boolean inherited() { return HttpApiConsoleContracts.ConnectionView.SOURCE_PROJECT_DEFAULT.equals(source); }
     }
 
@@ -226,7 +220,7 @@ public class RuntimeHttpApiConnectionService {
     }
 
     private static boolean active(RuntimeHttpApiConnectionEntity row) {
-        return row != null && !Boolean.FALSE.equals(row.getOverrideActive());
+        return row != null && Boolean.TRUE.equals(row.getOverrideActive());
     }
 
     private static ConnectionSnapshot fromOverride(RuntimeHttpApiConnectionEntity row) {
@@ -270,10 +264,6 @@ public class RuntimeHttpApiConnectionService {
                 .orElseThrow(() -> new Conflict("HTTP_API_CREDENTIAL_UNAVAILABLE", "项目凭据不存在、已停用或不属于当前项目"));
     }
 
-    public String origin(String raw) {
-        return origin(raw, null);
-    }
-
     public String origin(String raw, String projectCode) {
         if (!StringUtils.hasText(raw) || !raw.equals(raw.trim()) || raw.contains("\\")) {
             throw new IllegalArgumentException("服务地址必须是完整的 HTTP(S) origin");
@@ -299,7 +289,10 @@ public class RuntimeHttpApiConnectionService {
         return normalized;
     }
 
-    private HttpApiConsoleContracts.ConnectionView view(HttpApiConsoleContracts.ExecutionContext owner) {
+    public HttpApiConsoleContracts.ConnectionView view(HttpApiConsoleContracts.ExecutionContext owner) {
+        if (owner == null) {
+            throw new IllegalArgumentException("HTTP API owner context is required");
+        }
         RuntimeHttpApiConnectionEntity override = find(owner.qualifiedName());
         RuntimeHttpApiProjectConnectionEntity fallback = findProjectDefault(owner.projectId(), owner.environment());
         HttpApiConsoleContracts.ProjectDefaultConnectionView projectDefault = projectDefaultView(owner, fallback);
@@ -333,7 +326,7 @@ public class RuntimeHttpApiConnectionService {
             try {
                 origin(effective.origin(), owner.projectCode());
                 credential = selectedCredential(effective.authMode(), effective.credentialRef(), owner);
-                reason = HttpApiConsolePolicy.connectionAuthReason(owner.acceptedContract(), effective.authMode(),
+                reason = HttpApiRequestPolicy.connectionAuthReason(owner.acceptedContract(), effective.authMode(),
                         credential == null ? null : credential.type(), credentialHeader(credential));
                 if (reason != null && effective.inherited()) {
                     reason = "项目默认连接不适用于当前 API：" + reason + "；可为本 API 单独配置覆盖连接";
@@ -371,7 +364,7 @@ public class RuntimeHttpApiConnectionService {
         RuntimeWorkflowCredentialRuntime credential = null;
         if (reason == null) {
             try {
-                origin(saved.getOrigin());
+                origin(saved.getOrigin(), owner.projectCode());
                 credential = selectedCredential(saved.getAuthMode(), saved.getCredentialRef(), owner);
                 if (credential != null && !Objects.equals(saved.getAuthMode(), credential.type())) {
                     reason = "项目凭据类型与连接认证方式不一致";

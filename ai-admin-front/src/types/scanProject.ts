@@ -2,10 +2,6 @@ import type { RegistrySdkLanguage, SdkRegistrationStatus } from '@/types/registr
 
 export type ScanStatus = 'created' | 'scanning' | 'scanned' | 'failed'
 
-/** 项目级 HTTP 鉴权；与能力目录管理无关，测试扫描接口及带 projectId 的运行时调用时附加 */
-export type ScanProjectAuthType = 'none' | 'api_key'
-export type ScanProjectAuthApiKeyIn = 'header' | 'query'
-
 export interface ScanProject {
   id: number
   name: string
@@ -23,27 +19,21 @@ export interface ScanProject {
   specFile?: string | null
   /** 是否已上传 OpenAPI 文档；文档内容不随项目返回 */
   openapiDocumentUploaded?: boolean
-  toolCount: number
   status: ScanStatus
   errorMessage?: string | null
-  authType?: ScanProjectAuthType
-  authApiKeyIn?: ScanProjectAuthApiKeyIn | null
-  authApiKeyName?: string | null
-  authApiKeyValue?: string | null
   /** 列表展示描述，由后端按项目环境、地址等统一生成 */
   description?: string | null
   /** 项目级共享业务背景（最大 3000 UTF-16 字符），供本项目智能体理解业务上下文 */
   projectBackground?: string | null
   /** SDK 注册项目最近心跳上报的 SDK 版本，无实例时为后端 fallback */
   sdkVersion?: string | null
-  /** 列表展示 API 数量；默认等同 toolCount */
-  apiCount?: number
+  /** 项目内的 HTTP API 资产数，包含尚未确认的来源。 */
+  apiCount: number
   /** 列表展示状态摘要 */
   registryStatusSummary?: string | null
   /** 仅 GET /api/scan-projects/:id 返回；列表不含 */
   registryCredentialConfigured?: boolean
   registryAppKey?: string | null
-  registryAppSecret?: string | null
   lastScannedAt?: string | null
 }
 
@@ -119,8 +109,8 @@ export interface SdkRelease {
 }
 
 export interface SdkArtifact {
-  /** Matching version first. Older Control servers omit release history. */
-  releases?: SdkRelease[]
+  /** Matching version first, followed by other available releases. */
+  releases: SdkRelease[]
   type: 'maven' | 'npm' | string
   language: 'java' | 'browser' | string
   coordinates: string
@@ -130,12 +120,10 @@ export interface SdkArtifact {
   version: string
   sourcePolicy: string
   repositoryUrls: string[]
-  localInstallCommand?: string | null
   notes?: string | null
   format?: string | null
   downloadUrl?: string | null
   integritySha256?: string | null
-  installCommand?: string | null
   fallbackPolicy?: string | null
   requiredFiles?: string[] | null
   /** Path of the tarball inside the extracted onboarding skill zip, e.g. reachai-onboarding/artifacts/...tgz */
@@ -277,12 +265,15 @@ export interface AiCodingAccessResponse {
 export interface ScanProjectScanResult {
   projectId: number
   projectName: string
-  toolCount: number
-  toolNames: string[]
+  apiCount: number
+  inventoryComplete: boolean
+  removedCount: number
 }
 
 /** GET /api/scan-projects/:id/operation-blockers；与 409 响应体结构一致 */
 export interface ScanProjectBlockers {
+  /** DELETE includes all ownership and reference counts. RESCAN only checks protected references. */
+  counts?: Record<string, number>
   blocked: boolean
   tools: string[]
   agents: { agentId: string; agentName: string }[]
@@ -294,8 +285,8 @@ export type ScanProjectOperation = 'DELETE' | 'RESCAN'
 export interface SdkCapabilityScanResult {
   projectId: number
   projectCode: string
-  instanceId: string
-  targetUrl: string
+  instanceId?: string | null
+  targetUrl?: string | null
   capabilityCount: number
   businessResponse: Record<string, unknown>
 }

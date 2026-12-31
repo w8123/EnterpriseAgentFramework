@@ -12,6 +12,7 @@ const props = defineProps<{
   modelValue: boolean
   scanProjects: ScanProject[]
   defaultProjectCode?: string | null
+  canCreateIndependent?: boolean
   canImportSharedOrPublic: boolean
 }>()
 
@@ -134,10 +135,10 @@ async function submit() {
         </el-form-item>
         <el-form-item label="归属范围" required>
           <LiquidGlassSelect v-model="form.visibility" @change="handleVisibilityChange">
-            <el-option label="私有（仅自己可见）" value="PRIVATE" />
-            <el-option label="项目（本项目员工与 Agent 可用）" value="PROJECT" />
-            <el-option label="共享（全平台内部可用）" value="SHARED" :disabled="!canImportSharedOrPublic" />
-            <el-option label="公开（全平台可见）" value="PUBLIC" :disabled="!canImportSharedOrPublic" />
+            <el-option v-if="canCreateIndependent" label="独立授权" value="INDEPENDENT" />
+            <el-option label="私有（仅自己）" value="PRIVATE" />
+            <el-option label="项目内" value="PROJECT" />
+            <el-option label="全平台公开" value="PUBLIC" :disabled="!canImportSharedOrPublic" />
           </LiquidGlassSelect>
         </el-form-item>
         <el-form-item v-if="form.visibility === 'PROJECT'" label="所属项目" required>

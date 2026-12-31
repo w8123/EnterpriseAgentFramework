@@ -10,21 +10,21 @@ class RuntimeRetryBackoffTest {
 
     @Test
     void computesBoundedExponentialBackoffWithJitter() {
-        assertEquals(0L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(0L, 1, 0.5D));
-        assertEquals(0L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(-100L, 2, 0.5D));
+        assertEquals(0L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(0L, 1, 0.5D));
+        assertEquals(0L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(-100L, 2, 0.5D));
 
         // Midpoint jitter (0.5 -> factor 1.0): 500, 1000, 2000, 4000, 8000, capped at 10000
-        assertEquals(500L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 1, 0.5D));
-        assertEquals(1000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 2, 0.5D));
-        assertEquals(2000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 3, 0.5D));
-        assertEquals(4000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 4, 0.5D));
-        assertEquals(8000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 5, 0.5D));
-        assertEquals(10_000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(500L, 6, 0.5D));
+        assertEquals(500L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 1, 0.5D));
+        assertEquals(1000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 2, 0.5D));
+        assertEquals(2000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 3, 0.5D));
+        assertEquals(4000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 4, 0.5D));
+        assertEquals(8000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 5, 0.5D));
+        assertEquals(10_000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(500L, 6, 0.5D));
 
         // +/-20% jitter bounds and hard ceiling at 10000ms
-        assertEquals(800L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(1000L, 1, 0.0D));
-        assertEquals(1200L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(1000L, 1, 1.0D));
-        assertEquals(10_000L, RuntimeGraphSpecExecutionEngine.computeRetryBackoffMs(10_000L, 3, 1.0D));
+        assertEquals(800L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(1000L, 1, 0.0D));
+        assertEquals(1200L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(1000L, 1, 1.0D));
+        assertEquals(10_000L, RuntimeNodePolicyExecutor.computeRetryBackoffMs(10_000L, 3, 1.0D));
     }
 
     @Test

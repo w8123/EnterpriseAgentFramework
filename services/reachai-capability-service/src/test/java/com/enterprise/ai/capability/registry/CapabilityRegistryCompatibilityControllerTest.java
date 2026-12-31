@@ -49,8 +49,6 @@ class CapabilityRegistryCompatibilityControllerTest {
                 "PRIVATE",
                 "http://localhost:8080",
                 "/demo",
-                "app-key",
-                "app-secret",
                 List.of("http://localhost:5173"),
                 List.of("agent-1"),
                 120,
@@ -66,6 +64,31 @@ class CapabilityRegistryCompatibilityControllerTest {
         assertEquals(delegated, response.getBody());
         verify(registryService).registerProject(org.mockito.ArgumentMatchers.eq(request),
                 org.mockito.ArgumentMatchers.eq("ren_once"), org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    void registrationBodyCannotReplaceTheSignedIdentity() throws Exception {
+        var registry = mock(CapabilityRegistryService.class);
+        var mvc = org.springframework.test.web.servlet.setup.MockMvcBuilders
+                .standaloneSetup(new CapabilityRegistryCompatibilityController(registry)).build();
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/registry/projects/register")
+                .contentType("application/json")
+                .header("X-ReachAI-App-Key", "signed-key")
+                .header("X-ReachAI-Timestamp", "123")
+                .header("X-ReachAI-Nonce", "nonce")
+                .header("X-ReachAI-Signature", "signature")
+                .content("""
+                        {"projectCode":"demo","name":"Demo","baseUrl":"https://demo.invalid",
+                         "appKey":"untrusted-body-key","appSecret":"untrusted-body-secret"}
+                        """)).andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.status().isOk());
+        var body = org.mockito.ArgumentCaptor.forClass(ProjectRegisterRequest.class);
+        verify(registry).registerProject(body.capture(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(new com.enterprise.ai.agent.registry.RegistrySecurityService.RegistrySignatureHeaders(
+                        "signed-key", "123", "nonce", "signature")));
+        var fields = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(body.getValue());
+        assertEquals("demo", fields.path("projectCode").asText());
+        org.junit.jupiter.api.Assertions.assertFalse(fields.has("appKey") || fields.has("appSecret"));
     }
 
     @Test

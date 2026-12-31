@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
-import type { AgentForm, WorkflowGraphSpec } from '@/types/agent'
+import type { WorkflowCanvasSource, WorkflowGraphSpec } from '@/types/agent'
 import type { CanvasEdge, CanvasNode } from '@/types/studio'
 import { canvasToDefinition, createDefaultNodeData, definitionToCanvas } from '@/utils/studio'
 import { parseWorkflowGraphSpec } from '@/utils/workflowStudio'
@@ -100,13 +100,12 @@ describe('Workflow Studio P1 GraphSpec round-trip, lint, and 3-SDK codegen', () 
   }
 
   it('round-trips allowLoop, stateSchema.reducers, DYNAMIC_MAP, and SUB_WORKFLOW allowPause cleanly through Studio canvas and strict parser', () => {
-    const baseForm = {
-      name: 'P1 闭环工作流',
+    const baseForm: WorkflowCanvasSource = {
       keySlug: 'p1-closed-loop',
       modelInstanceId: 'llm-1',
       systemPrompt: '',
       graphSpec: p1GraphSpec,
-    } as AgentForm
+    }
 
     const canvas = definitionToCanvas(baseForm)
     const loopCanvasEdge = canvas.edges.find((e) => e.id === 'e_loop')
@@ -149,6 +148,10 @@ describe('Workflow Studio P1 GraphSpec round-trip, lint, and 3-SDK codegen', () 
 
     const rebuiltSub = validated.nodes.find((n) => n.id === 'call_review_sub')
     expect(rebuiltSub?.config?.allowPause).toBe(true)
+    expect(rebuiltSub?.config).toMatchObject({
+      workflowId: 'wf_review_child', versionId: 3, inputs: { summaryList: '{{ var.summaries }}' },
+    })
+    expect(rebuiltSub?.config).not.toHaveProperty('inputMapping')
   })
 
   it('accepts 1-branch DYNAMIC_MAP parallel fan-out and exposes var.<itemAlias> in graph analysis while catching boundary loop errors', () => {

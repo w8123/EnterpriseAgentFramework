@@ -2,6 +2,7 @@ package com.enterprise.ai.reach.sdk.workflow;
 
 import com.enterprise.ai.reach.sdk.annotation.ReachCapability;
 import com.enterprise.ai.reach.sdk.annotation.ReachParam;
+import com.enterprise.ai.reach.sdk.graph.ReachGraph;
 import com.enterprise.ai.reach.sdk.graph.ReachGraphSpec;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -124,13 +125,22 @@ class ReachWorkflowTest {
     @Test
     void hostedModelAndKnowledgeStepsUseTheRuntimeNodeContracts() {
         ReachWorkflow<Request, String> workflow = ReachWorkflow.define("explain", Request.class, String.class)
-                .retrieve("policy", "refund-policy", "params.order_id")
-                .model("explain", "model-1", "Summarize {{ nodeOutput.policy }}").build();
+                .graph(ReachGraph.workflow("explain")
+                        .retrieve("policy", "refund-policy", "params.order_id")
+                        .llm("explain", "model-1", "Summarize {{ nodeOutput.policy }}")
+                        .answer("missing", "No evidence")
+                        .routeEdge("policy", "evidence", "explain")
+                        .routeEdge("policy", "no_evidence", "missing")
+                        .build().getGraphSpec()).build();
         JsonNode graph = new ObjectMapper().valueToTree(workflow.getGraphSpec());
         assertEquals("KNOWLEDGE_RETRIEVAL", graph.at("/nodes/0/type").asText());
         assertEquals("refund-policy", graph.at("/nodes/0/config/knowledgeBaseCodes/0").asText());
         assertEquals("model-1", graph.at("/nodes/1/config/modelInstanceId").asText());
         assertEquals("policy", graph.at("/edges/0/from").asText());
+        assertEquals("REQUIRED", graph.at("/nodes/0/config/evidencePolicy").asText());
+        assertEquals("route:evidence", graph.at("/edges/0/condition").asText());
+        assertEquals("route:no_evidence", graph.at("/edges/1/condition").asText());
+        assertEquals("missing", graph.at("/edges/1/to").asText());
         assertThrows(IllegalStateException.class, workflow::getMethodSteps);
     }
 

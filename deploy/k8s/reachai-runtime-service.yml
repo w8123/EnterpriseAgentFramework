@@ -37,6 +37,8 @@ spec:
                 secretKeyRef:
                   name: ai-secrets
                   key: mysql-password
+            - name: CONTROL_SERVICE_URL
+              value: http://reachai-control-service:18603
             - name: CAPABILITY_SERVICE_URL
               value: http://reachai-capability-service:18605
             - name: MODEL_SERVICE_URL

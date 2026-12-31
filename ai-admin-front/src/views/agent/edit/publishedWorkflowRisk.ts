@@ -1,3 +1,4 @@
+import { assertGraphNodeConfig } from '@/utils/studio/graphConfig'
 import type { WorkflowVersion } from '@/types/workflow'
 
 export const READ_ONLY_FALLBACK_NODES = new Set<string>([
@@ -25,27 +26,18 @@ function isReadOnlyGraphNode(
 ): boolean {
   const type = String(node?.type || '').trim().toUpperCase()
   if (!type) return false
+  const cfg = (node.config && typeof node.config === 'object' && !Array.isArray(node.config))
+    ? (node.config as Record<string, unknown>)
+    : {}
+  assertGraphNodeConfig(type, cfg)
   if (type === 'TOOL') return toolMetadataResolvedAsRead
   if (type === 'INTERACTION') {
-    const cfg = (node.config && typeof node.config === 'object' && !Array.isArray(node.config))
-      ? (node.config as Record<string, unknown>)
-      : {}
-    const nested = (cfg.interactionConfig && typeof cfg.interactionConfig === 'object' && !Array.isArray(cfg.interactionConfig))
-      ? (cfg.interactionConfig as Record<string, unknown>)
-      : {}
-    const interactionType = String(cfg.interactionType ?? nested.interactionType ?? '').trim().toUpperCase()
+    const interactionType = String(cfg.interactionType ?? '').trim().toUpperCase()
     return interactionType === 'PRESENT_OUTPUT'
   }
   if (type === 'LLM') {
-    const cfg = (node.config && typeof node.config === 'object' && !Array.isArray(node.config))
-      ? (node.config as Record<string, unknown>)
-      : {}
-    const nested = (cfg.llmConfig && typeof cfg.llmConfig === 'object' && !Array.isArray(cfg.llmConfig))
-      ? (cfg.llmConfig as Record<string, unknown>)
-      : {}
-    const agentTools = Array.isArray(cfg.agentTools)
-      ? cfg.agentTools
-      : (Array.isArray(nested.agentTools) ? nested.agentTools : [])
+    if (cfg.agentTools != null && !Array.isArray(cfg.agentTools)) return false
+    const agentTools = Array.isArray(cfg.agentTools) ? cfg.agentTools : []
     if (agentTools.length > 0 && !toolMetadataResolvedAsRead) return false
   }
   return READ_ONLY_FALLBACK_NODES.has(type)
@@ -67,10 +59,8 @@ export function publishedWorkflowRisk(versions: WorkflowVersion[]): 'READ' | 'WR
     const graph = active[0].graphSpecSnapshotJson ? JSON.parse(active[0].graphSpecSnapshotJson) : null
     const nodes: Array<{ type?: unknown; config?: unknown }> = Array.isArray(graph?.nodes) ? graph.nodes : []
     if (nodes.length === 0) return undefined
-    const hasToolNode = nodes.some(node => String(node?.type || '').trim().toUpperCase() === 'TOOL')
-    const toolMetadataResolvedAsRead = hasToolNode
-      ? ((business === 'READ' || api === 'READ') && snapshot.httpApiRiskClassified === true)
-      : (snapshot.httpApiRiskClassified !== false)
+    if (snapshot.httpApiRiskClassified !== true) return undefined
+    const toolMetadataResolvedAsRead = business === 'READ' || api === 'READ'
     if (nodes.every(node => isReadOnlyGraphNode(node, toolMetadataResolvedAsRead))) {
       return 'READ'
     }

@@ -1,5 +1,14 @@
 package com.enterprise.ai.control.platform;
 
+import com.enterprise.ai.control.memory.PersonalMemoryManagement;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Preferences;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Decision;
+import com.enterprise.ai.control.memory.PersonalMemoryManagement.Preview;
+import com.enterprise.ai.control.memory.PersonalMemorySettingsService.Settings;
+import com.enterprise.ai.control.memory.PersonalMemoryProposalService.Receipt;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.enterprise.ai.control.memory.PersonalInputDefaultService;
+import com.enterprise.ai.control.memory.PersonalInputDefaultStore;
 import com.enterprise.ai.common.dto.ApiResult;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
 import com.enterprise.ai.control.memory.PersonalMemoryGroupService;
@@ -55,6 +64,53 @@ public class EmployeePortalMemoryController {
 
     private final EmployeePortalSessionService sessions;
     private final PersonalMemoryService memoryService;
+    private PersonalInputDefaultService inputDefaults;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void setInputDefaults(PersonalInputDefaultService inputDefaults) { this.inputDefaults = inputDefaults; }
+
+    @Autowired
+    private PersonalMemoryManagement management;
+
+    @GetMapping("/preferences")
+    public ResponseEntity<ApiResult<Preferences>> preferences(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        return handle(authorization, owner -> management.preferences(owner));
+    }
+
+    @PutMapping("/preferences")
+    public ResponseEntity<ApiResult<Settings>> configure(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization, @RequestBody Settings value) {
+        return handle(authorization, owner -> management.configure(owner, value));
+    }
+
+    @PostMapping("/proposals/{id}")
+    public ResponseEntity<ApiResult<Receipt>> decide(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization, @PathVariable String id, @RequestBody Decision decision) {
+        return handle(authorization, owner -> management.decide(owner, id, decision));
+    }
+
+    @GetMapping("/erase-preview")
+    public ResponseEntity<ApiResult<Preview>> preview(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        return handle(authorization, owner -> management.preview(owner));
+    }
+
+    @GetMapping("/input-defaults")
+    public ResponseEntity<ApiResult<PersonalInputDefaultService.View>> defaults(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization) {
+        return handle(authorization,inputDefaults::list);
+    }
+
+    @org.springframework.web.bind.annotation.PutMapping("/input-defaults")
+    public ResponseEntity<ApiResult<PersonalInputDefaultStore.Item>> saveDefault(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestBody PersonalInputDefaultService.Change command) {
+        return handle(authorization,owner -> inputDefaults.save(owner,command));
+    }
+
+    @DeleteMapping("/input-defaults/{id}")
+    public ResponseEntity<ApiResult<Boolean>> deleteDefault(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @PathVariable long id,@RequestParam long revision) {
+        return handle(authorization,owner -> inputDefaults.delete(owner,id,revision));
+    }
     private final PersonalMemoryGroupService groupService;
     private final PersonalMemorySharedManagementService sharedManagement;
     private final PersonalMemorySharedMutationService sharedMutation;
@@ -101,17 +157,15 @@ public class EmployeePortalMemoryController {
     @DeleteMapping("/shared-links/{linkId}/{id}")
     public ResponseEntity<ApiResult<ForgetView>> forgetShared(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable long linkId, @PathVariable long id) {
-        return handle(authorization, owner -> sharedMutation.forgetLinked(owner, linkId, id));
+            @PathVariable long linkId, @PathVariable long id, @RequestParam String expectedRevision) {
+        return handle(authorization, owner -> sharedMutation.forgetLinked(owner, linkId, id, expectedRevision));
     }
 
     @PostMapping
     public ResponseEntity<ApiResult<RememberResult>> remember(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestBody RememberCommand command) {
-        RememberCommand manual = command == null ? null : new RememberCommand(command.type(), command.semanticKey(),
-                command.title(), command.content(), command.tags(), command.expiresAt(), command.clientRequestId(),
-                PersonalMemoryService.SOURCE_MANUAL, null, null, null, command.projectCode(), command.groupId());
+        RememberCommand manual = command == null ? null : command.asManual();
         return handle(authorization, owner -> memoryService.remember(owner, manual));
     }
 
@@ -126,15 +180,15 @@ public class EmployeePortalMemoryController {
     @DeleteMapping("/{id}")
     public ResponseEntity<ApiResult<ForgetView>> forget(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable Long id) {
-        return handle(authorization, owner -> memoryService.forget(owner, id));
+            @PathVariable Long id, @RequestParam String expectedRevision) {
+        return handle(authorization, owner -> memoryService.forget(owner, id, expectedRevision));
     }
 
     @PostMapping("/erase-all")
     public ResponseEntity<ApiResult<EraseAllView>> eraseAll(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestBody EraseAllCommand command) {
-        return handle(authorization, owner -> memoryService.eraseAll(owner, command));
+        return handle(authorization, owner -> management.erase(owner, command));
     }
 
     @PostMapping("/groups")
@@ -155,9 +209,9 @@ public class EmployeePortalMemoryController {
     @DeleteMapping("/groups/{id}")
     public ResponseEntity<ApiResult<Boolean>> deleteGroup(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
-            @PathVariable Long id) {
+            @PathVariable Long id, @RequestParam String expectedRevision) {
         return handle(authorization, owner -> {
-            groupService.deleteGroup(owner, id);
+            groupService.deleteGroup(owner, id, expectedRevision);
             return Boolean.TRUE;
         });
     }

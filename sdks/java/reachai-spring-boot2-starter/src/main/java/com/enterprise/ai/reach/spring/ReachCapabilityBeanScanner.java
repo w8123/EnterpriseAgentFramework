@@ -53,31 +53,23 @@ public class ReachCapabilityBeanScanner {
         List<ReachCapabilityDescriptor> descriptors = new ArrayList<ReachCapabilityDescriptor>();
         List<ReachHttpApiDescriptor> httpApis = new ArrayList<ReachHttpApiDescriptor>();
         if (properties != null && !properties.getCapability().isScanBeans()) {
-            return uniqueResult(descriptors, httpApis);
-        }
-        if (directBeans != null) {
-            for (Object bean : directBeans) {
-                if (bean == null || isInfrastructureBean(bean)) {
-                    continue;
-                }
-                Class<?> userClass = AopUtils.getTargetClass(bean);
-                descriptors.addAll(ReachCapabilityScanner.scanClasses(userClass));
-                if (shouldScanSpringMvcEndpoints(userClass)) {
-                    httpApis.addAll(ReachSpringMvcEndpointScanner.scanClass(userClass));
-                }
-            }
-            return uniqueResult(descriptors, httpApis);
+            throw new ReachAiRegistryClient.ScanDisabledException();
         }
         List<HttpMessageConverter<?>> converters = new ArrayList<HttpMessageConverter<?>>();
-        for (RequestMappingHandlerAdapter adapter : applicationContext.getBeansOfType(RequestMappingHandlerAdapter.class).values()) {
-            converters.addAll(adapter.getMessageConverters());
-        }
         List<Map<String, Predicate<Class<?>>>> pathPrefixes = new ArrayList<Map<String, Predicate<Class<?>>>>();
-        for (RequestMappingHandlerMapping mapping : applicationContext.getBeansOfType(RequestMappingHandlerMapping.class).values()) {
-            pathPrefixes.add(mapping.getPathPrefixes());
+        Iterable<Object> beans;
+        if (directBeans != null) {
+            beans = java.util.Arrays.asList(directBeans);
+        } else {
+            for (RequestMappingHandlerAdapter adapter : applicationContext.getBeansOfType(RequestMappingHandlerAdapter.class).values()) {
+                converters.addAll(adapter.getMessageConverters());
+            }
+            for (RequestMappingHandlerMapping mapping : applicationContext.getBeansOfType(RequestMappingHandlerMapping.class).values()) {
+                pathPrefixes.add(mapping.getPathPrefixes());
+            }
+            beans = applicationContext.getBeansOfType(Object.class).values();
         }
-        Map<String, Object> beans = applicationContext.getBeansOfType(Object.class);
-        for (Object bean : beans.values()) {
+        for (Object bean : beans) {
             if (bean == null || isInfrastructureBean(bean)) {
                 continue;
             }
@@ -85,7 +77,7 @@ public class ReachCapabilityBeanScanner {
             descriptors.addAll(ReachCapabilityScanner.scanClasses(userClass));
             if (shouldScanSpringMvcEndpoints(userClass)) {
                 httpApis.addAll(ReachSpringMvcEndpointScanner.scanClass(userClass, converters,
-                        pathPrefix(pathPrefixes, userClass)));
+                        pathPrefix(pathPrefixes, userClass), readOnlyPostPathPatterns()));
             }
         }
         return uniqueResult(descriptors, httpApis);
@@ -118,6 +110,11 @@ public class ReachCapabilityBeanScanner {
             }
         }
         return null;
+    }
+
+    private List<String> readOnlyPostPathPatterns() {
+        return properties == null ? java.util.Collections.<String>emptyList()
+                : properties.getCapability().getReadOnlyPostPathPatterns();
     }
 
     private boolean shouldScanSpringMvcEndpoints(Class<?> userClass) {

@@ -63,17 +63,6 @@ public class MybatisA2aRemoteAgentRepository implements A2aRemoteAgentRepository
     }
 
     @Override
-    public Optional<A2aRemoteAgentRevision> findRevisionByHash(long remoteAgentId, String cardSha256) {
-        return Optional.ofNullable(revisionMapper.selectOne(
-                        Wrappers.<A2aRemoteAgentRevisionEntity>lambdaQuery()
-                                .eq(A2aRemoteAgentRevisionEntity::getRemoteAgentId, remoteAgentId)
-                                .eq(A2aRemoteAgentRevisionEntity::getAgentCardSha256, cardSha256)
-                                .orderByDesc(A2aRemoteAgentRevisionEntity::getRevisionNo)
-                                .last("LIMIT 1")))
-                .map(this::toDomain);
-    }
-
-    @Override
     public Optional<A2aRemoteAgentRevision> findLatestRevision(long remoteAgentId) {
         return Optional.ofNullable(revisionMapper.selectOne(
                         Wrappers.<A2aRemoteAgentRevisionEntity>lambdaQuery()
@@ -185,7 +174,8 @@ public class MybatisA2aRemoteAgentRepository implements A2aRemoteAgentRepository
     public void rebindCredential(long oldCredentialId, long newCredentialId) {
         agentMapper.update(null, Wrappers.<A2aRemoteAgentEntity>lambdaUpdate()
                 .eq(A2aRemoteAgentEntity::getCredentialId, oldCredentialId)
-                .set(A2aRemoteAgentEntity::getCredentialId, newCredentialId));
+                .set(A2aRemoteAgentEntity::getCredentialId, newCredentialId)
+                .setSql("version = version + 1"));
     }
 
     @Override

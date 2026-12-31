@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Static checks for the Model Center baseline and the project scope migration.
+ * Static checks for the Model Center baseline.
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -62,17 +62,10 @@ if (uniqueTemplateIds.size !== 31) {
 }
 
 const instance = createTable(init, 'model_instance', 'initV2.sql')
-const [alignment = '', projectOnly = ''] = readFileSync(join(root, 'sql', 'upgrade-20261213-schema-alignment.sql'), 'utf8')
-  .replace(/\/\*[\s\S]*?\*\/|--[^\n]*/g, ' ')
-  .match(/"ALTER\s+TABLE\s+`model_instance`\s+[^"]+"/gi) ?? []
-for (const [source, ddl] of [['initV2.sql', instance], ['schema alignment', alignment], ['project-only alignment', projectOnly]]) {
-  expect(ddl, /`project_code`\s+VARCHAR\(96\)\s+DEFAULT NULL/i,
-    `${source}: model_instance allows a nullable 96-character project code`)
-}
-for (const [source, ddl] of [['initV2.sql', instance], ['schema alignment', alignment]]) {
-  expect(ddl, /`project_scope_key`\s+VARCHAR\(96\)\s+(?:GENERATED ALWAYS\s+)?AS\s*\(IFNULL\(`project_code`,\s*''\)\)\s*STORED/i,
-    `${source}: model_instance uses a matching STORED generated project_scope_key`)
-}
+expect(instance, /`project_code`\s+VARCHAR\(96\)\s+DEFAULT NULL/i,
+  'initV2.sql: model_instance allows a nullable 96-character project code')
+expect(instance, /`project_scope_key`\s+VARCHAR\(96\)\s+(?:GENERATED ALWAYS\s+)?AS\s*\(IFNULL\(`project_code`,\s*''\)\)\s*STORED/i,
+  'initV2.sql: model_instance uses a matching STORED generated project_scope_key')
 expect(
   instance,
   /UNIQUE KEY\s+`uk_model_instance_name_scope`\s*\(`name`,\s*`project_scope_key`\)/i,
@@ -90,32 +83,32 @@ for (const column of [
   expect(init, new RegExp('`' + column + '`', 'i'), `initV2.sql contains model_template.${column}`)
 }
 
-for (const [label, sql] of [
-  ['initV2.sql', init],
-]) {
-  expect(
-    sql,
-    /`auto_sync_enabled`\s+TINYINT\(1\)\s+NOT NULL DEFAULT 0/i,
-    `${label} defaults automatic catalog synchronization off`,
-  )
-  expect(
-    sql,
-    /`trigger_type`[^\n]*STARTUP\s*\/\s*DAILY\s*\/\s*MANUAL/i,
-    `${label} records MANUAL synchronization as a first-class trigger`,
-  )
-  const settingSeed = sql.match(
-    /INSERT INTO\s+`model_catalog_setting`[\s\S]*?ON DUPLICATE KEY UPDATE[\s\S]*?;/i,
-  )?.[0] ?? ''
-  if (!settingSeed || /ON DUPLICATE KEY UPDATE[\s\S]*?auto_sync_enabled/i.test(settingSeed)) {
-    fail(`${label} must preserve an existing automatic-sync setting on rerun`)
-  } else {
-    pass(`${label} preserves an existing automatic-sync setting on rerun`)
-  }
+const dm = readFileSync(join(root, 'sql', 'dm', 'init.sql'), 'utf8')
+expect(createTable(init, 'model_catalog_setting', 'initV2.sql'),
+  /`auto_sync_enabled`\s+TINYINT\(1\)\s+NOT NULL DEFAULT 0/i,
+  'initV2.sql defaults automatic catalog synchronization off')
+expect(createTable(init, 'model_catalog_sync_run', 'initV2.sql'),
+  /`trigger_type`[^,]*STARTUP\s*\/\s*DAILY\s*\/\s*MANUAL/i,
+  'initV2.sql records MANUAL synchronization as a first-class trigger')
+expect(dm, /CREATE TABLE "MODEL_CATALOG_SETTING"\s*\([^;]*"AUTO_SYNC_ENABLED"\s+SMALLINT DEFAULT 0 NOT NULL/i,
+  'dm/init.sql defaults automatic catalog synchronization off')
+function executableSql(sql) {
+  return sql.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--.*$/gm, '')
 }
 
-const executableCatalog = init
-  .replace(/\/\*[\s\S]*?\*\//g, '')
-  .replace(/--.*$/gm, '')
+function settingSeed(sql) {
+  const statements = sql.match(/\bINSERT\s+(?:IGNORE\s+)?INTO\s+[`"]?model_catalog_setting[`"]?\s*[^;]*;/gi) ?? []
+  return statements.length === 1 ? statements[0] : ''
+}
+
+const executableCatalog = executableSql(init)
+expect(settingSeed(executableCatalog),
+  /^INSERT\s+INTO\s+`model_catalog_setting`\s*\(\s*`id`,\s*`auto_sync_enabled`\s*\)\s*VALUES\s*\(1,\s*0\)\s*;$/i,
+  'initV2.sql seeds automatic catalog synchronization off exactly once')
+expect(settingSeed(executableSql(dm)),
+  /^INSERT\s+INTO\s+"MODEL_CATALOG_SETTING"\s*\("ID",\s*"AUTO_SYNC_ENABLED",\s*"ANALYZER_MODEL_INSTANCE_ID",\s*"CREATED_AT",\s*"UPDATED_AT"\)\s*VALUES\s*\(1,\s*0,\s*NULL,\s*CURRENT_TIMESTAMP,\s*CURRENT_TIMESTAMP\)\s*;$/i,
+  'dm/init.sql seeds automatic catalog synchronization off exactly once')
+
 if (/\bIS_GENERATED\b/i.test(executableCatalog)) {
   fail('baseline Model Catalog SQL contains MySQL-incompatible IS_GENERATED executable SQL')
 } else {

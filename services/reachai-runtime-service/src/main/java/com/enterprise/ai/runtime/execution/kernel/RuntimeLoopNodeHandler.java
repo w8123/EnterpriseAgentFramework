@@ -20,6 +20,11 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.nodeMetadata;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+
 /** Executes LOOP configuration and iteration while delegating nested graph driving to the kernel. */
 final class RuntimeLoopNodeHandler {
 
@@ -31,10 +36,6 @@ final class RuntimeLoopNodeHandler {
     private final LoopBodyExecutor bodyExecutor;
     private final RuntimeConcurrentNodeRunner runner;
     private final RuntimeDeterministicNodeHandlers conditions;
-
-    RuntimeLoopNodeHandler(RuntimeNodeValueResolver valueResolver, LoopBodyExecutor bodyExecutor) {
-        this(valueResolver, bodyExecutor, new RuntimeConcurrentNodeRunner(List.of()), null);
-    }
 
     RuntimeLoopNodeHandler(RuntimeNodeValueResolver valueResolver,
                            LoopBodyExecutor bodyExecutor,
@@ -119,9 +120,10 @@ final class RuntimeLoopNodeHandler {
                     "LOOP errorMode must be TERMINATE, SKIP or KEEP", node.getId(), "LOOP");
         }
         LoopShape shape = new LoopShape(graph, nodesById, bodyNodeIds, bodyEntry, bodyExit);
-        return loop.whileMode()
-                ? executeWhile(node, loop, shape, execution)
-                : executeForeach(node, loop, shape, execution);
+        var effects = new RuntimeNodeEffects();
+        return effects.finish(loop.whileMode()
+                ? executeWhile(node, loop, shape, execution, effects)
+                : executeForeach(node, loop, shape, execution, effects));
     }
 
     private record LoopShape(GraphSpec graph, Map<String, GraphSpec.Node> nodesById, Set<String> bodyNodeIds,
@@ -134,7 +136,7 @@ final class RuntimeLoopNodeHandler {
     private RuntimeGraphSpecExecutionResult executeForeach(GraphSpec.Node node,
                                                            GraphSpecLoopConfig loop,
                                                            LoopShape shape,
-                                                           RuntimeNodeExecutionContext execution) {
+                                                           RuntimeNodeExecutionContext execution, RuntimeNodeEffects effects) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
         Integer parallelism = loop.parallelism();
@@ -199,6 +201,7 @@ final class RuntimeLoopNodeHandler {
                     bodyResult = bodyExecutor.execute(
                             shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
                             iterationContext, sink, cancel);
+                    effects.record(bodyResult.nodeType(), bodyResult);
                     Map<String, Object> iterProgress = new LinkedHashMap<>();
                     iterProgress.put("phase", "loop.iteration.completed");
                     iterProgress.put("iterationIndex", iteration);
@@ -232,7 +235,7 @@ final class RuntimeLoopNodeHandler {
 
         // An earlier ordinary failure must not hide a later in-flight write of unknown outcome.
         for (IterationOutcome outcome : outcomes) {
-            if (!outcome.skipped() && unknownWrite(outcome.result())) {
+            if (!outcome.skipped() && !outcome.result().success() && unknownWrite(outcome.result())) {
                 RuntimeGraphSpecExecutionResult result = outcome.result();
                 Map<String, Object> metadata = nodeMetadata(node, "LOOP");
                 copyUnknownWrite(result, metadata);
@@ -309,10 +312,10 @@ final class RuntimeLoopNodeHandler {
     private RuntimeGraphSpecExecutionResult executeWhile(GraphSpec.Node node,
                                                          GraphSpecLoopConfig loop,
                                                          LoopShape shape,
-                                                         RuntimeNodeExecutionContext execution) {
+                                                         RuntimeNodeExecutionContext execution, RuntimeNodeEffects effects) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        if (loop.breakConditions().isEmpty() || conditions == null) {
+        if (loop.breakConditions().isEmpty()) {
             return failure("RUNTIME_GRAPH_LOOP_BREAK_CONDITION_REQUIRED",
                     "LOOP WHILE requires at least one break condition", node.getId(), "LOOP");
         }
@@ -351,6 +354,7 @@ final class RuntimeLoopNodeHandler {
                 bodyResult = bodyExecutor.execute(
                         shape.graph(), shape.nodesById(), shape.bodyNodeIds(), shape.bodyEntry(), shape.bodyExit(),
                         loopContext, roundSink, cancel);
+                effects.record(bodyResult.nodeType(), bodyResult);
             } finally {
                 roundSink.close();
             }
@@ -466,31 +470,6 @@ final class RuntimeLoopNodeHandler {
             metadata.put("nonRecoverableWrite", true);
             metadata.put("dispatchStage", "UNKNOWN");
         }
-    }
-
-    private RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
-        if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    private Map<String, Object> nodeMetadata(GraphSpec.Node node, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("nodeId", node.getId());
-        metadata.put("nodeType", nodeType);
-        return metadata;
-    }
-
-    private Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
     }
 
     private String firstText(String... values) {

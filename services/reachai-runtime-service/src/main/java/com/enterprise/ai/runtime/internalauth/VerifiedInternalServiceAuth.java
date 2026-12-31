@@ -12,7 +12,4 @@ public record VerifiedInternalServiceAuth(
 ) {
     public static final String REQUEST_ATTR = VerifiedInternalServiceAuth.class.getName();
 
-    public VerifiedInternalServiceAuth(String caller, String identitySource, String identityUserId) {
-        this(caller, identitySource, "default", identityUserId);
-    }
 }

@@ -65,6 +65,11 @@ public class ModelInstanceController {
         return ApiResult.ok(discoveryService.discover(request));
     }
 
+    @PostMapping("/{id}/discover-capabilities")
+    public ApiResult<ModelDiscoveryResponse> discoverCapabilities(@PathVariable("id") String id) {
+        return ApiResult.ok(discoveryService.refresh(id));
+    }
+
     @PostMapping("/{id}/test")
     public ApiResult<ModelInstanceTestResponse> test(@PathVariable("id") String id) {
         return ApiResult.ok(testService.testSaved(id));

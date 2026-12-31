@@ -71,17 +71,15 @@
           placeholder="orders-page-assistant"
         />
       </el-form-item>
-      <el-form-item label="项目">
+      <el-form-item label="所属范围">
         <el-select
-          :model-value="createForm.projectId"
+          :model-value="createForm.projectId ?? (canCreateIndependentWorkflow ? 'independent' : undefined)"
           class="create-project-select"
-          :clearable="canCreatePlatformWorkflow"
           :disabled="createProjectSelectDisabled"
           :placeholder="createProjectPlaceholder"
-          :value-on-clear="null"
           @update:model-value="emit('select-project', $event)"
-          @clear="emit('clear-project')"
         >
+          <el-option v-if="canCreateIndependentWorkflow && !createProjectSelectDisabled" value="independent" label="独立应用（不绑定系统）" />
           <el-option
             v-for="project in createProjectOptions"
             :key="project.id"
@@ -162,7 +160,7 @@ defineProps<{
   importReport: ForeignImportReport | null
   selectedTemplate: WorkflowTemplate | null
   importDependencyLines: string[]
-  canCreatePlatformWorkflow: boolean
+  canCreateIndependentWorkflow: boolean
   createProjectOptions: ScanProject[]
   createProjectSelectDisabled: boolean
   createProjectPlaceholder: string
@@ -176,7 +174,6 @@ const emit = defineEmits<{
   'select-template': [key: string]
   'fill-key-slug': []
   'select-project': [value: unknown]
-  'clear-project': []
   'retry-catalog': []
   submit: []
 }>()

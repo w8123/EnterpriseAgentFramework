@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Search } from '@element-plus/icons-vue'
 import AppDialog from '@/components/common/AppDialog.vue'
@@ -8,9 +7,11 @@ import AppDrawer from '@/components/common/AppDrawer.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import { LiquidGlassButton, LiquidGlassInput, LiquidGlassSelect, LiquidGlassTable, LiquidGlassNotice } from '@/components/common/liquid-glass'
 import A2aListToolbar from '../A2aListToolbar.vue'
+import { publicationExample, conformanceLabel } from './publicationExample'
 import AgentCardPreview from '@/components/a2a-hub/AgentCardPreview.vue'
 import {
   createA2aPublication,
+  createA2aPublicationRevision,
   getA2aPublication,
   listA2aPublications,
   listA2aTrustProfiles,
@@ -34,8 +35,6 @@ import type {
 import { a2aFormatDate, a2aLabel, a2aTone } from '@/utils/a2aHub'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 
-const route = useRoute()
-const router = useRouter()
 const { can } = usePlatformCan()
 const loading = ref(false)
 const submitting = ref(false)
@@ -97,7 +96,15 @@ function emptySkill(): A2aProtocolSkill {
   }
 }
 
+function defaultOriginAndHost() {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return { origin: window.location.origin, host: window.location.host }
+  }
+  return { origin: 'https://agent.example.com', host: 'agent.example.com' }
+}
+
 function emptyForm(): PublicationForm {
+  const defaults = defaultOriginAndHost()
   return {
     publicationKey: '',
     agentId: '',
@@ -106,8 +113,8 @@ function emptyForm(): PublicationForm {
     name: '',
     description: '',
     agentVersion: '1.0.0',
-    publicOrigin: 'http://localhost:18603',
-    publicHost: 'localhost:18603',
+    publicOrigin: defaults.origin,
+    publicHost: defaults.host,
     providerOrganization: '',
     providerUrl: '',
     documentationUrl: '',
@@ -203,10 +210,10 @@ function validateStep(): string | null {
     const invalid = form.protocolSkills.some((item) =>
       !item.id.trim() || !item.name.trim() || !item.description.trim() || item.tags.length === 0,
     )
-    if (invalid) return '每个协议 AgentSkill 都必须填写 ID、名称、说明和至少一个标签'
+    if (invalid) return '每个对外能力项都必须填写 ID、名称、说明和至少一个标签'
   }
-  if (step.value === 2 && (!form.publicOrigin.trim() || !form.publicHost.trim())) return '请填写公开 Origin 和 Host'
-  if (step.value === 3 && !form.trustProfileId) return '请选择适用于当前环境和入站方向的 Trust Profile'
+  if (step.value === 2 && (!form.publicOrigin.trim() || !form.publicHost.trim())) return '请填写公开服务地址和访问域名'
+  if (step.value === 3 && !form.trustProfileId) return '请选择适用于当前环境的入站信任策略'
   return null
 }
 
@@ -261,12 +268,61 @@ async function submitCreate() {
   }
 }
 
+function bumpPatchVersion(version: string): string {
+  const parts = version.trim().split('.')
+  if (parts.length === 3 && /^\d+$/.test(parts[2])) {
+    return `${parts[0]}.${parts[1]}.${Number(parts[2]) + 1}`
+  }
+  return `${version.trim() || '1.0.0'}.1`
+}
+
+const curlSample = computed(() => publicationExample(detail.value?.publication, selectedRevision.value))
+
+async function createNextRevisionFromLatestAgent() {
+  if (!detail.value) return
+  const pub = detail.value.publication
+  const baseRev = selectedRevision.value ?? detail.value.revisions[0]
+  if (!baseRev) return
+  detailLoading.value = true
+  try {
+    const { data: allAgents } = await listAgents()
+    const targetAgent = (allAgents ?? []).find((item) => item.id === pub.agentId)
+    if (!targetAgent?.activeConfigVersionId) {
+      ElMessage.warning('当前关联 Agent 暂无已发布的线上配置版本')
+      return
+    }
+    const created = await createA2aPublicationRevision(pub.id, {
+      agentConfigVersionId: targetAgent.activeConfigVersionId,
+      agentVersion: bumpPatchVersion(baseRev.agentVersion),
+      name: baseRev.name,
+      description: baseRev.description,
+      providerOrganization: baseRev.providerOrganization || undefined,
+      providerUrl: baseRev.providerUrl || undefined,
+      documentationUrl: baseRev.documentationUrl || undefined,
+      publicOrigin: baseRev.publicOrigin,
+      streamingSupported: false,
+      pushNotificationsSupported: false,
+      extendedCardSupported: false,
+      defaultInputModes: [...(baseRev.defaultInputModes ?? ['text/plain'])],
+      defaultOutputModes: [...(baseRev.defaultOutputModes ?? ['text/plain'])],
+      protocolSkills: (baseRev.protocolSkills ?? []).map((item) => ({ ...item })),
+    })
+    const refreshed = await getA2aPublication(pub.id)
+    detail.value = refreshed.data
+    selectedRevisionId.value = created.data.id
+    ElMessage.success(`已基于 Agent 最新线上配置创建修订 r${created.data.revisionNo}，请运行发布前检查`)
+    await reload()
+  } finally {
+    detailLoading.value = false
+  }
+}
+
 async function executeCommand(kind: 'preflight' | 'publish' | 'suspend' | 'resume', revision?: A2aPublicationRevision) {
   if (!detail.value) return
   const publication = detail.value.publication
   if (kind === 'publish') {
     await ElMessageBox.confirm(
-      `确认将修订 r${revision?.revisionNo} 发布到 ${publication.publicHost}？发布后该修订不可变。`,
+      `确认将修订 r${revision?.revisionNo} 发布到 ${publication.publicHost}？发布后该修订不可变。外部一致性验证为「${conformanceLabel(revision?.conformanceStatus)}」。`,
       '发布确认',
       { type: 'warning' },
     )
@@ -289,14 +345,6 @@ async function executeCommand(kind: 'preflight' | 'publish' | 'suspend' | 'resum
     detailLoading.value = false
   }
 }
-
-watch(() => route.query.action, async (action) => {
-  if (action !== 'create') return
-  const nextQuery = { ...route.query }
-  delete nextQuery.action
-  await router.replace({ query: nextQuery })
-  await openCreate()
-}, { immediate: true })
 
 onMounted(reload)
 </script>
@@ -339,21 +387,22 @@ onMounted(reload)
       </el-table>
     </LiquidGlassTable>
 
-    <AppDrawer v-model="detailVisible" title="对外发布详情" size="min(880px, 92vw)">
+    <AppDrawer v-model="detailVisible" title="对外服务详情" size="min(880px, 92vw)">
       <div v-if="detail" v-loading="detailLoading" class="detail-content glass-loading-surface">
         <el-descriptions :column="2" border>
           <el-descriptions-item label="发布标识">{{ detail.publication.publicationKey }}</el-descriptions-item>
           <el-descriptions-item label="状态"><el-tag :type="a2aTone(detail.publication.status)">{{ a2aLabel(detail.publication.status) }}</el-tag></el-descriptions-item>
-          <el-descriptions-item label="公开 Host">{{ detail.publication.publicHost }}</el-descriptions-item>
+          <el-descriptions-item label="访问域名">{{ detail.publication.publicHost }}</el-descriptions-item>
           <el-descriptions-item label="环境 / 租户">{{ a2aLabel(detail.publication.environment) }} / {{ detail.publication.tenantScope || '全局' }}</el-descriptions-item>
-          <el-descriptions-item label="Agent">{{ detail.publication.agentId }}</el-descriptions-item>
-          <el-descriptions-item label="Trust Profile">#{{ detail.publication.trustProfileId }}</el-descriptions-item>
+          <el-descriptions-item label="关联 Agent">{{ detail.publication.agentId }}</el-descriptions-item>
+          <el-descriptions-item label="信任策略">#{{ detail.publication.trustProfileId }}</el-descriptions-item>
         </el-descriptions>
-        <div v-if="['PUBLISHED', 'SUSPENDED'].includes(detail.publication.status)" class="command-row">
+        <div class="command-row">
+          <el-button v-if="can('a2a-hub:publication:manage')" @click="createNextRevisionFromLatestAgent">基于最新 Agent 配置创建修订</el-button>
           <el-button v-if="detail.publication.status === 'PUBLISHED'" type="warning" @click="executeCommand('suspend')">暂停新任务</el-button>
-          <el-button v-if="detail.publication.status === 'SUSPENDED'" type="success" @click="executeCommand('resume')">恢复发布</el-button>
+          <el-button v-if="detail.publication.status === 'SUSPENDED'" type="success" @click="executeCommand('resume')">恢复服务</el-button>
         </div>
-        <WorkbenchPanel title="修订" description="每个修订冻结一份 Agent Card；先预检，再显式发布。" density="compact">
+        <WorkbenchPanel title="修订与接入示例" description="每个修订冻结一份 Agent Card；先预检，再显式发布。" density="compact">
           <div class="revision-layout">
             <div class="revision-list">
               <button
@@ -364,15 +413,22 @@ onMounted(reload)
                 @click="selectedRevisionId = revision.id"
               >
                 <span><strong>r{{ revision.revisionNo }} · {{ revision.agentVersion }}</strong><small>{{ a2aLabel(revision.status) }} · {{ a2aFormatDate(revision.createdAt) }}</small></span>
-                <el-tag :type="a2aTone(revision.conformanceStatus)" size="small">TCK {{ a2aLabel(revision.conformanceStatus) }}</el-tag>
+                <el-tag :type="a2aTone(revision.status)" size="small">{{ a2aLabel(revision.status) }}</el-tag>
               </button>
             </div>
             <div class="revision-detail" v-if="selectedRevision">
+              <p>外部一致性验证 · {{ conformanceLabel(selectedRevision.conformanceStatus) }}</p>
+              <p v-if="selectedRevision.conformanceStatus === 'NOT_RUN'">完成发布前检查后即可确认发布到生产。外部协议互通需要单独验证。</p>
+              <p v-if="detail.publication.environment === 'PRODUCTION' && selectedRevision.conformanceStatus === 'FAILED'">此修订未通过验证，请修复后创建新修订。</p>
               <div class="command-row">
                 <el-button v-if="selectedRevision.status === 'DRAFT'" @click="executeCommand('preflight', selectedRevision)">运行发布前检查</el-button>
-                <el-button v-if="selectedRevision.status === 'READY'" type="primary" @click="executeCommand('publish', selectedRevision)">发布此修订</el-button>
+                <el-button v-if="selectedRevision.status === 'READY'" :disabled="detail.publication.environment === 'PRODUCTION' && selectedRevision.conformanceStatus === 'FAILED'" type="primary" @click="executeCommand('publish', selectedRevision)">发布此修订</el-button>
               </div>
               <AgentCardPreview :revision="selectedRevision" />
+              <div v-if="curlSample" class="curl-sample-box">
+                <strong>标准接入与调用示例</strong>
+                <pre>{{ curlSample }}</pre>
+              </div>
             </div>
           </div>
         </WorkbenchPanel>
@@ -410,37 +466,37 @@ onMounted(reload)
           </div>
           <el-form-item label="对外名称"><el-input v-model="form.name" /></el-form-item>
           <el-form-item label="对外说明"><el-input v-model="form.description" type="textarea" :rows="3" /></el-form-item>
-          <div class="skills-heading"><strong>协议 AgentSkill</strong><el-button link type="primary" :icon="Plus" @click="form.protocolSkills.push(emptySkill())">添加</el-button></div>
+          <div class="skills-heading"><strong>对外能力项</strong><el-button link type="primary" :icon="Plus" @click="form.protocolSkills.push(emptySkill())">添加</el-button></div>
           <div v-for="(skill, index) in form.protocolSkills" :key="index" class="skill-editor">
-            <div class="form-grid"><el-form-item label="Skill ID"><el-input v-model="skill.id" placeholder="review_invoice" /></el-form-item><el-form-item label="名称"><el-input v-model="skill.name" /></el-form-item></div>
+            <div class="form-grid"><el-form-item label="能力标识"><el-input v-model="skill.id" placeholder="review_invoice" /></el-form-item><el-form-item label="名称"><el-input v-model="skill.name" /></el-form-item></div>
             <el-form-item label="说明"><el-input v-model="skill.description" /></el-form-item>
             <el-form-item label="标签"><el-select v-model="skill.tags" multiple filterable allow-create default-first-option placeholder="输入后回车" /></el-form-item>
-            <el-button v-if="form.protocolSkills.length > 1" link type="danger" @click="form.protocolSkills.splice(index, 1)">删除此 Skill</el-button>
+            <el-button v-if="form.protocolSkills.length > 1" link type="danger" @click="form.protocolSkills.splice(index, 1)">删除此能力项</el-button>
           </div>
         </template>
 
         <template v-else-if="step === 2">
           <div class="form-grid"><el-form-item label="环境"><el-select v-model="form.environment" @change="form.trustProfileId = undefined"><el-option v-for="value in ['DEVELOPMENT', 'TEST', 'STAGING', 'PRODUCTION']" :key="value" :value="value" :label="a2aLabel(value)" /></el-select></el-form-item><el-form-item label="租户范围"><el-input v-model="form.tenantScope" placeholder="留空表示全局" /></el-form-item></div>
-          <el-form-item label="公开 Origin"><el-input v-model="form.publicOrigin" placeholder="https://agent.example.com" /></el-form-item>
-          <el-form-item label="Host（必须与 Origin authority 一致）"><el-input v-model="form.publicHost" placeholder="agent.example.com" /></el-form-item>
+          <el-form-item label="公开服务地址"><el-input v-model="form.publicOrigin" placeholder="https://agent.example.com" /></el-form-item>
+          <el-form-item label="访问域名（需与服务地址域名一致）"><el-input v-model="form.publicHost" placeholder="agent.example.com" /></el-form-item>
           <div class="form-grid"><el-form-item label="默认输入媒体类型"><el-select v-model="form.defaultInputModes" multiple filterable allow-create /></el-form-item><el-form-item label="默认输出媒体类型"><el-select v-model="form.defaultOutputModes" multiple filterable allow-create /></el-form-item></div>
           <LiquidGlassNotice
             type="warning"
-            title="首发仅声明已实现的非流式 HTTP+JSON 能力；Streaming、Push 与 Extended Card 不会出现在 Card 中。"
+            title="当前声明非流式 HTTP+JSON 同步与任务查询能力。"
             source="backdrop"
           />
         </template>
 
         <template v-else-if="step === 3">
-          <el-form-item label="Trust Profile">
-            <el-select v-model="form.trustProfileId" filterable placeholder="选择同环境且允许入站的有效策略">
+          <el-form-item label="信任策略">
+            <el-select v-model="form.trustProfileId" filterable placeholder="选择同环境且允许对外服务的有效策略">
               <el-option v-for="profile in applicableTrustProfiles" :key="profile.id" :label="`${profile.name} · ${a2aLabel(profile.trustLevel)}`" :value="profile.id" />
             </el-select>
           </el-form-item>
           <LiquidGlassNotice
             v-if="!applicableTrustProfiles.length"
             type="error"
-            title="当前环境没有可用的入站 Trust Profile，请先到“信任与策略”创建。"
+            title="当前环境没有可用的对外服务信任策略，请先到“信任与策略”创建。"
             source="backdrop"
           />
           <div class="form-grid"><el-form-item label="提供方组织（可选）"><el-input v-model="form.providerOrganization" /></el-form-item><el-form-item label="提供方 URL（可选）"><el-input v-model="form.providerUrl" /></el-form-item></div>
@@ -450,11 +506,11 @@ onMounted(reload)
         <template v-else>
           <el-descriptions :column="2" border>
             <el-descriptions-item label="发布标识">{{ form.publicationKey }}</el-descriptions-item>
-            <el-descriptions-item label="Agent / Config">{{ form.agentId }} / #{{ form.agentConfigVersionId }}</el-descriptions-item>
+            <el-descriptions-item label="关联 Agent / 版本">{{ form.agentId }} / #{{ form.agentConfigVersionId }}</el-descriptions-item>
             <el-descriptions-item label="环境 / 租户">{{ a2aLabel(form.environment) }} / {{ form.tenantScope || '全局' }}</el-descriptions-item>
-            <el-descriptions-item label="入口">{{ form.publicOrigin }}/a2a/v1</el-descriptions-item>
-            <el-descriptions-item label="Trust Profile">#{{ form.trustProfileId }}</el-descriptions-item>
-            <el-descriptions-item label="协议 AgentSkill">{{ form.protocolSkills.map((item) => item.id).join(', ') }}</el-descriptions-item>
+            <el-descriptions-item label="服务入口">{{ form.publicOrigin }}/a2a/v1</el-descriptions-item>
+            <el-descriptions-item label="信任策略">#{{ form.trustProfileId }}</el-descriptions-item>
+            <el-descriptions-item label="对外能力项">{{ form.protocolSkills.map((item) => item.id).join(', ') }}</el-descriptions-item>
           </el-descriptions>
           <LiquidGlassNotice
             type="info"

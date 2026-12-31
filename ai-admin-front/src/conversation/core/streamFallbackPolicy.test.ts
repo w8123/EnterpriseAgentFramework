@@ -1,7 +1,7 @@
+import { isAbortError } from './parseSseStream'
 import { describe, expect, it } from 'vitest'
 import {
   canFallbackFromStreamFailure,
-  isAbortLikeError,
   isSafeStreamUnsupportedStatus,
 } from './streamFallbackPolicy'
 
@@ -17,8 +17,8 @@ describe('streamFallbackPolicy', () => {
   })
 
   it('detects AbortError', () => {
-    expect(isAbortLikeError(new DOMException('aborted', 'AbortError'))).toBe(true)
-    expect(isAbortLikeError(new Error('network'))).toBe(false)
+    expect(isAbortError(new DOMException('aborted', 'AbortError'))).toBe(true)
+    expect(isAbortError(new Error('network'))).toBe(false)
   })
 
   it('forbids fallback when bytes/events already consumed', () => {

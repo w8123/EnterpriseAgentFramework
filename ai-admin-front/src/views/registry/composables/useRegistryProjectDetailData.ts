@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
+import { isAxiosError } from 'axios'
 import { useRoute } from 'vue-router'
 import {
   listPageActionCatalog,
@@ -17,27 +18,25 @@ import {
 } from '@/views/registry/registryProjectDetailViewModel'
 
 export interface UseRegistryProjectDetailDataDeps {
-  loadAiCodingAccess: (projectId: number) => Promise<void>
   projectCode?: Ref<string>
 }
 
-export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataDeps) {
+export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataDeps = {}) {
   const route = useRoute()
   const projectStore = useProjectStore()
   const projectCode = deps.projectCode ?? computed(() => String(route.params.projectCode || ''))
 
   const project = ref<ScanProject | null>(null)
   const instances = ref<ProjectInstance[]>([])
+  const instancesObservedAt = ref<number | null>(null)
   const pageRegistry = ref<PageRegistryView[]>([])
   const pageActions = ref<PageActionRegistryView[]>([])
   const loading = ref(false)
   const loadingInstances = ref(false)
-  const loadingPageCatalog = ref(false)
   const projectMissing = ref(false)
   const loadError = ref('')
   const projectDetailLoadError = ref('')
   const instancesLoadError = ref('')
-  const pageCatalogLoadError = ref('')
   let loadedProjectCode = ''
   let refreshSequence = 0
   let instanceLoadSequence = 0
@@ -48,7 +47,7 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
   const offlineInstanceCount = computed(() => countOfflineInstances(instances.value))
 
   const isSdkBackedProject = computed(() =>
-    isSdkBackedProjectKind(project.value?.projectKind || 'REGISTERED'),
+    isSdkBackedProjectKind(project.value?.projectKind || ''),
   )
 
   async function loadInstances() {
@@ -61,14 +60,18 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
     const currentLoadSequence = ++instanceLoadSequence
     instanceRequestPending = true
     if (showLoading) loadingInstances.value = true
-    instancesLoadError.value = ''
     try {
       const { data } = await listRegistryProjectInstances(requestedProjectCode)
       if (
         currentLoadSequence !== instanceLoadSequence
         || requestedProjectCode !== (project.value?.projectCode || projectCode.value)
       ) return
+      if (!Array.isArray(data) || data.some(row => row.projectId !== project.value?.id || row.projectCode !== requestedProjectCode)) {
+        throw new Error('实例心跳与当前项目不匹配')
+      }
       instances.value = data
+      instancesObservedAt.value = Date.now()
+      instancesLoadError.value = ''
     } catch (error) {
       if (currentLoadSequence === instanceLoadSequence) {
         const message = (error as Error).message
@@ -101,15 +104,15 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
   onBeforeUnmount(() => {
     clearInterval(instancePollingTimer)
     document.removeEventListener('visibilitychange', refreshVisibleInstances)
-    instanceLoadSequence += 1
+    refreshSequence++
+    instanceLoadSequence++
+    pageCatalogLoadSequence++
   })
 
   async function loadPageCatalog() {
     const requestedProjectCode = project.value?.projectCode || projectCode.value
     if (!requestedProjectCode) return
     const currentLoadSequence = ++pageCatalogLoadSequence
-    loadingPageCatalog.value = true
-    pageCatalogLoadError.value = ''
     try {
       const [pages, actions] = await Promise.all([
         listPageRegistry({ projectCode: requestedProjectCode, limit: 200 }),
@@ -122,17 +125,20 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
       pageRegistry.value = pages.data
       pageActions.value = actions.data
     } catch (error) {
-      if (currentLoadSequence === pageCatalogLoadSequence) {
-        const message = (error as Error).message
-        pageCatalogLoadError.value = message
-          ? `无法读取前端页面与动作目录：${message}`
-          : '无法读取前端页面与动作目录，请重新加载。'
-      }
-    } finally {
-      if (currentLoadSequence === pageCatalogLoadSequence) {
-        loadingPageCatalog.value = false
+      if (currentLoadSequence === pageCatalogLoadSequence && isAxiosError(error) && error.response?.status === 403) {
+        pageRegistry.value = []
+        pageActions.value = []
       }
     }
+  }
+
+  function resetProject() {
+    refreshSequence++
+    loadedProjectCode = ''
+    loading.value = false
+    loadError.value = ''
+    projectMissing.value = false
+    clearProjectData()
   }
 
   function clearProjectData() {
@@ -140,14 +146,13 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
     pageCatalogLoadSequence += 1
     project.value = null
     instances.value = []
+    instancesObservedAt.value = null
     pageRegistry.value = []
     pageActions.value = []
     projectDetailLoadError.value = ''
     instancesLoadError.value = ''
-    pageCatalogLoadError.value = ''
     loadingInstances.value = false
     instanceRequestPending = false
-    loadingPageCatalog.value = false
   }
 
   async function refresh() {
@@ -171,12 +176,7 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
           : '无法读取当前项目，请检查服务状态后重新加载。'
         return
       }
-      const found =
-        catalog.find(
-          (item) =>
-            item.projectCode === requestedProjectCode
-            || String(item.id) === requestedProjectCode,
-        ) || null
+      const found = catalog.find(item => item.projectCode === requestedProjectCode)
       if (!found?.id) {
         clearProjectData()
         projectMissing.value = true
@@ -185,6 +185,9 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
       try {
         const { data: detail } = await getScanProjectDetail(found.id)
         if (currentRefreshSequence !== refreshSequence) return
+        if (detail?.id !== found.id || (found.projectCode && found.projectCode !== detail.projectCode)) {
+          throw new Error('项目详情与目录不匹配')
+        }
         project.value = detail
         projectDetailLoadError.value = ''
       } catch (error) {
@@ -195,9 +198,7 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
           ? `项目扩展信息暂不可用：${message}`
           : '项目扩展信息暂不可用，当前展示项目目录中的基础信息。'
       }
-      await deps.loadAiCodingAccess(found.id).catch(() => undefined)
-      if (currentRefreshSequence !== refreshSequence) return
-      await Promise.all([loadInstances(), loadPageCatalog()])
+      await loadInstances()
     } catch (error) {
       if (currentRefreshSequence !== refreshSequence) return
       clearProjectData()
@@ -216,18 +217,18 @@ export function useRegistryProjectDetailData(deps: UseRegistryProjectDetailDataD
     projectCode,
     project,
     instances,
+    instancesObservedAt,
     pageRegistry,
     pageActions,
     loading,
     loadingInstances,
-    loadingPageCatalog,
     projectMissing,
     loadError,
     projectDetailLoadError,
     instancesLoadError,
-    pageCatalogLoadError,
     offlineInstanceCount,
     isSdkBackedProject,
+    resetProject,
     refresh,
     loadInstances,
     loadPageCatalog,

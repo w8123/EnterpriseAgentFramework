@@ -93,16 +93,11 @@ export function createSandboxServer(options = {}) {
       }
 
       let payload;
-      const bodyText = rawBody.toString('utf8');
-      if (isAdminInspect && !bodyText.trim()) {
-        payload = {};
-      } else {
-        try {
-          payload = JSON.parse(bodyText);
-        } catch {
-          writeJson(res, 400, { ok: false, code: 'SANDBOX_JSON_INVALID', message: 'Request body is not valid JSON' });
-          return;
-        }
+      try {
+        payload = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        writeJson(res, 400, { ok: false, code: 'SANDBOX_JSON_INVALID', message: 'Request body is not valid JSON' });
+        return;
       }
 
       if (isAdminInspect) {
@@ -124,7 +119,7 @@ export function createSandboxServer(options = {}) {
             return;
           }
         }
-        if (payload.check !== undefined && payload.check !== null && typeof payload.check !== 'boolean') {
+        if (payload.check !== undefined && typeof payload.check !== 'boolean') {
           writeJson(res, 400, {
             ok: false,
             code: 'SANDBOX_REQUEST_INVALID',

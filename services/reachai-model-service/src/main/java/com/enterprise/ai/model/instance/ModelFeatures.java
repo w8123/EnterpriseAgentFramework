@@ -4,14 +4,12 @@ import com.enterprise.ai.model.service.ChatRequest;
 
 import java.util.*;
 
-/**
- * Locally managed options are stripped before upstream calls. Unknown legacy capabilities remain
- * usable.
- */
+/** Local capability settings and per-request routing requirements. */
 public final class ModelFeatures {
     private ModelFeatures() {}
 
-    private static final Map<String, String> FLAGS =
+    static final List<String> PROBES = List.of("chat", "vision", "tools", "parallel", "json", "schema", "stream", "reasoning");
+    static final Map<String, String> FLAGS =
             Map.of(
                     "supportsVision",
                     "vision",
@@ -19,6 +17,8 @@ public final class ModelFeatures {
                     "tools",
                     "supportsStreaming",
                     "stream",
+                    "supportsParallelTools", "parallel",
+                    "supportsStructuredOutput", "json",
                     "supportsJsonSchema",
                     "schema",
                     "supportsReasoning",
@@ -91,13 +91,29 @@ public final class ModelFeatures {
         return flags;
     }
 
+    static Set<String> disabled(Map<String,Object> options) {
+        var result = new HashSet<String>();
+        if (settings(options).get("disable") instanceof List<?> list) {
+            for (String flag : FLAGS.values()) if (list.contains(flag)) result.add(flag);
+        }
+        if (result.contains("tools")) result.add("parallel");
+        if (result.contains("json")) result.add("schema");
+        return result;
+    }
+
     public static Set<String> required(ChatRequest chat, boolean stream) {
         Set<String> flags = new LinkedHashSet<>();
         if (stream) flags.add("stream");
         if (chat.getTools() != null && !chat.getTools().isEmpty()) flags.add("tools");
-        if (chat.getOptions() != null
-                && String.valueOf(chat.getOptions().get("response_format")).contains("json_schema"))
-            flags.add("schema");
+        if (chat.getOptions() != null) {
+            var options = chat.getOptions();
+            String format = String.valueOf(options.get("response_format"));
+            if (format.contains("json_schema")) flags.add("schema");
+            else if (format.contains("json_object")) flags.add("json");
+            if (Boolean.TRUE.equals(options.get("parallel_tool_calls"))) flags.add("parallel");
+            if (Boolean.TRUE.equals(options.get("enable_thinking")) || options.containsKey("reasoning_effort"))
+                flags.add("reasoning");
+        }
         if (chat.getMessages() != null
                 && chat.getMessages().stream()
                         .anyMatch(
@@ -109,14 +125,21 @@ public final class ModelFeatures {
         return flags;
     }
 
+    public static boolean decisionOnly(ModelInstanceRuntime instance) {
+        return (instance.getCapabilities() != null && instance.getCapabilities().contains("decision"))
+                || ("decision-model".equals(instance.getModelName()) && instance.getConnectionConfig() != null
+                    && ModelCapabilityCatalog.tokenPlan(instance.getProvider(),
+                            Objects.toString(instance.getConnectionConfig().get("baseUrl"), "")));
+    }
+
     public static boolean accepts(
             ModelInstanceRuntime instance, Set<String> required, boolean backup) {
-        var disabled = settings(instance.getDefaultOptions()).get("disable");
-        if (disabled instanceof List<?> list && !Collections.disjoint(list, required)) return false;
-        return !backup
-                || required.isEmpty()
-                || instance.getCapabilities() == null
-                || instance.getCapabilities().containsAll(required);
+        if (decisionOnly(instance)) return false;
+        if (!Collections.disjoint(disabled(instance.getDefaultOptions()), required)) return false;
+        if (backup && instance.getFailedChecks() != null && (instance.getFailedChecks().contains("chat")
+                || !Collections.disjoint(instance.getFailedChecks(), required))) return false;
+        return !backup || required.isEmpty()
+                || instance.getCapabilities() != null && instance.getCapabilities().containsAll(required);
     }
 
     public static boolean compatible(ModelInstanceRuntime primary, ModelInstanceRuntime other) {

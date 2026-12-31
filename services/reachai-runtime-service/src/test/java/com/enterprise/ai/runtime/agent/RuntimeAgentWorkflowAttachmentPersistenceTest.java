@@ -63,6 +63,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         var configTarget = new RuntimeAgentConfigService(versions, tools,
                 database.mapper(RuntimeAgentSkillBindingMapper.class), database.mapper(RuntimeAgentRemoteBindingMapper.class),
                 agents, catalog, json);
+        configTarget.setDependencyGuard(new RuntimeAgentDependencyGuard(mock(com.enterprise.ai.runtime.client.ResourceUseClient.class)));
         configTarget.setDraftRevision(new RuntimeAgentDraftRevision(json, "fixture-attachment-revision-secret-at-least-32bytes"));
         configs = transactional(configTarget);
         var projects = mock(RuntimeCapabilityCatalogClient.class);
@@ -86,8 +87,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
                 INSERT INTO runtime_agent (id, key_slug, name, project_id, project_code, enabled)
                 VALUES ('agent-1', 'orders-page-copilot', 'Agent', 7, 'orders', true)
                 """);
-        var initial = configs.createInitialDraft("agent-1", "approved prompt", "model-1", null);
-        configs.publish("agent-1", initial.id(), "reviewer");
+        var initial = AgentDraftFixture.orders(configs, "agent-1").initialize("approved prompt", "model-1", null);
+        AgentDraftFixture.orders(configs, "agent-1").approve(initial.id(), "reviewer");
     }
 
     @AfterEach
@@ -95,10 +96,10 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
 
     @Test void reviewedRevisionCannotPublishOverHumanDraftChanges() {
         var reviewed = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
-        var draft = configs.createInitialDraft("agent-1", "human draft", "draft-model", null);
+        var draft = AgentDraftFixture.orders(configs, "agent-1").initialize("human draft", "draft-model", null);
         var before = snapshot(draft.id());
         var failure = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
-                () -> attachments.attach(7L, revisionRequest("workflow_one", reviewed.revision())));
+                () -> attachments.attachInKnownProject(7L, "orders", revisionRequest("workflow_one", reviewed.revision())));
         assertEquals("AGENT_DRAFT_CHANGED", failure.code());
         assertEquals(before, snapshot(draft.id()));
         assertEquals(List.of(), workflowIds(agents.selectById("agent-1").getActiveConfigVersionId()));
@@ -106,18 +107,18 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         assertEquals("approved prompt", current.active().systemPrompt());
         assertEquals("human draft", current.base().systemPrompt());
         assertNotEquals(current.active().id(), current.base().id());
-        var attached = attachments.attach(7L, revisionRequest("workflow_one", current.revision()));
+        var attached = attachments.attachInKnownProject(7L, "orders", revisionRequest("workflow_one", current.revision()));
         assertEquals(before, snapshot(draft.id()));
         assertEquals(List.of("workflow_one"), workflowIds(attached.activeConfig().id()));
         assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
-                () -> attachments.attach(7L, revisionRequest("workflow_two", current.revision())));
+                () -> attachments.attachInKnownProject(7L, "orders", revisionRequest("workflow_two", current.revision())));
     }
 
     @Test void reviewedPageAssistantSyncNeedsTheCurrentRevisionAndRecordsTheSignedPublisher() {
         var read = configs.readEditableDraft(new RuntimeAgentConfigViews.AgentDraftEditCommand("agent-1", 7L, "orders", null, null, null));
         assertEquals("AGENT_DRAFT_CHANGED", assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
                 () -> attachments.attachPageAssistantReviewed("page_orders", pageSync(null, true))).code());
-        configs.createInitialDraft("agent-1", "human draft", "draft-model", null);
+        AgentDraftFixture.orders(configs, "agent-1").initialize("human draft", "draft-model", null);
         assertEquals("AGENT_DRAFT_CHANGED", assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
                 () -> attachments.attachPageAssistantReviewed("page_orders", pageSync(read.revision(), false))).code());
         assertEquals(List.of(), workflowIds(agents.selectById("agent-1").getActiveConfigVersionId()));
@@ -161,7 +162,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         try {
             var futures = java.util.stream.IntStream.range(0, 2).mapToObj(index -> workers.submit(() -> {
                 start.await();
-                try { attachments.attach(7L, revisionRequest("workflow_" + index, revision)); return true; }
+                try { attachments.attachInKnownProject(7L, "orders", revisionRequest("workflow_" + index, revision)); return true; }
                 catch (com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException conflict) {
                     assertEquals("AGENT_DRAFT_CHANGED", conflict.code()); return false;
                 }
@@ -175,8 +176,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
 
     @Test
     void newAttachmentDoesNotPublishOrModifyAnExistingDraft() {
-        var draft = configs.createInitialDraft("agent-1", "unreviewed user prompt", "draft-model", "{\"draftOnly\":true}");
-        configs.upsertWorkflowToolInDraft("agent-1", tool("draft_only"));
+        var draft = AgentDraftFixture.orders(configs, "agent-1").initialize("unreviewed user prompt", "draft-model", "{\"draftOnly\":true}");
+        AgentDraftFixture.orders(configs, "agent-1").editTools(List.of(tool("draft_only")));
         var before = snapshot(draft.id());
         var result = attach("new_workflow");
         assertAll(
@@ -189,7 +190,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     @Test
     void refreshingTheAttachedVersionDoesNotPublishAnExistingDraft() {
         attach("workflow_one");
-        var draft = configs.createInitialDraft("agent-1", "unreviewed user prompt", "draft-model", null);
+        var draft = AgentDraftFixture.orders(configs, "agent-1").initialize("unreviewed user prompt", "draft-model", null);
         var before = snapshot(draft.id());
         currentVersions.put("workflow_one", 200L);
         var result = attach("workflow_one");
@@ -212,11 +213,11 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     @Test
     void replacementUsesThePublishedCatalogAndPreservesTheDraft() {
         attach("workflow_one");
-        var draft = configs.saveDraft("agent-1", null);
-        configs.upsertWorkflowToolInDraft("agent-1", tool("draft_only"));
+        var draft = AgentDraftFixture.orders(configs, "agent-1").editTools(null);
+        AgentDraftFixture.orders(configs, "agent-1").editTools(List.of(tool("draft_only")));
         var before = snapshot(draft.id());
-        var result = attachments.attach(7L, new AttachRequest("replacement", "agent-1", null,
-                "model-1", "reviewer", null, null, null, null, null, null, null, null, "workflow_one"));
+        var result = attachments.attachInKnownProject(7L, "orders", new AttachRequest("replacement", "agent-1", null,
+                "model-1", "reviewer", null, null, null, null, null, null, null, null, "workflow_one", null));
         assertAll(
                 () -> assertEquals(before, snapshot(draft.id())),
                 () -> assertEquals(List.of("replacement"), workflowIds(result.activeConfig().id())));
@@ -225,7 +226,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     @Test
     void repeatedAttachmentReusesActiveAndLeavesDraftUntouched() {
         var first = attach("workflow_one");
-        var draft = configs.createInitialDraft("agent-1", "private draft", "draft-model", null);
+        var draft = AgentDraftFixture.orders(configs, "agent-1").initialize("private draft", "draft-model", null);
         var before = snapshot(draft.id());
         var repeated = attach("workflow_one");
         assertEquals(first.activeConfig().id(), repeated.activeConfig().id());
@@ -277,7 +278,7 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     @Test
     void sqlFailureAtFinalPointerUpdateRollsBackArchiveCandidateAndBindings() {
         Long active = agents.selectById("agent-1").getActiveConfigVersionId();
-        var draft = configs.saveDraft("agent-1", null);
+        var draft = AgentDraftFixture.orders(configs, "agent-1").editTools(null);
         var before = snapshot(draft.id());
         database.jdbc().execute("ALTER TABLE runtime_agent ADD CONSTRAINT keep_active CHECK (active_config_version_id = " + active + ")");
         assertThrows(RuntimeException.class, () -> attach("workflow_one"));
@@ -322,7 +323,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     @Test
     void provisionsManagedAgentWithChineseDefaultsAndNoEditableCandidateLeftBehind() {
         database.jdbc().update("UPDATE runtime_agent SET key_slug = 'custom-agent' WHERE id = 'agent-1'");
-        var result = attachments.attach(7L, new AttachRequest("workflow_one", null, null, "model-1", "Codex"));
+        var result = attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_one", null, null, "model-1", "Codex",
+                        null, null, null, null, null, null, null, null, null, null));
         var created = agents.selectById(result.agent().id());
         assertEquals("orders 助手", created.getName());
         assertTrue(versions.selectById(result.activeConfig().id()).getSystemPrompt().contains("名称、说明和回复默认使用简体中文"));
@@ -353,14 +355,15 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         database.jdbc().update("UPDATE runtime_agent SET key_slug = 'custom-agent'");
         when(models.isActiveLlm("model-1")).thenThrow(new IllegalStateException("catalog unavailable"));
         var error = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
-                () -> attachments.attach(7L, new AttachRequest("workflow_one", null, null, "model-1", "Codex")));
+                () -> attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_one", null, null, "model-1", "Codex",
+                        null, null, null, null, null, null, null, null, null, null)));
         assertEquals("RUNTIME_DEPENDENCY_UNAVAILABLE", error.code());
         assertEquals(1, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_agent", Integer.class));
     }
 
     @Test
     void rejectsForeignAgentWithoutPublishingOrChangingItsDraft() {
-        var draft = configs.saveDraft("agent-1", null);
+        var draft = AgentDraftFixture.orders(configs, "agent-1").editTools(null);
         var before = snapshot(draft.id());
         database.jdbc().update("UPDATE runtime_agent SET project_id = 99, project_code = 'foreign'");
         var error = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
@@ -375,7 +378,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         when(models.isActiveLlm(anyString())).thenReturn(false);
         when(models.firstActiveLlmId()).thenReturn(null);
         var error = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
-                () -> attachments.attach(7L, new AttachRequest("workflow_one", "agent-1", null, null, "Codex")));
+                () -> attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_one", "agent-1", null, null, "Codex",
+                        null, null, null, null, null, null, null, null, null, null)));
         assertEquals("NO_ACTIVE_LLM", error.code());
         assertEquals(active, agents.selectById("agent-1").getActiveConfigVersionId());
         assertEquals(1, database.jdbc().queryForObject("SELECT COUNT(*) FROM runtime_agent_config_version", Integer.class));
@@ -387,8 +391,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         var first = attach("workflow_two");
         var original = bindingSnapshot("runtime_agent_workflow_tool", first.activeConfig().id()).stream()
                 .filter(row -> row.get("workflow_id").equals("workflow_one")).toList();
-        var updated = attachments.attach(7L, new AttachRequest("workflow_two", "agent-1", null, "model-1", "reviewer",
-                "custom_tool", "已审核的描述", Map.of("type", "object"), null, "WRITE", "write:custom", false, 17));
+        var updated = attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_two", "agent-1", null, "model-1", "reviewer",
+                "custom_tool", "已审核的描述", Map.of("type", "object"), null, "WRITE", "write:custom", false, 17, null, null));
         var tool = configs.listTools("agent-1", updated.activeConfig().id()).stream()
                 .filter(row -> row.workflowId().equals("workflow_two")).findFirst().orElseThrow();
         assertEquals(17, tool.priority());
@@ -401,12 +405,12 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
 
     @Test
     void rejectsReplacementThatExistsOnlyInTheUnpublishedDraft() {
-        var draft = configs.saveDraft("agent-1", null);
-        configs.upsertWorkflowToolInDraft("agent-1", tool("draft_only"));
+        var draft = AgentDraftFixture.orders(configs, "agent-1").editTools(null);
+        AgentDraftFixture.orders(configs, "agent-1").editTools(List.of(tool("draft_only")));
         var before = snapshot(draft.id());
         var error = assertThrows(com.enterprise.ai.runtime.workflow.aicoding.AiCodingAttachmentException.class,
-                () -> attachments.attach(7L, new AttachRequest("new_workflow", "agent-1", null, "model-1", "reviewer",
-                        null, null, null, null, null, null, null, null, "draft_only")));
+                () -> attachments.attachInKnownProject(7L, "orders", new AttachRequest("new_workflow", "agent-1", null, "model-1", "reviewer",
+                        null, null, null, null, null, null, null, null, "draft_only", null)));
         assertEquals("WORKFLOW_REPLACEMENT_INVALID", error.code());
         assertEquals(before, snapshot(draft.id()));
     }
@@ -472,8 +476,10 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
         }).when(agents).selectOne(any());
         var pool = Executors.newFixedThreadPool(2);
         try {
-            var one = pool.submit(() -> attachments.attach(7L, new AttachRequest("workflow_one", null, null, "model-1", "Codex")));
-            var two = pool.submit(() -> attachments.attach(7L, new AttachRequest("workflow_two", null, null, "model-1", "Codex")));
+            var one = pool.submit(() -> attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_one", null, null, "model-1", "Codex",
+                        null, null, null, null, null, null, null, null, null, null)));
+            var two = pool.submit(() -> attachments.attachInKnownProject(7L, "orders", new AttachRequest("workflow_two", null, null, "model-1", "Codex",
+                        null, null, null, null, null, null, null, null, null, null)));
             var first = one.get(10, TimeUnit.SECONDS);
             var second = two.get(10, TimeUnit.SECONDS);
             assertEquals(first.agent().id(), second.agent().id());
@@ -496,7 +502,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
     }
 
     private RuntimeWorkflowAgentAttachmentPort.AttachmentResult attach(String workflowId) {
-        return attachments.attach(7L, new AttachRequest(workflowId, "agent-1", null, "model-1", "reviewer"));
+        return attachments.attachInKnownProject(7L, "orders", new AttachRequest(workflowId, "agent-1", null, "model-1", "reviewer",
+                        null, null, null, null, null, null, null, null, null, null));
     }
 
     private List<String> workflowIds(Long versionId) {
@@ -515,8 +522,8 @@ class RuntimeAgentWorkflowAttachmentPersistenceTest {
 
     private RuntimeWorkflowToolCatalogQuery.Entry entry(String id, Long versionId) {
         return new RuntimeWorkflowToolCatalogQuery.Entry(
-                new RuntimeWorkflowToolCatalogQuery.Workflow(id, id, id, "Description", true),
-                new RuntimeWorkflowToolCatalogQuery.Version(versionId, "v" + versionId, true, "{}", "{}"));
+                new RuntimeWorkflowToolCatalogQuery.Workflow(id, id, id, "Description", true, 7L, "orders", "USER"),
+                new RuntimeWorkflowToolCatalogQuery.Version(versionId, "v" + versionId, true, "{}", "{}", null, null, false, true, null));
     }
 
     @SuppressWarnings("unchecked")

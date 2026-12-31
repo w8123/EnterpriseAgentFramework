@@ -5,7 +5,7 @@ import { approvePageActionEffect, previewPageActionEffect, revokePageActionEffec
 import type { PageActionEffect, PageActionReviewPreview } from '@/api/pageActionEffectReview'
 
 const props = defineProps<{ modelValue: boolean; projectCode: string; pageKey: string; actionKey: string }>()
-const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean]; reviewed: [] }>()
 const preview = ref<PageActionReviewPreview | null>(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -99,6 +99,7 @@ async function approve() {
       targetAlias: targetAlias.value.trim(), responsibilityAccepted: true,
     })
     if (request === generation) {
+      emit('reviewed')
       await load()
       if (preview.value) notice.value = '审核已保存，请核对当前审核状态。'
     }
@@ -113,6 +114,7 @@ async function revoke() {
   try {
     await revokePageActionEffect(props.projectCode, props.pageKey, props.actionKey, preview.value.approval)
     if (request === generation) {
+      emit('reviewed')
       await load()
       if (preview.value) notice.value = '撤销请求已完成，请核对当前审核状态。'
     }

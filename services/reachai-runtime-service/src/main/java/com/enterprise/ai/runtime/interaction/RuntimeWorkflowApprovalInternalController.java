@@ -21,7 +21,7 @@ import java.util.Map;
 
 /**
  * Control-attested 待办 for Workflow HUMAN_APPROVAL nodes with named approvers. The approver's
- * runtime user id comes from the signed header; username, roles and project scope come from the
+ * runtime user id comes from the signed header; username and per-role project grants come from the
  * signed body Control built from the platform session.
  */
 @RestController
@@ -30,10 +30,10 @@ public class RuntimeWorkflowApprovalInternalController {
 
     private final RuntimeWorkflowApprovalService approvalService;
 
-    public record ApproverEnvelope(String username, String displayName, List<String> roles,
-                                   List<String> projectScope, Boolean admin) { }
+    public record ApproverEnvelope(String username, String displayName, Boolean admin, Map<String,List<String>> roleProjects,
+                                   String personalUser, Map<String,RuntimeWorkflowApprovalService.BusinessActor> accounts) { }
 
-    public record QueryRequest(String scope, Integer limit, ApproverEnvelope approver) { }
+    public record QueryRequest(String scope, Integer limit, ApproverEnvelope approver, String cursor, String interactionId) { }
 
     public record DecisionRequest(String decision, String comment, ApproverEnvelope approver) { }
 
@@ -46,11 +46,11 @@ public class RuntimeWorkflowApprovalInternalController {
         String scope = request.scope() == null ? "pending" : request.scope().trim().toLowerCase(java.util.Locale.ROOT);
         int limit = request.limit() == null ? 50 : request.limit();
         Map<String, Object> body = new LinkedHashMap<>();
-        switch (scope) {
-            case "decided" -> body.put("items", approvalService.listDecided(approver, limit));
-            case "all" -> body.put("items", approvalService.listPending(approver, true, limit));
-            case "count" -> body.put("count", approvalService.countPending(approver));
-            default -> body.put("items", approvalService.listPending(approver, false, limit));
+        var page = approvalService.page(approver, scope, limit, request.cursor(), request.interactionId());
+        if ("count".equals(scope)) body.put("count", page.count());
+        else {
+            body.put("items", page.items());
+            if (page.cursor() != null) body.put("cursor", page.cursor());
         }
         return ResponseEntity.ok(body);
     }
@@ -92,13 +92,15 @@ public class RuntimeWorkflowApprovalInternalController {
                                                                      ApproverEnvelope envelope) {
         Object attribute = httpRequest.getAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR);
         if (!(attribute instanceof VerifiedInternalServiceAuth verified)
+                || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(verified.caller())
                 || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(verified.identitySource())
                 || !StringUtils.hasText(verified.identityUserId())
                 || envelope == null || !StringUtils.hasText(envelope.username())) {
             return null;
         }
         return new RuntimeWorkflowApprovalService.Approver(verified.identityUserId(), envelope.username().trim(),
-                envelope.displayName(), envelope.roles(), envelope.projectScope(), Boolean.TRUE.equals(envelope.admin()));
+                envelope.displayName(), Boolean.TRUE.equals(envelope.admin()),
+                envelope.roleProjects(), envelope.personalUser(), envelope.accounts());
     }
 
     private static boolean verifiedApprovalWebhook(HttpServletRequest httpRequest, String interactionId) {

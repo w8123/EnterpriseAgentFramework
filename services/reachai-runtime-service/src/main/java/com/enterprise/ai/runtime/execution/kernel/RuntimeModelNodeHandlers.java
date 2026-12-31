@@ -22,6 +22,12 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.nodeMetadata;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.step;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.success;
+
 /** Executes GraphSpec nodes whose business semantics are backed by the Model service. */
 final class RuntimeModelNodeHandlers {
 
@@ -60,17 +66,16 @@ final class RuntimeModelNodeHandlers {
                                                             RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        Map<String, Object> config = mergedConfig(node, "classifierConfig");
+        Map<String, Object> config = node.configOrEmpty();
         String strategy = normalizeClassifierStrategy(text(config.get("strategy")), config);
-        List<ClassifierClass> classes = classifierClasses(
-                firstPresent(config.get("classes"), config.get("categories")));
+        List<ClassifierClass> classes = classifierClasses(config.get("classes"));
         if (classes.isEmpty()) {
             return failure("RUNTIME_GRAPH_CLASSIFIER_CLASSES_REQUIRED",
                     "INTENT_CLASSIFIER requires at least one class", node.getId(), "INTENT_CLASSIFIER");
         }
 
-        String inputExpression = firstText(text(config.get("inputExpression")), text(config.get("input")), "input");
-        String input = classifierInput(inputExpression, context);
+        String inputExpression = firstText(text(config.get("inputExpression")), "input");
+        String input = valueResolver.inputText(inputExpression, context);
         String defaultRoute = firstText(text(config.get("defaultRoute")), "else");
         ClassifierDecision decision = null;
         if (!"LLM".equals(strategy)) {
@@ -131,15 +136,13 @@ final class RuntimeModelNodeHandlers {
                                                             RuntimeNodeExecutionContext execution) {
         Map<String, Object> context = execution.variables();
         RuntimeGraphSpecExecutionCancellation cancel = execution.cancellation();
-        Map<String, Object> config = mergedConfig(node, "parameterConfig");
-        String explicitMode = firstText(text(config.get("extractMode")), text(config.get("mode")));
-        boolean inferredLlm = !StringUtils.hasText(explicitMode)
-                && (StringUtils.hasText(text(config.get("modelInstanceId")))
-                        || StringUtils.hasText(text(config.get("instruction"))));
-        String mode = ("LLM".equalsIgnoreCase(explicitMode) || inferredLlm)
-                ? "LLM" : "EXPRESSION";
-        List<Map<String, Object>> fields = llmSupport.llmOutputSchemaFields(
-                firstPresent(config.get("fields"), config.get("parameters")));
+        Map<String, Object> config = node.configOrEmpty();
+        String mode = text(config.get("extractMode"));
+        if (!"llm".equals(mode) && !"expression".equals(mode)) {
+            return failure("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED",
+                    "PARAMETER_EXTRACT requires config.extractMode: expression or llm", node.getId(), "PARAMETER_EXTRACT");
+        }
+        List<Map<String, Object>> fields = llmSupport.llmOutputSchemaFields(config.get("fields"));
         if (fields.isEmpty()) {
             return failure("RUNTIME_GRAPH_PARAMETER_FIELDS_REQUIRED",
                     "PARAMETER_EXTRACT requires at least one target field",
@@ -158,7 +161,7 @@ final class RuntimeModelNodeHandlers {
 
         Map<String, Object> extracted;
         String modelOutput = null;
-        if ("LLM".equals(mode)) {
+        if ("llm".equals(mode)) {
             String modelInstanceId = resolveModelInstanceId(config, context);
             if (!StringUtils.hasText(modelInstanceId)) {
                 return failure("RUNTIME_GRAPH_MODEL_REQUIRED",
@@ -169,8 +172,8 @@ final class RuntimeModelNodeHandlers {
                 return cancelled(node.getId(), "PARAMETER_EXTRACT");
             }
             try {
-                String inputExpression = firstText(text(config.get("inputExpression")), text(config.get("input")), "input");
-                String input = classifierInput(inputExpression, context);
+                String inputExpression = firstText(text(config.get("inputExpression")), "input");
+                String input = valueResolver.inputText(inputExpression, context);
                 String fieldCatalog = objectMapper.writeValueAsString(fields);
                 String extraInstruction = text(config.get("instruction"));
                 String defaultSystemPrompt = "Extract parameters from the user input according to this field catalog: " + fieldCatalog
@@ -235,7 +238,7 @@ final class RuntimeModelNodeHandlers {
                     node.getId(), "PARAMETER_EXTRACT");
         }
         Map<String, Object> metadata = nodeMetadata(node, "PARAMETER_EXTRACT");
-        metadata.put("mode", mode);
+        metadata.put("mode", mode.toUpperCase(Locale.ROOT));
         metadata.put("structuredOutput", extracted);
         if (StringUtils.hasText(modelOutput)) {
             metadata.put("modelOutput", modelOutput);
@@ -250,7 +253,8 @@ final class RuntimeModelNodeHandlers {
         try {
             var identity = RuntimeTrustedExecutionContexts.identity(context);
             config = promptReferences.llm(identity.projectTrusted() ? identity.projectId() : null,
-                    mergedConfig(node, "llmConfig"));
+                    identity.projectId() == null && identity.projectCode() == null ? identity.workflowId() : null,
+                    node.configOrEmpty());
         } catch (IllegalArgumentException ex) {
             return failure("RUNTIME_GRAPH_PROMPT_REFERENCE_INVALID", ex.getMessage(), node.getId(), "LLM");
         }
@@ -278,7 +282,7 @@ final class RuntimeModelNodeHandlers {
                 config, context, structuredRequested, outputSchema, strictJsonSchema, appliedContextVariables);
         int visionImageCount = llmSupport.attachVisionInputs(config, context, messages);
         Map<String, Object> options = llmSupport.buildLlmOptions(
-                mapValue(firstPresent(config.get("modelParams"), config.get("options"))),
+                mapValue(config.get("modelParams")),
                 structuredRequested, outputSchema, strictJsonSchema);
 
         ModelChatRequest modelRequest = ModelChatRequest.builder()
@@ -340,7 +344,7 @@ final class RuntimeModelNodeHandlers {
                     // Discard success after cancellation; never emit a public delta or success memory path.
                     return cancelled(node.getId(), "LLM");
                 }
-                if (result != null && result.getCode() != 0 && result.getCode() != 200 && result.getData() == null) {
+                if (result != null && result.getCode() != 200) {
                     return failure("RUNTIME_GRAPH_LLM_FAILED",
                             firstText(result.getMessage(), "Model service returned status " + result.getCode()),
                             node.getId(), "LLM",
@@ -420,7 +424,9 @@ final class RuntimeModelNodeHandlers {
             if (required && RuntimeLlmPromptAndSchemaSupport.isEmptyValue(value)) {
                 throw new IllegalArgumentException("PARAMETER_EXTRACT required field is missing: " + name);
             }
-            if (value != null) {
+            // Preserve an explicit JSON null; missing fields and values rejected by the options list stay absent.
+            if (value != null || (!expressionMode && modelValues.containsKey(name) && modelValues.get(name) == null
+                    && !StringUtils.hasText(text(field.get("optionsFrom"))))) {
                 extracted.put(name, value);
             }
         }
@@ -663,21 +669,6 @@ final class RuntimeModelNodeHandlers {
         return List.of();
     }
 
-    private String classifierInput(String expression, Map<String, Object> context) {
-        if (!StringUtils.hasText(expression)) {
-            return valueResolver.userInputText(context);
-        }
-        if (expression.contains("{{")) {
-            return firstText(valueResolver.renderTemplate(expression, context), "");
-        }
-        if ("input".equals(expression.trim()) || "userInput".equals(expression.trim())
-                || "query".equals(expression.trim())) {
-            return valueResolver.userInputText(context);
-        }
-        Object value = valueResolver.resolveContextValue(expression, context);
-        return value == null ? "" : String.valueOf(value);
-    }
-
     private String resolveModelInstanceId(Map<String, Object> config, Map<String, Object> context) {
         String nodeModelInstanceId = text(config.get("modelInstanceId"));
         if (StringUtils.hasText(nodeModelInstanceId)) {
@@ -687,21 +678,6 @@ final class RuntimeModelNodeHandlers {
             return text(context.get("workflowDefaultModelInstanceId"));
         }
         return text(context.get("modelInstanceId"));
-    }
-
-    private Map<String, Object> mergedConfig(GraphSpec.Node node, String nestedKey) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> nested = mapValue(config.get(nestedKey));
-        if (nested == null || nested.isEmpty()) {
-            return config;
-        }
-        Map<String, Object> merged = new LinkedHashMap<>(nested);
-        config.forEach((key, value) -> {
-            if (!nestedKey.equals(key) && value != null) {
-                merged.put(key, value);
-            }
-        });
-        return merged;
     }
 
     private String normalizeClassifierStrategy(String value, Map<String, Object> config) {
@@ -718,45 +694,6 @@ final class RuntimeModelNodeHandlers {
         payload.put("nodeType", nodeType);
         payload.put("nodeName", firstText(node.getName(), node.getId()));
         return payload;
-    }
-
-    private RuntimeGraphSpecExecutionResult success(GraphSpec.Node node,
-                                                    String nodeType,
-                                                    String answer,
-                                                    Map<String, Object> metadata) {
-        return new RuntimeGraphSpecExecutionResult(
-                true, "RUNTIME_GRAPH_EXECUTED", answer, node.getId(), nodeType,
-                List.of(step("execute-node", node.getId())), metadata);
-    }
-
-    private RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        return failure(code, answer, nodeId, nodeType, false);
-    }
-
-    private RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType, boolean retryable) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
-        if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
-        if (retryable) metadata.put("retryableFailure", true);
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
-    }
-
-    private Map<String, Object> nodeMetadata(GraphSpec.Node node, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("nodeId", node.getId());
-        metadata.put("nodeType", nodeType);
-        return metadata;
-    }
-
-    private Map<String, Object> step(String name, String detail) {
-        Map<String, Object> step = new LinkedHashMap<>();
-        step.put("name", name);
-        step.put("detail", detail);
-        return step;
     }
 
     @SuppressWarnings("unchecked")

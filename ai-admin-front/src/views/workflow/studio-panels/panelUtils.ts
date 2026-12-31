@@ -1,4 +1,5 @@
-import type { CanvasNodeData, StudioFieldSchema } from '@/types/studio'
+import { computed, reactive, watch } from 'vue'
+import type { StudioFieldSchema } from '@/types/studio'
 
 export function formatMap(mapping?: Record<string, unknown>) {
   if (!mapping || Object.keys(mapping).length === 0) return ''
@@ -24,10 +25,13 @@ export function parseMap(text: string): Record<string, string> {
   return out
 }
 
-export function ensureFieldList(data: CanvasNodeData) {
-  if (!data.parameterConfig) return []
-  data.parameterConfig.fields ||= []
-  return data.parameterConfig.fields
+// A missing configuration is a view-only default until the first field is edited.
+export function useEditableConfig<T extends object>(read: () => T | undefined, write: (value: T) => void, create: () => T) {
+  const config = computed(() => read() ?? reactive(create()) as T)
+  watch(config, (value, previous) => {
+    if (previous === value && !read()) write(value)
+  }, { deep: true, flush: 'sync' })
+  return config
 }
 
 export function addField(fields: StudioFieldSchema[]) {

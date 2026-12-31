@@ -25,7 +25,6 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -39,7 +38,7 @@ class ControlFlowEvolutionControllerTest {
     private final RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
     private final PlatformRequestAuthorization requestAuthorization = mock(PlatformRequestAuthorization.class);
     private final CapabilityProjectOnboardingClient projectClient = mock(CapabilityProjectOnboardingClient.class);
-    private final ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+    private final ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
     private MockHttpServletRequest request;
 
     @BeforeEach
@@ -56,36 +55,33 @@ class ControlFlowEvolutionControllerTest {
     }
 
     @Test
-    void overviewFiltersUnauthorizedProjectsAndRecountsHotspots() {
-        PlatformAuthenticatedSession session = session("alice", List.of(
+    void overviewAggregatesAuthorizedProjectsBeforeRankingAndPreservesTelemetry() {
+        var session = session("alice", List.of(
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "erp"),
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "crm"),
+                new PlatformPermissionGrant(PlatformPermissions.RUNOPS_READ, "PROJECT", "hr")));
+        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_READ))).thenReturn(session);
+        var body = Map.<String, Object>of(
+                "projects", List.of(Map.of("projectCode", "erp"), Map.of("projectCode", "crm")),
+                "hotspots", List.of(Map.of("projectCode", "erp", "category", "DIRECT_COOL", "runCount", 3)),
+                "sopSuggestions", List.of(), "totalConversations", 135, "directRuns", 21, "estimatedSavedTokens", 791,
+                "dailyTrend", List.of(Map.of("date", "2026-05-05", "totalRuns", 135)));
+        when(runtimeProxyClient.flowEvolutionOverview(List.of("erp", "crm"), 30, true))
+                .thenReturn(ResponseEntity.ok(body));
+
+        assertEquals(body, controller.flowEvolutionOverview(null, 30, true).getBody());
+    }
+
+    @Test
+    void overviewRejectsMixedScopeResultsInsteadOfReconstructingTotalsFromHotspots() {
+        var session = session("alice", List.of(
                 new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "erp")));
-        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_READ)))
-                .thenReturn(session);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("projects", List.of(
-                Map.of("projectCode", "erp", "autoEnableReadonlyFlows", true),
-                Map.of("projectCode", "hr", "autoEnableReadonlyFlows", false)));
-        runtimeBody.put("hotspots", List.of(
-                Map.of("id", "h1", "projectCode", "erp", "category", "REASONING_HOT"),
-                Map.of("id", "h2", "projectCode", "erp", "category", "DIRECT_COOL"),
-                Map.of("id", "h3", "projectCode", "hr", "category", "REASONING_HOT"),
-                Map.of("id", "h4", "projectCode", "hr", "category", "ERROR_HOT")));
-        runtimeBody.put("activeDirectFlowCount", 1);
-        runtimeBody.put("pendingHotspotCount", 2);
-        runtimeBody.put("errorHotspotCount", 1);
-        when(runtimeProxyClient.flowEvolutionOverview(null, 30, true))
-                .thenReturn(ResponseEntity.ok(runtimeBody));
-
-        ResponseEntity<Object> response = controller.flowEvolutionOverview(null, 30, true);
-
-        assertEquals(200, response.getStatusCode().value());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> body = (Map<String, Object>) response.getBody();
-        assertEquals(1, ((List<?>) body.get("projects")).size());
-        assertEquals(2, ((List<?>) body.get("hotspots")).size());
-        assertEquals(1, body.get("activeDirectFlowCount"));
-        assertEquals(1, body.get("pendingHotspotCount"));
-        assertEquals(0, body.get("errorHotspotCount"));
+        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_READ))).thenReturn(session);
+        when(runtimeProxyClient.flowEvolutionOverview(List.of("erp"), 30, false))
+                .thenReturn(ResponseEntity.ok(Map.of("projects", List.of(Map.of("projectCode", "erp")),
+                        "hotspots", List.of(Map.of("projectCode", "hr")), "sopSuggestions", List.of(), "totalConversations", 135)));
+        var error = assertThrows(ResponseStatusException.class, () -> controller.flowEvolutionOverview(null, 30, false));
+        assertEquals(502, error.getStatusCode().value());
     }
 
     @Test
@@ -103,78 +99,87 @@ class ControlFlowEvolutionControllerTest {
         verify(runtimeProxyClient, never()).flowEvolutionOverview(any(), any(), any());
     }
 
-    @Test
-    void crystallizeAutoEnableRequiresPublishPermissionsAndAttestsPublishedBy() {
-        PlatformAuthenticatedSession session = session("ops-lead", List.of(
-                new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "PROJECT", "erp"),
-                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_PUBLISH, "PROJECT", "erp")));
-        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_PUBLISH)))
-                .thenReturn(session);
-        when(runtimeProxyClient.getAgent("agent-erp"))
-                .thenReturn(ResponseEntity.ok(Map.of("agentId", "agent-erp", "projectCode", "erp")));
-        when(runtimeProxyClient.crystallizeFlowEvolution(any()))
-                .thenReturn(ResponseEntity.ok(Map.of("status", "ENABLED", "workflowId", "wf-1")));
-
-        Map<String, Object> requestBody = new LinkedHashMap<>();
-        requestBody.put("agentId", "agent-erp");
-        requestBody.put("sourceRefs", List.of("bm:101", "bm:102"));
-        requestBody.put("autoEnable", true);
-        requestBody.put("publishedBy", "forged-attacker");
-
-        ResponseEntity<Object> response = controller.crystallizeFlowEvolution(requestBody);
-
-        assertEquals(200, response.getStatusCode().value());
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(runtimeProxyClient).crystallizeFlowEvolution(captor.capture());
-        assertEquals("ops-lead", captor.getValue().get("publishedBy"));
-        assertEquals(Boolean.TRUE, captor.getValue().get("autoEnable"));
-        assertEquals(List.of("bm:101", "bm:102"), captor.getValue().get("sourceRefs"));
+    private static Map<String, Object> draft() {
+        return Map.of("agentId", "agent-erp", "projectCode", "erp", "days", 30,
+                "sourceRefs", List.of("bm:201"), "evidenceId", "f".repeat(64));
     }
 
     @Test
-    void crystallizeDraftOnlyRequiresWritePermissionsAndOmitsPublishedBy() {
+    void crystallizeRejectsIncompleteOrExtraFieldsBeforeReadingTheAgent() {
+        var extra = new LinkedHashMap<>(draft());
+        extra.put("publishedBy", "injected");
+        assertEquals(400, assertThrows(ResponseStatusException.class,
+                () -> controller.crystallizeFlowEvolution(extra)).getStatusCode().value());
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.crystallizeFlowEvolution(
+                Map.of("agentId", "agent-erp", "sourceRefs", List.of("bm:201")))).getStatusCode().value());
+        verify(runtimeProxyClient, never()).getAgent(any());
+        verify(runtimeProxyClient, never()).crystallizeFlowEvolution(any());
+    }
+
+    @Test
+    void crystallizeUsesOnlyTheReviewedEvidenceAndRejectsAnAgentMovedAcrossProjects() {
         PlatformAuthenticatedSession session = session("dev-user", List.of(
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "erp"),
                 new PlatformPermissionGrant(PlatformPermissions.AGENT_WRITE, "PROJECT", "erp"),
                 new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_WRITE, "PROJECT", "erp")));
-        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_WRITE)))
-                .thenReturn(session);
+        when(requestAuthorization.requirePermission(any(), any())).thenReturn(session);
         when(runtimeProxyClient.getAgent("agent-erp"))
-                .thenReturn(ResponseEntity.ok(Map.of("agentId", "agent-erp", "projectCode", "erp")));
-        when(runtimeProxyClient.crystallizeFlowEvolution(any()))
-                .thenReturn(ResponseEntity.ok(Map.of("status", "DRAFT", "workflowId", "wf-2")));
-
-        controller.crystallizeFlowEvolution(Map.of(
-                "agentId", "agent-erp",
-                "sourceRefs", List.of("bm:201"),
-                "autoEnable", false,
-                "publishedBy", "forged"));
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(runtimeProxyClient).crystallizeFlowEvolution(captor.capture());
-        assertFalse(captor.getValue().containsKey("publishedBy"));
-        assertEquals(Boolean.FALSE, captor.getValue().get("autoEnable"));
+                .thenReturn(ResponseEntity.ok(Map.of("id", "agent-erp", "projectCode", "hr")))
+                .thenReturn(ResponseEntity.ok(Map.of("id", "agent-erp", "projectCode", "erp", "name", "ERP 助手")));
+        assertEquals(403, assertThrows(ResponseStatusException.class,
+                () -> controller.crystallizeFlowEvolution(draft())).getStatusCode().value());
+        verify(runtimeProxyClient, never()).crystallizeFlowEvolution(any());
+        when(runtimeProxyClient.crystallizeFlowEvolution(draft()))
+                .thenReturn(ResponseEntity.ok(Map.of("workflowStatus", "DRAFT", "workflowId", "wf-2")));
+        assertEquals(200, controller.crystallizeFlowEvolution(draft()).getStatusCode().value());
+        verify(runtimeProxyClient).crystallizeFlowEvolution(draft());
     }
 
     @Test
-    void updateAutoEnableEnforcesEvaluatePermissionAndServerActor() {
-        PlatformAuthenticatedSession session = session("manager-1", List.of(
-                new PlatformPermissionGrant(PlatformPermissions.AGENT_EVALUATE, "PROJECT", "erp")));
-        request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session);
-        when(requestAuthorization.requirePermission(any(), eq(PlatformPermissions.AGENT_EVALUATE)))
-                .thenReturn(session);
-        when(runtimeProxyClient.updateFlowEvolutionAutoEnable(eq("erp"), any()))
-                .thenReturn(ResponseEntity.ok(Map.of("projectCode", "erp", "autoEnableReadonlyFlows", true)));
+    void crystallizeRequiresWorkflowWriteInTheAgentProject() {
+        when(requestAuthorization.requirePermission(any(), any())).thenReturn(session("dev-user", List.of(
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_READ, "PROJECT", "erp"),
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_WRITE, "PROJECT", "erp"),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_WRITE, "PROJECT", "hr"))));
+        assertEquals(403, assertThrows(ResponseStatusException.class,
+                () -> controller.crystallizeFlowEvolution(draft())).getStatusCode().value());
+        verify(runtimeProxyClient, never()).crystallizeFlowEvolution(any());
+    }
 
-        ResponseEntity<Object> response = controller.updateFlowEvolutionAutoEnable(
-                request, "erp", Map.of("autoEnableReadonlyFlows", true, "updatedBy", "forged"));
+    @Test
+    void updateAutoDraftRejectsPublishingInADifferentProject() {
+        var session = session("manager-1", List.of(
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "PROJECT", "erp"),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_PUBLISH, "PROJECT", "hr"),
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_EVALUATE, "PROJECT", "erp")));
+        when(requestAuthorization.requirePermission(any(), any())).thenReturn(session);
+        var error = assertThrows(ResponseStatusException.class, () ->
+                controller.updateFlowEvolutionAutoDraft(request, "erp", Map.of("autoDraftReadonlyFlows", true)));
+        assertEquals(403, error.getStatusCode().value());
+        verify(runtimeProxyClient, never()).updateFlowEvolutionAutoDraft(any(), any());
+    }
+
+    @Test
+    void updateAutoDraftEnforcesBothPublishPermissionsAndServerActor() {
+        PlatformAuthenticatedSession session = session("manager-1", List.of(
+                new PlatformPermissionGrant(PlatformPermissions.AGENT_PUBLISH, "PROJECT", "erp"),
+                new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_PUBLISH, "PROJECT", "erp")));
+        request.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session);
+        when(requestAuthorization.requirePermission(any(), any()))
+                .thenReturn(session);
+        when(runtimeProxyClient.updateFlowEvolutionAutoDraft(eq("erp"), any()))
+                .thenReturn(ResponseEntity.ok(Map.of("projectCode", "erp", "autoDraftReadonlyFlows", true)));
+
+        assertEquals(400, assertThrows(ResponseStatusException.class, () -> controller.updateFlowEvolutionAutoDraft(
+                request, "erp", Map.of("autoDraftReadonlyFlows", true, "updatedBy", "forged"))).getStatusCode().value());
+        ResponseEntity<Object> response = controller.updateFlowEvolutionAutoDraft(
+                request, "erp", Map.of("autoDraftReadonlyFlows", true));
 
         assertEquals(200, response.getStatusCode().value());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(runtimeProxyClient).updateFlowEvolutionAutoEnable(eq("erp"), captor.capture());
-        assertEquals(Boolean.TRUE, captor.getValue().get("autoEnableReadonlyFlows"));
+        verify(runtimeProxyClient).updateFlowEvolutionAutoDraft(eq("erp"), captor.capture());
+        assertEquals(Boolean.TRUE, captor.getValue().get("autoDraftReadonlyFlows"));
         assertEquals("platform:7:manager-1", captor.getValue().get("updatedBy"));
     }
 

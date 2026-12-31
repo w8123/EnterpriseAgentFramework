@@ -66,20 +66,6 @@ public class AiCodingTaskApplicationService {
         return queries.toTaskView(protocolEvents.cancel(taskId, actor));
     }
 
-    @Transactional
-    public int completeProjectOnboardingByWorkbench(
-            String projectCode,
-            String actor,
-            String summary,
-            LocalDateTime createdAtOrBefore) {
-        return protocolEvents.completeProjectOnboardingByWorkbench(
-                projectCode,
-                actor,
-                summary,
-                createdAtOrBefore);
-    }
-
-
     public List<TaskView> list(Long projectId, String projectCode, String taskKind, String executionStatus, int limit) {
         return queries.list(projectId, projectCode, taskKind, executionStatus, limit);
     }
@@ -96,6 +82,10 @@ public class AiCodingTaskApplicationService {
         return queries.detail(taskId);
     }
 
+    public TaskDetailView workbenchDetail(String taskId) {
+        return queries.workbenchDetail(taskId);
+    }
+
     public TaskContextView context(String taskId, String publicBaseUrl) {
         return queries.context(taskId, publicBaseUrl);
     }
@@ -108,15 +98,7 @@ public class AiCodingTaskApplicationService {
         return queries.questions(taskId, updatedAfter);
     }
 
-    public List<ArtifactView> artifacts(String taskId) {
-        return queries.artifacts(taskId);
-    }
-
     public TaskView task(String taskId) {
         return queries.task(taskId);
-    }
-
-    public TaskDescriptor descriptor(String taskId) {
-        return queries.descriptor(taskId);
     }
 }

@@ -24,12 +24,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.A2A_RISK_LEVELS;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.SKILL_ACTIVATION_MODES;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.SKILL_SCRIPT_POLICIES;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.SKILL_VISIBILITIES;
-import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.assertApiRisk;
-import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.assertBusinessMethodRisk;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.firstText;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.jsonStringList;
 import static com.enterprise.ai.runtime.agent.RuntimeAgentConfigValidator.nonNegative;
@@ -61,6 +58,10 @@ final class RuntimeAgentConfigViewMapper {
         }
         Map<Reference, Entry> catalog = workflowCatalog.pinned(rows.stream()
                 .map(row -> new Reference(row.getWorkflowId(), row.getWorkflowVersionId())).toList());
+        return toToolViews(rows, catalog);
+    }
+
+    static List<WorkflowToolView> toToolViews(List<RuntimeAgentWorkflowToolEntity> rows, Map<Reference, Entry> catalog) {
         List<WorkflowToolView> views = new ArrayList<>();
         for (RuntimeAgentWorkflowToolEntity row : rows) {
             Entry entry = catalog.get(new Reference(row.getWorkflowId(), row.getWorkflowVersionId()));
@@ -75,6 +76,7 @@ final class RuntimeAgentConfigViewMapper {
                     workflow == null ? null : workflow.name(),
                     version == null ? null : version.version(),
                     version == null ? null : version.id(),
+                    version == null ? null : version.knowledgeBaseId(),
                     row.getToolName(),
                     row.getDescriptionOverride(),
                     firstText(row.getDescriptionOverride(), workflow == null ? null : workflow.description()),
@@ -216,7 +218,7 @@ final class RuntimeAgentConfigViewMapper {
     static AgentMemoryPolicyView memoryView(RuntimeAgentConfigVersionEntity entity) {
         RuntimeAgentMemoryPolicy policy = RuntimeAgentMemoryPolicy.of(RuntimeAgentConfigSnapshot.fromEntity(entity));
         return new AgentMemoryPolicyView(policy.sessionMemoryEnabled(), policy.sessionMemoryWindow(),
-                policy.personalMemoryRead(), policy.personalMemoryWrite());
+                policy.personalMemoryRead(), policy.personalMemoryWrite(), policy.sessionCompactionEnabled());
     }
 
     static AgentPublicationIdentity publicationIdentity(RuntimeAgentEntity agent) {
@@ -272,6 +274,10 @@ final class RuntimeAgentConfigViewMapper {
             if (memory.personalMemoryWrite() != null) {
                 target.setPersonalMemoryWrite(RuntimeAgentMemoryPolicy.requireWrite(memory.personalMemoryWrite()));
             }
+            if (memory.sessionCompactionEnabled() != null) {
+                target.setConfigJson(RuntimeAgentMemoryPolicy.withSessionCompaction(
+                        target.getConfigJson(), memory.sessionCompactionEnabled()));
+            }
         }
     }
 
@@ -299,11 +305,6 @@ final class RuntimeAgentConfigViewMapper {
         }
     }
 
-    static AgentConfigDraftRequest emptyDraft() {
-        return new AgentConfigDraftRequest(null, null, null, null, null, null, null, null,
-                null, null, null, null, null, null, null, null);
-    }
-
     static void insertWorkflowTool(RuntimeAgentWorkflowToolMapper toolMapper,
                                    String agentId,
                                    Long configVersionId,
@@ -322,13 +323,8 @@ final class RuntimeAgentConfigViewMapper {
         entity.setDescriptionOverride(trimToNull(request.descriptionOverride()));
         entity.setInputSchemaOverrideJson(trimToNull(request.inputSchemaOverrideJson()));
         entity.setOutputSchemaOverrideJson(trimToNull(request.outputSchemaOverrideJson()));
-        String ownerFloor = entry.version().httpApiRiskFloor();
-        assertApiRisk(ownerFloor, request.riskLevel(), request.readOnly());
-        String businessFloor = entry.version().businessMethodRiskFloor();
-        assertBusinessMethodRisk(businessFloor, request.riskLevel(), request.readOnly());
-        entity.setRiskLevel(firstText(request.riskLevel(), "IRREVERSIBLE".equals(businessFloor) ? "IRREVERSIBLE"
-                : "WRITE".equals(ownerFloor) || "WRITE".equals(businessFloor) || Boolean.FALSE.equals(request.readOnly())
-                        ? "WRITE" : "READ"));
+        entity.setRiskLevel(RuntimeAgentConfigValidator.workflowToolRisk(request.riskLevel(),
+                entry.version().httpApiRiskFloor(), entry.version().businessMethodRiskFloor(), request.readOnly()));
         entity.setPermissionKey(firstText(request.permissionKey(), "workflow:" + workflow.keySlug()));
         entity.setReadOnly(request.readOnly() == null ? !("WRITE".equalsIgnoreCase(entity.getRiskLevel())
                 || "IRREVERSIBLE".equalsIgnoreCase(entity.getRiskLevel())) : request.readOnly());
@@ -368,7 +364,7 @@ final class RuntimeAgentConfigViewMapper {
             String version = requiredText(request.version(), 64, "Skill version");
             String visibility = upperOrDefault(request.visibility(), "");
             if (!SKILL_VISIBILITIES.contains(visibility)) {
-                throw new IllegalArgumentException("Skill visibility must be PRIVATE, PROJECT, SHARED, or PUBLIC");
+                throw new IllegalArgumentException("Skill visibility must be PRIVATE, PROJECT, SHARED, PUBLIC or INDEPENDENT");
             }
             String skillProjectCode = trimToNull(request.projectCode());
             if ("PROJECT".equals(visibility) && !StringUtils.hasText(skillProjectCode)) {
@@ -467,10 +463,7 @@ final class RuntimeAgentConfigViewMapper {
             if (toolNames.putIfAbsent(toolName, true) != null) {
                 throw new IllegalArgumentException("duplicate A2A toolName in Agent config: " + toolName);
             }
-            String risk = upperOrDefault(request.riskLevel(), "READ");
-            if (!A2A_RISK_LEVELS.contains(risk)) {
-                throw new IllegalArgumentException("A2A riskLevel must be READ, WRITE, or IRREVERSIBLE");
-            }
+            String risk = RuntimeAgentConfigValidator.requireA2aRisk(request.riskLevel());
             String permissionKey = requiredText(request.permissionKey(), 160, "A2A permissionKey");
             long timeoutMs = request.timeoutMs() == null ? 60_000L : request.timeoutMs();
             if (timeoutMs < 1_000L || timeoutMs > 600_000L) {

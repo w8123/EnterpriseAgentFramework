@@ -77,6 +77,19 @@ class InternalAgentSkillCatalogControllerTest {
     }
 
     @Test
+    void independentSkillsCannotBeReplayedAsLegacyBindings() throws Exception {
+        when(catalogService.independentIds(java.util.Set.of(11L))).thenReturn(java.util.Set.of(11L));
+        var body = new ObjectMapper().writeValueAsBytes(List.of(new InternalAgentSkillCatalogController.ExecutionReference(
+                11L, 21L, "a".repeat(64), false)));
+        mockMvc.perform(post("/internal/control/agent-skills/resolve-execution")
+                        .contentType("application/json").content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].executable").value(false))
+                .andExpect(jsonPath("$[0].reason").value("SCOPE_MISMATCH"));
+        verify(catalogService, never()).version(any(), any());
+    }
+
+    @Test
     void malformedResolutionBodyUsesStableSkillErrorContract() throws Exception {
         byte[] body = "{not-json".getBytes(StandardCharsets.UTF_8);
 
@@ -156,7 +169,7 @@ class InternalAgentSkillCatalogControllerTest {
         return new SkillSummary(
                 id, "community", name, name, "Description", "PUBLIC",
                 null, null, "ACTIVE", 21L, 21L, 1L, LocalDateTime.now(),
-                "1.0.0", "PUBLISHED", "1.0.0");
+                "1.0.0", "PUBLISHED", "1.0.0", false, null);
     }
 
     private VersionView version(Long id, Long skillId, String status, String digestChar) {
@@ -165,6 +178,6 @@ class InternalAgentSkillCatalogControllerTest {
                 id, skillId, "1.0.0", status, "UPLOAD", "skill.zip",
                 digestChar.repeat(64), "e".repeat(64), 100L,
                 null, null, false, null, null, null, null, null,
-                null, null, null, null, now, now);
+                null, null, null, null, now, now, "demo-skill");
     }
 }

@@ -13,7 +13,6 @@ import java.util.List;
 @ConfigurationProperties(prefix = "reachai.a2a-hub")
 public class A2aHubProperties {
     private boolean enabled = false;
-    private String protocolVersion = "1.0";
     private Duration agentCardCacheMaxAge = Duration.ofMinutes(5);
     /** Base64-encoded 32-byte AES key supplied by an environment secret or KMS bridge. */
     private String contentKeyBase64 = "";
@@ -25,9 +24,7 @@ public class A2aHubProperties {
     private String auditIpHashKey = "";
     private int maxHistoryMessages = 50;
     private int maxPageSize = 100;
-    private Duration outboxDelay = Duration.ofSeconds(1);
     private Duration outboxLease = Duration.ofMinutes(4);
-    private Duration outboxHeartbeat = Duration.ofSeconds(30);
     private int outboxBatchSize = 10;
     private int outboxMaxAttempts = 5;
     private int outboxWorkers = 4;
@@ -37,7 +34,6 @@ public class A2aHubProperties {
     public static class Outbound {
         private Duration connectTimeout = Duration.ofSeconds(5);
         private Duration responseTimeout = Duration.ofSeconds(10);
-        private Duration pollScanDelay = Duration.ofSeconds(1);
         private Duration initialPollDelay = Duration.ofSeconds(2);
         private Duration maxPollDelay = Duration.ofSeconds(15);
         private Duration pollLease = Duration.ofSeconds(30);

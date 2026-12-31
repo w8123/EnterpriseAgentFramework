@@ -126,7 +126,6 @@ public class ReachAiActivityRecorder implements DisposableBean {
         if (!StringUtils.hasText(response)) return;
         try {
             JsonNode node = objectMapper.readTree(response);
-            if (node.has("data") && node.get("data").isObject()) node = node.get("data");
             if (node.path("enabled").isBoolean()) {
                 if (!node.path("enabled").asBoolean()) {
                     pausedUntil = System.currentTimeMillis() + PAUSE_WHEN_DISABLED_MS;

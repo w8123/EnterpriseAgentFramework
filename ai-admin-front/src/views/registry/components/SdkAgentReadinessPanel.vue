@@ -18,21 +18,11 @@
         >
           刷新依赖状态
         </LiquidGlassButton>
-        <LiquidGlassButton
-          v-if="canScan && showHeaderResourceGrantsAction"
-          size="small"
-          @click="emit('open-resource-grants', {})"
-        >
-          项目资源授权
-        </LiquidGlassButton>
       </div>
     </header>
     <SdkAgentRegistrationAttempts
       v-if="canReadAttempts"
       :key="platformSessionId || ''"
-      :project-id="projectId"
-      :project-code="projectCode"
-      :refresh="attemptsRefresh"
       :can-manage-grants="canScan && showResourceGrantsAction"
       :external-items="attemptItems"
       :external-failed="attemptsFailed"
@@ -86,16 +76,14 @@ const props = withDefaults(defineProps<{
   hideWhenEmpty?: boolean
   presentation?: 'card' | 'plain'
   showResourceGrantsAction?: boolean
-  showHeaderResourceGrantsAction?: boolean
   refreshTrigger?: number
 }>(), {
   presentation: 'card',
   showResourceGrantsAction: false,
-  showHeaderResourceGrantsAction: false,
 })
 
 const emit = defineEmits<{
-  'open-resource-grants': [payload: { modelAlias?: string; executorAlias?: string }]
+  'open-resource-grants': [payload: { modelAlias?: string }]
 }>()
 
 const containerProps = computed(() => (
@@ -113,7 +101,6 @@ const canReadAttempts = computed(() => canReadProject.value && permitted(PLATFOR
 const canRead = computed(() => canReadProject.value && [PLATFORM_PERMISSION_AGENT_READ, PLATFORM_PERMISSION_WORKFLOW_READ].every(permitted))
 const canScan = computed(() => permitted(PLATFORM_PERMISSION_WRITE))
 
-const attemptsRefresh = ref(0)
 const attemptItems = ref<SdkAgentRegistrationAttempt[]>([])
 const attemptsFailed = ref(false)
 const agents = ref<Agent[]>([])
@@ -148,7 +135,6 @@ const shouldRenderPanel = computed(() => {
 })
 
 async function loadList() {
-  attemptsRefresh.value++
   void loadAttempts()
   const request = ++generation
   if (!canRead.value || !props.projectId || !props.projectCode) return

@@ -49,6 +49,14 @@ public class PageActionEffectReviewStore {
         return row == null ? null : view(row);
     }
 
+    public java.util.Map<Long, Review> latestForProject(String projectCode) {
+        var result = new java.util.HashMap<Long, Review>();
+        for (var row : reviews.latestForProject(projectCode)) {
+            result.put(row.getActionId(), view(row));
+        }
+        return result;
+    }
+
     public Review insert(Review review) {
         var row = new PageActionEffectReviewEntity();
         row.setActionId(review.getActionId());
@@ -74,7 +82,7 @@ public class PageActionEffectReviewStore {
     private Review view(PageActionEffectReviewEntity row) {
         return Review.builder().id(row.getId()).actionId(row.getActionId()).pageId(row.getPageId())
                 .projectId(row.getProjectId()).projectCode(row.getProjectCode()).pageKey(row.getPageKey())
-                .actionKey(row.getActionKey()).revision(row.getRevision()).decision(row.getDecision())
+                .actionKey(row.getActionKey()).revision(row.getRevision()).currentRevision(row.getCurrentRevision()).decision(row.getDecision())
                 .effect(row.getEffect()).catalogHash(row.getCatalogHash())
                 .implementationVersion(row.getImplementationVersion()).targetAlias(row.getTargetAlias())
                 .fieldLabelsJson(row.getFieldLabelsJson()).actorUserId(row.getActorUserId())
@@ -92,6 +100,7 @@ public class PageActionEffectReviewStore {
         String pageKey;
         String actionKey;
         Long revision;
+        Long currentRevision;
         String decision;
         String effect;
         String catalogHash;

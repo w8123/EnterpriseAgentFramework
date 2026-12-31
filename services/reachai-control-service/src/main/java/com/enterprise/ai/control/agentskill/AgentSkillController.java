@@ -18,7 +18,6 @@ import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -59,28 +58,18 @@ public class AgentSkillController {
     private final AgentSkillAuthoringService authoringService;
     private final RuntimeProxyClient runtimeClient;
 
-    @Autowired
     public AgentSkillController(AgentSkillCatalogService catalogService,
                                 AgentSkillAccessPolicy accessPolicy,
                                 AgentSkillPackageInspector packageInspector,
                                 PlatformAuthAuditService auditService,
                                 AgentSkillAuthoringService authoringService,
-                                @Autowired(required = false) RuntimeProxyClient runtimeClient) {
+                                RuntimeProxyClient runtimeClient) {
         this.catalogService = catalogService;
         this.accessPolicy = accessPolicy;
         this.packageInspector = packageInspector;
         this.auditService = auditService;
         this.authoringService = authoringService;
         this.runtimeClient = runtimeClient;
-    }
-
-    AgentSkillController(AgentSkillCatalogService catalogService,
-                         AgentSkillAccessPolicy accessPolicy,
-                         AgentSkillPackageInspector packageInspector,
-                         PlatformAuthAuditService auditService) {
-        this(catalogService, accessPolicy, packageInspector, auditService,
-                new AgentSkillAuthoringService(catalogService, accessPolicy, packageInspector),
-                null);
     }
 
     @GetMapping
@@ -110,15 +99,34 @@ public class AgentSkillController {
                 false);
     }
 
+    public List<AgentSkillContracts.BindingDescriptor> bindableVersions(
+            HttpServletRequest request, String search, String agentProjectCode) {
+        return bindableVersions(request, search, agentProjectCode, null, null);
+    }
+
     @GetMapping("/bindable-versions")
     public List<AgentSkillContracts.BindingDescriptor> bindableVersions(
             HttpServletRequest request,
             @RequestParam(required = false) String search,
-            @RequestParam(required = false) String agentProjectCode) {
+            @RequestParam(required = false) String agentProjectCode,
+            @RequestParam(required = false) String agentId,
+            @RequestParam(required = false) String workflowId) {
         PlatformAuthenticatedSession session = require(request, "skill:bind");
+        boolean workflow = StringUtils.hasText(workflowId);
+        String kind = workflow ? "WORKFLOW" : "AGENT";
+        String id = workflow ? workflowId : agentId;
+        boolean independent = StringUtils.hasText(id);
+        if (independent) {
+            if ((workflow && StringUtils.hasText(agentId)) || !accessPolicy.registeredApp(kind, id, agentProjectCode)) {
+                throw AgentSkillException.forbidden("Invalid independent application scope");
+            }
+            accessPolicy.requireAppScope(session, kind, id);
+        }
         return catalogService.list(search, AgentSkillCatalogService.STATUS_PUBLISHED).stream()
                 .filter(skill -> accessPolicy.canAccess(session, "skill:bind", skill))
-                .filter(skill -> accessPolicy.canBindToAgentProject(skill, agentProjectCode))
+                .filter(skill -> independent
+                        ? accessPolicy.canBindToApp(skill, kind, id)
+                        : accessPolicy.canBindToAgentProject(skill, agentProjectCode))
                 .flatMap(skill -> catalogService.detail(skill.id()).versions().stream()
                         .filter(version -> AgentSkillCatalogService.STATUS_PUBLISHED.equals(version.status()))
                         .map(version -> new AgentSkillContracts.BindingDescriptor(skill, version)))
@@ -136,7 +144,11 @@ public class AgentSkillController {
                         accessPolicy.canAccess(session, PUBLISH_PERMISSION, detail.skill()),
                         accessPolicy.canAccess(session, "skill:bind", detail.skill()),
                         accessPolicy.canEditMetadata(session, detail.skill()),
-                        accessPolicy.canAuthorVersion(session, detail.skill())));
+                        accessPolicy.canAuthorVersion(session, detail.skill()),
+                        accessPolicy.canDownload(session, detail.skill()),
+                        accessPolicy.canReadFiles(session, detail.skill()),
+                        accessPolicy.canManage(session, detail.skill()),
+                        accessPolicy.canAccess(session, IMPORT_PERMISSION, detail.skill())));
     }
 
     @PostMapping("/author")
@@ -221,9 +233,6 @@ public class AgentSkillController {
         PlatformAuthenticatedSession session = require(request, READ_PERMISSION);
         SkillDetail detail = catalogService.detail(skillId);
         accessPolicy.requireAccess(session, READ_PERMISSION, detail.skill());
-        if (runtimeClient == null) {
-            return List.of();
-        }
         try {
             ResponseEntity<List<Map<String, Object>>> response = runtimeClient.listSkillAgentBindings(skillId);
             List<Map<String, Object>> rows = response == null || !response.getStatusCode().is2xxSuccessful()
@@ -233,7 +242,7 @@ public class AgentSkillController {
             }
             return rows.stream()
                     .map(this::toAgentBindingView)
-                    .filter(item -> item != null && accessPolicy.canReadAgentProject(session, item.projectCode()))
+                    .filter(item -> item != null && accessPolicy.canReadAgent(session, item.agentId(), item.projectCode()))
                     .toList();
         } catch (Exception ignored) {
             return List.of();
@@ -288,6 +297,12 @@ public class AgentSkillController {
         return packageInspector.discoverBundle(file.getBytes());
     }
 
+    public ImportResult importPackage(HttpServletRequest request, MultipartFile file, String publisher,
+                                      String version, String displayName, String visibility,
+                                      String projectCode, String sourceRoot) throws IOException {
+        return importPackage(request, file, publisher, version, displayName, visibility, projectCode, sourceRoot, null);
+    }
+
     @PostMapping(value = "/imports", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ImportResult importPackage(
             HttpServletRequest request,
@@ -297,7 +312,8 @@ public class AgentSkillController {
             @RequestParam(required = false) String displayName,
             @RequestParam(required = false) String visibility,
             @RequestParam(required = false) String projectCode,
-            @RequestParam(required = false) String sourceRoot) throws IOException {
+            @RequestParam(required = false) String sourceRoot,
+            @RequestParam(required = false) Long skillId) throws IOException {
         PlatformAuthenticatedSession actor = require(request, IMPORT_PERMISSION);
         accessPolicy.requireImportScope(actor, IMPORT_PERMISSION, visibility, projectCode);
         if (file == null || file.isEmpty()) {
@@ -314,7 +330,11 @@ public class AgentSkillController {
         String bundleSourceSha256 = selected == null
                 ? AgentSkillPackageInspector.sha256(uploadedArchive)
                 : selected.bundleSourceSha256();
-        ImportResult result = catalogService.importPackage(importArchive, new ImportCommand(
+        boolean independent = visibility != null && "INDEPENDENT".equalsIgnoreCase(visibility.trim());
+        if (skillId != null && !independent) {
+            throw AgentSkillException.forbidden("Target Skill ID is only supported for independent imports");
+        }
+        ImportCommand input = new ImportCommand(
                 publisher,
                 version,
                 displayName,
@@ -323,7 +343,10 @@ public class AgentSkillController {
                 safeSourceRef(file.getOriginalFilename(), selectedRoot),
                 actor(actor),
                 actor.user() == null ? null : actor.user().getId(),
-                projectCode));
+                projectCode);
+        ImportResult result = independent
+                ? catalogService.importIndependent(importArchive, input, actor, skillId, false)
+                : catalogService.importPackage(importArchive, input);
         Map<String, Object> auditDetails = new LinkedHashMap<>();
         auditDetails.put("skillId", result.skill().id());
         auditDetails.put("name", result.skill().name());
@@ -398,6 +421,9 @@ public class AgentSkillController {
         SkillDetail skill = catalogService.detail(skillId);
         PlatformAuthenticatedSession actor = require(request, READ_PERMISSION);
         accessPolicy.requireAccess(actor, READ_PERMISSION, skill.skill());
+        if (!accessPolicy.canDownload(actor, skill.skill())) {
+            throw AgentSkillException.forbidden("Skill download denied");
+        }
         VersionView version = catalogService.version(skillId, versionId);
         byte[] body = catalogService.packageBytes(skillId, versionId);
         String filename = skill.skill().name() + "-" + version.version() + ".zip";
@@ -418,7 +444,11 @@ public class AgentSkillController {
                                    @PathVariable Long versionId,
                                    @RequestParam String path) {
         PlatformAuthenticatedSession actor = require(request, READ_PERMISSION);
-        accessPolicy.requireAccess(actor, READ_PERMISSION, catalogService.detail(skillId).skill());
+        var skill = catalogService.detail(skillId).skill();
+        accessPolicy.requireAccess(actor, READ_PERMISSION, skill);
+        if (!accessPolicy.canReadFiles(actor, skill)) {
+            throw AgentSkillException.forbidden("Skill file access denied");
+        }
         return catalogService.previewFile(skillId, versionId, path);
     }
 

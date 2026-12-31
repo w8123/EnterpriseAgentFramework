@@ -27,12 +27,6 @@ public class McpPublishedReferenceReader implements McpPublishedReferenceQuery {
 
     @Override
     @Transactional(readOnly = true)
-    public Evidence inspect() {
-        return inspectScope(null);
-    }
-
-    @Override
-    @Transactional(readOnly = true)
     public Evidence inspect(Set<String> capabilityAliases, java.util.Map<Long, String> workflowVersions) {
         return inspectScope(new Scope(Set.copyOf(capabilityAliases), java.util.Map.copyOf(workflowVersions)));
     }
@@ -98,7 +92,7 @@ public class McpPublishedReferenceReader implements McpPublishedReferenceQuery {
                 }
                 String kind = tool.path("sourceKind").asText(""), ref = tool.path("sourceRef").asText("");
                 var version = tool.path("workflowVersionId");
-                if (ref.isBlank() || !("CAPABILITY".equals(kind) || "WORKFLOW".equals(kind)
+                if (ref.isBlank() || !("CAPABILITY".equals(kind) || "HTTP_API".equals(kind) || "WORKFLOW".equals(kind)
                         && version.isIntegralNumber() && version.canConvertToLong() && version.longValue() > 0)) {
                     complete = false; continue;
                 }
@@ -112,11 +106,11 @@ public class McpPublishedReferenceReader implements McpPublishedReferenceQuery {
         java.util.Map<String, List<FrozenBinding>> capabilities = new java.util.HashMap<>();
         java.util.Map<WorkflowKey, List<FrozenBinding>> workflows = new java.util.HashMap<>();
         for (var binding : bindings) {
-            if ("CAPABILITY".equals(binding.kind())) capabilities.computeIfAbsent(binding.ref(), ignored -> new ArrayList<>()).add(binding);
+            if ("CAPABILITY".equals(binding.kind()) || "HTTP_API".equals(binding.kind())) capabilities.computeIfAbsent(binding.ref(), ignored -> new ArrayList<>()).add(binding);
             else workflows.computeIfAbsent(new WorkflowKey(binding.version(), binding.ref()), ignored -> new ArrayList<>()).add(binding);
         }
         capabilities.replaceAll((key, value) -> List.copyOf(value)); workflows.replaceAll((key, value) -> List.copyOf(value));
-        return new ParsedRevision(complete, bindings, java.util.Map.copyOf(capabilities), java.util.Map.copyOf(workflows));
+        return new ParsedRevision(complete, bindings.size(), java.util.Map.copyOf(capabilities), java.util.Map.copyOf(workflows));
     }
 
     private boolean sameBody(McpPublicationRevisionMapper.ReferenceMetadata metadata, McpPublicationRevisionEntity body) {
@@ -135,23 +129,22 @@ public class McpPublishedReferenceReader implements McpPublishedReferenceQuery {
     private synchronized ParsedRevision cached(String digest) { return digest == null ? null : parsed.get(digest); }
     private synchronized void cache(String digest, ParsedRevision value) {
         if (digest == null) return;
-        if (value.bindings().size() > CACHE_BINDINGS) return;
+        if (value.bindingCount() > CACHE_BINDINGS) return;
         var previous = parsed.put(digest, value);
-        if (previous != null) cachedBindings -= previous.bindings().size();
-        cachedBindings += value.bindings().size();
+        if (previous != null) cachedBindings -= previous.bindingCount();
+        cachedBindings += value.bindingCount();
         while (parsed.size() > CACHE_CONTENTS || cachedBindings > CACHE_BINDINGS) {
             var oldest = parsed.entrySet().iterator(); var removed = oldest.next();
-            cachedBindings -= removed.getValue().bindings().size(); oldest.remove();
+            cachedBindings -= removed.getValue().bindingCount(); oldest.remove();
         }
     }
     private record Scope(Set<String> capabilityAliases, java.util.Map<Long, String> workflowVersions) { }
     private record WorkflowKey(Long versionId, String workflowId) { }
     private record FrozenBinding(String kind, String ref, Long version) { }
-    private record ParsedRevision(boolean complete, List<FrozenBinding> bindings,
+    private record ParsedRevision(boolean complete, int bindingCount,
                                   java.util.Map<String, List<FrozenBinding>> capabilities,
                                   java.util.Map<WorkflowKey, List<FrozenBinding>> workflows) {
         List<FrozenBinding> selected(Scope scope) {
-            if (scope == null) return bindings;
             List<FrozenBinding> selected = new ArrayList<>();
             for (String alias : scope.capabilityAliases()) selected.addAll(capabilities.getOrDefault(alias, List.of()));
             scope.workflowVersions().forEach((version, owner) -> selected.addAll(workflows.getOrDefault(new WorkflowKey(version, owner), List.of())));

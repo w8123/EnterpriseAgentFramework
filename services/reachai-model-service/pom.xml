@@ -64,7 +64,6 @@
             <scope>runtime</scope>
         </dependency>
 
-        <!-- Spring AI Alibaba DashScope (閫氫箟 Provider) -->
         <!-- Spring Boot Configuration Processor -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

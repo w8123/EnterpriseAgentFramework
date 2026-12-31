@@ -67,14 +67,6 @@ public class CapabilityReviewGateway {
         return exchange("POST", projectCapabilitiesPath(projectCode) + "/diff", body, actorId);
     }
 
-    public ResponseEntity<Object> listSnapshots(String projectCode, String actorId) {
-        return exchange("GET", projectSnapshotsPath(projectCode), null, actorId);
-    }
-
-    public ResponseEntity<Object> getCapability(String name, String actorId, Map<String, Object> grantBody) {
-        return exchange("GET", TOOL_CATALOG_PATH + "/" + segment(name), grantBody, actorId);
-    }
-
     public ResponseEntity<Object> getCapabilityIdentity(String name, String actorId, Map<String, Object> grantBody) {
         return exchange("GET", TOOL_CATALOG_PATH + "/" + segment(name) + "/identity", grantBody, actorId);
     }
@@ -107,15 +99,12 @@ public class CapabilityReviewGateway {
     }
 
     public ResponseEntity<Object> listBusinessMethods(int current, int size, String keyword, Boolean enabled,
-                                                       Long projectId, String actorId, Long groupId, boolean ungrouped,
+                                                       Long projectId, String actorId,
                                                        Map<String, Object> grantBody) {
-        if (ungrouped && (groupId != null || projectId == null || projectId <= 0)) throw new IllegalArgumentException("ungrouped requires an explicit project without groupId");
         StringJoiner query = new StringJoiner("&")
                 .add("current=" + Math.max(1, current))
                 .add("size=" + Math.min(100, Math.max(1, size)));
         addQueryParam(query, "keyword", keyword);
-        if (groupId != null) query.add("groupId=" + positiveId(groupId, "groupId"));
-        if (ungrouped) query.add("ungrouped=true");
         if (enabled != null) {
             query.add("enabled=" + enabled);
         }
@@ -130,25 +119,10 @@ public class CapabilityReviewGateway {
                 + positiveId(projectId, "projectId"), null, actorId);
     }
 
-    public ResponseEntity<Object> catalogResources(String method, Long projectId,
-                                                    String relativePath, Map<String, String> parameters,
-                                                    Object body, String actorId) {
-        if (relativePath == null || !relativePath.startsWith("/") || relativePath.contains("..")
-                || relativePath.contains("\\") || relativePath.contains("?") || relativePath.contains("#")) {
-            throw new IllegalArgumentException("catalog resource path is invalid");
-        }
-        StringJoiner query = new StringJoiner("&");
-        if (parameters != null) parameters.forEach((key, value) -> addQueryParam(query, key, value));
-        String path = "/internal/capability/business-capabilities/projects/"
-                + positiveId(projectId, "projectId") + relativePath;
-        return exchange(method, path, body, actorId, query.length() == 0 ? null : query.toString());
-    }
-
     public ResponseEntity<Object> listHttpApis(long projectId, String environment, String keyword,
                                                String method, String sourceStatus, int current, int size,
-                                               String actorId, Long groupId, boolean ungrouped,
+                                               String actorId,
                                                Map<String, Object> grantBody) {
-        if (ungrouped && groupId != null) throw new IllegalArgumentException("ungrouped cannot combine groupId");
         StringJoiner query = new StringJoiner("&")
                 .add("projectId=" + positiveId(projectId, "projectId"))
                 .add("current=" + Math.max(1, current))
@@ -157,8 +131,6 @@ public class CapabilityReviewGateway {
         addQueryParam(query, "keyword", keyword);
         addQueryParam(query, "method", method);
         addQueryParam(query, "sourceStatus", sourceStatus);
-        if (groupId != null) query.add("groupId=" + positiveId(groupId, "groupId"));
-        if (ungrouped) query.add("ungrouped=true");
         return exchange("GET", HTTP_API_CATALOG_PATH, grantBody, actorId, query.toString());
     }
 
@@ -171,17 +143,12 @@ public class CapabilityReviewGateway {
     }
 
     public ResponseEntity<Object> readApiMarket(String relativePath, Map<String, String> parameters, String actorId) {
+        if (relativePath == null || !relativePath.matches("/(?:stats|categories|sources|entries(?:/[a-z0-9][a-z0-9._-]{0,159})?)")) {
+            throw new IllegalArgumentException("Invalid API market discovery path");
+        }
         StringJoiner query = new StringJoiner("&");
         if (parameters != null) parameters.forEach((key, value) -> addQueryParam(query, key, value));
         return exchange("GET", "/internal/capability/api-market" + relativePath, null, actorId, query.toString());
-    }
-
-    public ResponseEntity<Object> selectApiMarket(String entryKey, Map<String, Object> body, String actorId) {
-        return exchange("POST", "/internal/capability/api-market/entries/" + segment(entryKey) + "/integrations", body, actorId);
-    }
-
-    public ResponseEntity<Object> updateApiMarketStatus(long integrationId, Map<String, Object> body, String actorId) {
-        return exchange("PUT", "/internal/capability/api-market/integrations/" + positiveId(integrationId, "integrationId") + "/status", body, actorId);
     }
 
     public ResponseEntity<Object> acceptHttpApi(long id, String expectedSourceSetRevision, String actorId) {
@@ -189,20 +156,23 @@ public class CapabilityReviewGateway {
                 Map.of("expectedSourceSetRevision", expectedSourceSetRevision), actorId);
     }
 
-    public ResponseEntity<Object> listChanges(String projectCode, String state, String keyword,
-                                               int current, int size, String actorId) {
-        String path = REGISTRY_ROOT + "/projects/" + segment(projectCode) + "/capability-changes";
-        String query = "state=" + org.springframework.web.util.UriUtils.encodeQueryParam(state, StandardCharsets.UTF_8)
-                + "&keyword=" + org.springframework.web.util.UriUtils.encodeQueryParam(keyword, StandardCharsets.UTF_8)
-                + "&current=" + Math.max(1, current) + "&size=" + Math.min(50, Math.max(1, size));
-        return exchange("GET", path, null, actorId, query);
+    public ResponseEntity<Object> batchAcceptHttpApis(Map<String, Object> body, String actorId) {
+        return exchange("POST", HTTP_API_CATALOG_PATH + "/batch-accept", body, actorId);
     }
 
-    public ResponseEntity<Object> listDiffItems(String projectCode,
-                                                Long snapshotId,
-                                                String actorId) {
-        return exchange("GET", projectSnapshotsPath(projectCode) + "/"
-                + positiveId(snapshotId, "snapshotId") + "/diff-items", null, actorId);
+    public ResponseEntity<Object> listChanges(String projectCode, String state, String keyword,
+                                               int current, int size, String actorId, String qualifiedName,
+                                               boolean includePending) {
+        String path = REGISTRY_ROOT + "/projects/" + segment(projectCode) + "/capability-changes";
+        StringJoiner query = new StringJoiner("&");
+        addQueryParam(query, "state", state);
+        addQueryParam(query, "keyword", keyword);
+        addQueryParam(query, "current", String.valueOf(Math.max(1, current)));
+        int pageSize = size == 0 ? 0 : Math.min(50, Math.max(1, size));
+        addQueryParam(query, "size", String.valueOf(pageSize));
+        addQueryParam(query, "qualifiedName", qualifiedName);
+        if (includePending) addQueryParam(query, "includePending", "true");
+        return exchange("GET", path, null, actorId, query.toString());
     }
 
     public ResponseEntity<Object> reviewDiffItem(String projectCode,
@@ -293,10 +263,6 @@ public class CapabilityReviewGateway {
 
     private static String projectCapabilitiesPath(String projectCode) {
         return REGISTRY_ROOT + "/projects/" + segment(projectCode) + "/capabilities";
-    }
-
-    private static String projectSnapshotsPath(String projectCode) {
-        return REGISTRY_ROOT + "/projects/" + segment(projectCode) + "/capability-snapshots";
     }
 
     private static String projectDiffItemPath(String projectCode, Long diffItemId) {

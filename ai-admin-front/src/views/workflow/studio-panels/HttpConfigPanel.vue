@@ -1,13 +1,23 @@
 <template>
   <div class="node-specific-panel">
-    <LiquidGlassNotice
-      v-if="marketRef"
-      :title="`来自 API 市场 · ${marketRef.entryKey || '外部 API'}`"
-      :description="marketReferenceDescription"
-      type="info"
-      class="market-reference-alert"
-      source="backdrop"
-    />
+    <template v-if="marketMode">
+      <ConfigSection title="市场 API">
+        <MarketBindingPicker app-kind="WORKFLOW" :app-id="workflowId || ''" :bindings="config.marketBinding ? [config.marketBinding] : []"
+          :disabled="!!projectId || !!projectCode" @update="changeMarket" />
+      </ConfigSection>
+      <template v-if="config.marketBinding">
+        <ConfigSection v-for="group in ['path', 'query'] as const" :key="group" :title="group === 'path' ? '路径参数' : '查询参数'">
+          <div class="field-table-head">
+            <span>按操作参数逐行填写</span>
+            <StudioVariableInsertButton :variable-options="variableOptions" @insert="appendMarketParam(group, $event)" />
+          </div>
+          <el-input type="textarea" :rows="3" :aria-label="group === 'path' ? '路径参数' : '查询参数'"
+            :model-value="group === 'path' ? pathParamsText : queryParamsText"
+            placeholder="key = {{ input }}" @update:model-value="updateMarketParam(group, $event)" />
+        </ConfigSection>
+      </template>
+    </template>
+    <template v-else>
     <ConfigSection title="请求地址">
       <el-form-item label="请求方法">
         <el-select v-model="config.method" style="width: 100%" @change="handleMethodChange">
@@ -96,10 +106,13 @@
         />
       </el-form-item>
     </ConfigSection>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
+import MarketBindingPicker from '@/views/api/market/MarketBindingPicker.vue'
+import type { MarketBinding } from '@/types/httpApiMarket'
 import ConfigSection from './ConfigSection.vue'
 import StudioVariableEditor from './StudioVariableEditor.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
@@ -108,12 +121,12 @@ import type { CanvasNodeData, HttpNodeConfig, StudioVariableOption } from '@/typ
 import type { WorkflowCredential } from '@/types/workflowCredential'
 import { formatMap, parseMap } from './panelUtils'
 import CredentialSelect from './CredentialSelect.vue'
-import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
 const props = defineProps<{
   data: CanvasNodeData
   credentialOptions: WorkflowCredential[]
   variableOptions?: Array<string | StudioVariableOption>
+  workflowId?: string
   projectId?: number | null
   projectCode?: string | null
 }>()
@@ -136,19 +149,6 @@ const bodyPlaceholder = computed(() => {
   return '{ "query": "{{ input }}" }'
 })
 
-const marketRef = computed(() => {
-  const value = props.data.marketRef
-  return value && typeof value === 'object' ? value : null
-})
-
-const marketReferenceDescription = computed(() => {
-  const value = marketRef.value
-  if (!value) return ''
-  const identity = [value.versionKey, value.operationKey].filter(Boolean).join(' · ')
-  const credential = value.credentialRequired ? '需要 Runtime 凭据' : '无需凭据'
-  return [identity, credential, '目录引用会随 Workflow 版本保存'].filter(Boolean).join('；')
-})
-
 const config = computed<HttpNodeConfig>(() => {
   props.data.httpConfig ||= {
     method: 'GET',
@@ -163,12 +163,38 @@ const config = computed<HttpNodeConfig>(() => {
   return props.data.httpConfig
 })
 
+const marketMode = computed(() => !!config.value.marketBinding || (!props.projectId && !props.projectCode))
+const pathParamsText = ref('')
+function changeMarket(selection: MarketBinding[]) {
+  if (!props.workflowId || props.projectCode || props.projectId) return
+  props.data.httpConfig = {
+    method: 'GET', url: '', body: '', bodyType: 'none', timeoutMs: 30000, headers: {}, queryParams: {}, pathParams: {},
+    marketBinding: selection[0],
+  }
+  props.data.needsConfiguration = !selection.length
+  props.data.placeholderReason = selection.length ? undefined : '请选择已授权的市场连接'
+  queryParamsText.value = pathParamsText.value = ''
+}
+function updateMarketParam(group: 'path' | 'query', value: string) {
+  if (group === 'path') {
+    pathParamsText.value = value
+    config.value.pathParams = parseMap(value)
+  } else {
+    queryParamsText.value = value
+    commitQueryParams()
+  }
+}
+function appendMarketParam(group: 'path' | 'query', value: string) {
+  const source = group === 'path' ? pathParamsText : queryParamsText
+  updateMarketParam(group, source.value + value)
+}
 const queryParamsText = ref('')
 const headersText = ref('')
 
 watch(
   () => props.data,
   () => {
+    pathParamsText.value = formatMap(config.value.pathParams || {})
     queryParamsText.value = formatMap(config.value.queryParams)
     headersText.value = formatMap(config.value.headers)
   },
@@ -196,7 +222,7 @@ function insertIntoUrl(token: string) {
 }
 
 function insertIntoQueryParams(token: string) {
-  queryParamsText.value = `${queryParamsText.value}${queryParamsText.value && !queryParamsText.value.endsWith('\n') ? '' : ''}${token}`
+  queryParamsText.value += token
   commitQueryParams()
 }
 
@@ -218,14 +244,5 @@ async function insertIntoBody(token: string) {
 
 function applyCredentialRef(value?: string) {
   config.value.credentialRef = value || ''
-  if (!marketRef.value?.credentialRequired) return
-  props.data.needsConfiguration = !value
-  props.data.placeholderReason = value ? undefined : '请在 Workflow Studio 中选择项目凭据'
 }
 </script>
-
-<style scoped>
-.market-reference-alert {
-  margin-bottom: 16px;
-}
-</style>

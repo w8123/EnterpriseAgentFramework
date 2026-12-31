@@ -1,6 +1,30 @@
 ﻿server:
   port: ${SERVER_PORT:18604}
 
+# Optional Agent decision profiles. Leave absent for AgentScope. Only exact projectCode/agentKey grants
+# may publish configJson.engineProfile. Instance/provider limits share eaf.a2ui.planning capacity.
+# eaf:
+#   agent:
+#     decision:
+#       profiles:
+#         company-model:
+#           provider: platform-model
+#           label: Agent 已发布模型
+#           agents: [demo/assistant]
+#           options: {selection-tokens: 2048, response-format: json_object}
+#         isolated-codex:
+#           provider: codex
+#           label: Codex CLI
+#           agents: [demo/assistant]
+#           options: {executable: /opt/bin/codex, home: /var/lib/reachai/codex, transport: app-server}
+#           limits: {max-requests: 6, timeout-ms: 90000, concurrency: 2}
+#         isolated-claude:
+#           provider: claude-code
+#           label: Claude Code
+#           agents: [demo/assistant]
+#           # Use a native executable and supply the provider key only via REACHAI_CLAUDE_API_KEY.
+#           options: {executable: /opt/bin/claude}
+
 spring:
   application:
     name: reachai-runtime-service
@@ -84,6 +108,12 @@ reachai:
       enabled: ${REACHAI_MANAGED_EXECUTOR_ENABLED:false}
       auto-route-enabled: ${REACHAI_MANAGED_EXECUTOR_AUTO_ROUTE_ENABLED:false}
       sandbox-backend: ${REACHAI_MANAGED_EXECUTOR_SANDBOX_BACKEND:disabled}
+      desktop:
+        root: ${REACHAI_MANAGED_DESKTOP_ROOT:}
+        node: ${REACHAI_MANAGED_DESKTOP_NODE:}
+        worker: ${REACHAI_MANAGED_DESKTOP_WORKER:}
+        codex: ${REACHAI_MANAGED_DESKTOP_CODEX:}
+        home: ${REACHAI_MANAGED_DESKTOP_HOME:}
       allowed-projects: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROJECTS:}
       allowed-profiles: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROFILES:ANALYZE_READONLY}
       allowed-providers: ${REACHAI_MANAGED_EXECUTOR_ALLOWED_PROVIDERS:CODEX}
@@ -193,7 +223,7 @@ reachai:
       max-single-file-bytes: 20971520
       max-files: 1024
     skill-sandbox:
-      admin-directory: ${RUNTIME_SKILL_SANDBOX_ADMIN_DIR:${REACHAI_SKILL_SANDBOX_ADMIN_DIR:${user.home}/.reachai/runtime-skill-sandbox-admin}}
+      admin-directory: ${RUNTIME_SKILL_SANDBOX_ADMIN_DIR:${user.home}/.reachai/runtime-skill-sandbox-admin}
       workers-json: '${REACHAI_SKILL_SANDBOX_WORKERS_JSON:}'
       office-storage: ${REACHAI_OFFICE_STORAGE:local}
       workspace-root: ${REACHAI_OFFICE_WORKSPACE_ROOT:}
@@ -217,11 +247,6 @@ reachai:
         max-concurrency: ${REACHAI_OPENSANDBOX_MAX_CONCURRENCY:16}
         dynamic-code: ${REACHAI_OPENSANDBOX_DYNAMIC_CODE:false}
         allowed-image-prefixes: ${REACHAI_OPENSANDBOX_ALLOWED_IMAGE_PREFIXES:}
-    business-index:
-      # Only explicit agentReferenceEnabled business-index hits enter this path.
-      # Resolver failures strip projection text instead of falling back to stale data.
-      max-references: 8
-      max-resolution-bytes: 262144
     session-memory:
       enabled: ${RUNTIME_SESSION_MEMORY_ENABLED:true}
       # Production must use redis; local development may use json or in-memory.
@@ -274,6 +299,8 @@ reachai:
       # Per-attempt completion deadline; expiry records an unknown outcome and never replays side effects.
       resume-timeout-seconds: 900
     agent-stream:
+      # 每个 Runtime 实例同时处理的阻塞式 Agent 流。超限立即返回 503，避免积压已过期的请求。
+      max-concurrent: ${RUNTIME_AGENT_STREAM_MAX_CONCURRENT:32}
       # SSE transport heartbeat（comment）。浏览器断开后最迟约 1 个 interval + 调度误差内触发上游取消。
       heartbeat-interval-ms: 8000
     debug-stream:

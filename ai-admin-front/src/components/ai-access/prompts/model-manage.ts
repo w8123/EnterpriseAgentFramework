@@ -1,21 +1,22 @@
 import type { AiPromptScenario } from '../aiPromptScenarios'
-import { PLATFORM_PREAMBLE } from '../promptHelpers'
 
 const scenario: AiPromptScenario = {
   key: 'model-manage',
-  title: '查看与配置模型资源',
-  category: 'onboarding',
-  audience: ['developer', 'admin'],
-  connection: 'platform',
-  summary: '让 AI 查看可用模型与提供商模板、测试模型连通性、核对模型目录状态，或申请模型配置变更。',
-  order: 40,
-  variables: [],
-  template: `${PLATFORM_PREAMBLE}
-
-请先读取 reachai_guide（topic="model-manage"），按指南核对目标、权限与实际影响。
-
-任务：查看或配置模型资源
-我的需求：<请在这里补充真实需求>`,
+  title: '用一句话查看或配置模型',
+  examples: [
+    {
+      title: '查看可用模型并测试连通性',
+      description: '帮我查看当前可用的对话模型列表，测试一下各模型实例的连通性。',
+    },
+    {
+      title: '查看供应商模板与目录同步',
+      description: '帮我查看已接入的模型供应商账号和目录同步状态，看看有哪些新模型可以启用。',
+    },
+    {
+      title: '排查异常或停用的模型实例',
+      description: '帮我排查哪些模型实例连接异常或已停用，汇总原因给我。',
+    },
+  ],
 }
 
 export default scenario

@@ -43,12 +43,33 @@ class WorkflowReadOnlyTrialPolicyTest {
                 plan.targets());
     }
 
+    @Test void interactionAliasCannotBeHiddenByDisplayOnlyVariant() throws Exception {
+        ObjectNode graph = (ObjectNode) json.readTree(GRAPH);
+        ObjectNode config = (ObjectNode) graph.path("nodes").get(6).path("config");
+        for (String field : List.of("mode", "type", "interactionConfig")) {
+            config.put(field, "CONFIRM_ACTION");
+            assertThrows(WorkflowReadOnlyTrialPolicy.GraphRejected.class,
+                    () -> WorkflowReadOnlyTrialPolicy.plan(json, graph.toString()), field);
+            config.remove(field);
+        }
+    }
+
     @Test void qualifiedNameResolutionMirrorsTheRuntimeToolContract() throws Exception {
         ObjectNode graph = (ObjectNode) json.readTree(GRAPH);
         ObjectNode method = (ObjectNode) graph.path("nodes").get(1);
         method.remove("ref");
         ((ObjectNode) method.path("config")).putObject("toolConfig").putObject("ref").put("qualifiedName", "erp:nested");
-        assertEquals("erp:nested", WorkflowReadOnlyTrialPolicy.plan(json, graph.toString()).targets().get(0).qualifiedName());
+        assertThrows(WorkflowReadOnlyTrialPolicy.GraphRejected.class, () -> WorkflowReadOnlyTrialPolicy.plan(json, graph.toString()));
+        ObjectNode config = (ObjectNode) method.path("config");
+        config.remove("toolConfig");
+        method.putObject("ref").put("name", "erp:selected");
+        for (String field : List.of("qualifiedName", "ref", "toolName", "arguments", "args", "inputMapping")) {
+            config.put(field, "erp:old");
+            assertThrows(WorkflowReadOnlyTrialPolicy.GraphRejected.class,
+                    () -> WorkflowReadOnlyTrialPolicy.plan(json, graph.toString()), field);
+            config.remove(field);
+        }
+        assertEquals("erp:selected", WorkflowReadOnlyTrialPolicy.plan(json, graph.toString()).targets().get(0).qualifiedName());
         // An API asset id alone selects the HTTP API branch, exactly as the Runtime TOOL handler does.
         ((ObjectNode) method.path("config")).put("httpApiAssetId", 9);
         var rejected = assertThrows(WorkflowReadOnlyTrialPolicy.GraphRejected.class,
@@ -60,11 +81,12 @@ class WorkflowReadOnlyTrialPolicyTest {
         Map<String, String> mutations = Map.of(
                 "PAGE_ACTION", "{\"id\":\"page\",\"name\":\"打开单据\",\"type\":\"PAGE_ACTION\"}",
                 "HTTP_POST", "{\"id\":\"post\",\"type\":\"HTTP_REQUEST\",\"config\":{\"method\":\"POST\",\"url\":\"https://x\"}}",
+                "HTTP_AUTH", "{\"id\":\"auth\",\"type\":\"HTTP_REQUEST\",\"config\":{\"method\":\"GET\",\"credentialRef\":\"c1\"}}",
                 "HTTP_CREDENTIAL", "{\"id\":\"cred\",\"type\":\"HTTP_REQUEST\",\"config\":{\"httpConfig\":{\"method\":\"GET\",\"credentialRef\":\"c1\"}}}",
                 "MCP", "{\"id\":\"mcp\",\"type\":\"MCP_CALL\"}",
                 "APPROVAL", "{\"id\":\"approve\",\"type\":\"HUMAN_APPROVAL\"}",
                 "COLLECT", "{\"id\":\"ask\",\"type\":\"INTERACTION\",\"config\":{\"interactionType\":\"COLLECT_INPUT\"}}",
-                "UNKNOWN", "{\"id\":\"extract\",\"type\":\"DOCUMENT_EXTRACT\"}",
+                "UNKNOWN", "{\"id\":\"unknown-node\",\"type\":\"UNSUPPORTED_NODE\"}",
                 "UNBOUND_TOOL", "{\"id\":\"empty\",\"type\":\"TOOL\",\"config\":{}}",
                 "DUPLICATE", "{\"id\":\"llm\",\"type\":\"LLM\"}");
         for (var mutation : mutations.entrySet()) {

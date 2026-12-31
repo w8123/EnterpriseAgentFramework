@@ -91,6 +91,19 @@ class ReachSpringMvcJsonEnumSchemaTest {
     }
 
     @Test
+    void perTypeMapperStillTakesPrecedenceOnSpringVersionsWithConverterRegistrations() {
+        MappingJackson2HttpMessageConverter converter = new MappingJackson2HttpMessageConverter(new ObjectMapper());
+        ObjectMapper byType = new ObjectMapper().disable(MapperFeature.USE_ANNOTATIONS);
+        converter.registerObjectMappersForType(FilterPage.class,
+                mappers -> mappers.put(MediaType.APPLICATION_JSON, byType));
+        ReachHttpApiDescriptor api = ReachSpringMvcEndpointScanner.scanClass(EnumController.class,
+                Arrays.asList(converter)).stream()
+                .filter(item -> "/enum-body".equals(item.getEndpointPath())).findFirst().orElseThrow();
+        assertEquals("string", property(api.getResponses().get(0).getSchema(), "enabled").get("type"));
+        assertEquals("string", property(api.getRequestBody().getSchema(), "enabled").get("type"));
+    }
+
+    @Test
     void mixedJsonValueKindsStayUnknownInsteadOfChoosingOneConstant() {
         assertEquals(Map.of(), property(operation("/mixed-enum", new ObjectMapper()).getResponses().get(0).getSchema(), "state"));
     }
@@ -164,7 +177,7 @@ class ReachSpringMvcJsonEnumSchemaTest {
         }
     }
 
-    /** Mirrors QMSSMP BaseEnumDeserializer's parser-current-DTO/field/code lookup. */
+    /** Mirrors DEMOQA BaseEnumDeserializer's parser-current-DTO/field/code lookup. */
     public static class BusinessEnumDeserializer extends JsonDeserializer<BooleanCode> {
         @Override public BooleanCode deserialize(JsonParser parser, DeserializationContext context) throws IOException {
             try {

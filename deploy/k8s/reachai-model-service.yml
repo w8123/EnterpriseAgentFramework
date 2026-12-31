@@ -40,6 +40,11 @@ spec:
                 secretKeyRef:
                   name: ai-secrets
                   key: dashscope-api-key
+            - name: REACHAI_INTERNAL_SERVICE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ai-secrets
+                  key: reachai-internal-service-secret
           resources:
             requests:
               memory: "512Mi"

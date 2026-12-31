@@ -25,13 +25,11 @@ function sampleInstance(partial: Partial<ModelInstance> = {}): ModelInstance {
 
 describe('model selection helpers', () => {
   it('keeps only active instances of the requested type', () => {
-    const payload = {
-      data: [
-        sampleInstance(),
-        sampleInstance({ id: 'disabled', status: 'DISABLED' }),
-        sampleInstance({ id: 'embedding', modelType: 'EMBEDDING' }),
-      ],
-    }
+    const payload = [
+      sampleInstance(),
+      sampleInstance({ id: 'disabled', status: 'DISABLED' }),
+      sampleInstance({ id: 'embedding', modelType: 'EMBEDDING' }),
+    ]
 
     expect(normalizeActiveModelInstances(payload, 'LLM').map((item) => item.id)).toEqual(['model-1'])
     expect(normalizeActiveModelInstances(payload).map((item) => item.id)).toEqual(['model-1', 'embedding'])
@@ -39,7 +37,7 @@ describe('model selection helpers', () => {
 
   it('returns an empty list for malformed payloads', () => {
     expect(normalizeActiveModelInstances(null)).toEqual([])
-    expect(normalizeActiveModelInstances({ data: null })).toEqual([])
+    expect(normalizeActiveModelInstances({ data: [sampleInstance()] })).toEqual([])
   })
 
   it('provides stable model type labels and guards', () => {

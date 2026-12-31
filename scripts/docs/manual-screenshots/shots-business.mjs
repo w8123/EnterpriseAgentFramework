@@ -3,6 +3,14 @@ import { loginYudao, mark, openReachai, settle } from './helpers.mjs'
 
 const panel = page => page.locator('section.eaf-chat__panel')
 
+async function openAssistant(page, env) {
+  await loginYudao(page, env)
+  const launcher = page.locator('[data-reachai-part="launcher"]:visible').first()
+  await page.locator('section.eaf-chat__panel:visible, [data-reachai-part="launcher"]:visible').first().waitFor()
+  if (!await panel(page).isVisible()) await launcher.click()
+  await panel(page).waitFor({ state: 'visible' })
+}
+
 /** 只拍对话框和它左边一点业务页面，读者能看清对话内容又知道它在哪。 */
 async function panelClip(page, extraLeft = 360) {
   const box = await panel(page).boundingBox()
@@ -29,14 +37,23 @@ async function maskKeys(page) {
   })
 }
 
+async function toolsEntry(page) {
+  const chat = panel(page)
+  const more = chat.locator('[data-reachai-part="more-button"]')
+  if (await more.getAttribute('aria-expanded') !== 'true') await more.click()
+  const entry = chat.locator('[data-reachai-part="menu-ai-tools"]')
+  await entry.waitFor()
+  return entry
+}
+
 async function openToolsPanel(page) {
-  await page.getByRole('button', { name: '在我的 AI 工具中使用' }).click()
+  await (await toolsEntry(page)).click()
   await settle(page, 1500)
 }
 
 /** 从芋道助手打开员工个人页，返回个人页。 */
 async function openPortal(page, context, env, tab, height = 900) {
-  await loginYudao(page, env)
+  await openAssistant(page, env)
   await openToolsPanel(page)
   const [portal] = await Promise.all([context.waitForEvent('page'), page.getByText('在浏览器里管理').locator('visible=true').first().click()])
   await portal.setViewportSize({ width: 1440, height })
@@ -171,7 +188,7 @@ export const businessShots = [
     name: 'business-assistant-panel',
     title: '芋道 ERP 右下角的 AI 助手',
     async run({ page, env }) {
-      await loginYudao(page, env)
+      await openAssistant(page, env)
       await mark(panel(page), 'AI 助手')
     },
   },
@@ -179,7 +196,7 @@ export const businessShots = [
     name: 'business-assistant-stock',
     title: '在助手里问库存',
     async run({ page, env }) {
-      await loginYudao(page, env)
+      await openAssistant(page, env)
       await ask(page, '罗技无线鼠标还有多少库存？')
       return panelClip(page)
     },
@@ -188,17 +205,17 @@ export const businessShots = [
     name: 'business-assistant-customers',
     title: '在助手里查客户',
     async run({ page, env }) {
-      await loginYudao(page, env)
+      await openAssistant(page, env)
       await ask(page, '帮我查一下上海的客户')
       return panelClip(page)
     },
   },
   {
     name: 'business-tools-entry',
-    title: '「在我的 AI 工具中使用」按钮',
+    title: '「在我的 AI 工具中使用」入口',
     async run({ page, env }) {
-      await loginYudao(page, env)
-      await mark(page.getByRole('button', { name: '在我的 AI 工具中使用' }), '在我的 AI 工具中使用')
+      await openAssistant(page, env)
+      await mark(await toolsEntry(page), '在我的 AI 工具中使用')
       return panelClip(page)
     },
   },
@@ -206,7 +223,7 @@ export const businessShots = [
     name: 'business-tools-choose',
     title: '选择系统和 AI 工具',
     async run({ page, env }) {
-      await loginYudao(page, env)
+      await openAssistant(page, env)
       await openToolsPanel(page)
       return panelClip(page)
     },
@@ -215,7 +232,7 @@ export const businessShots = [
     name: 'business-tools-generated',
     title: '生成连接后复制的命令',
     async run({ page, env }) {
-      await loginYudao(page, env)
+      await openAssistant(page, env)
       await openToolsPanel(page)
       await page.getByRole('button', { name: /生成连接/ }).click()
       await settle(page, 2500)

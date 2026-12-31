@@ -1,18 +1,22 @@
 package com.enterprise.ai.control.compat;
 
+import com.enterprise.ai.database.SqlScriptSplitter;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class SdkAgentRegistrationAttemptsTest {
     @Test void ignoresSupersededAttemptsAndHidesCompletedRows() throws Exception {
         var db = new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:attempts;MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", ""));
-        db.execute(Files.readString(Path.of("../../sql/upgrade-20261130-sdk-agent-registration-attempt.sql")));
+        String baseline = new ClassPathResource("reachai/schema/initV2.sql").getContentAsString(StandardCharsets.UTF_8);
+        db.execute(SqlScriptSplitter.split(baseline).stream()
+                .filter(sql -> sql.startsWith("CREATE TABLE IF NOT EXISTS `control_sdk_agent_registration_attempt`"))
+                .findFirst().orElseThrow());
         var ledger = new SdkAgentRegistrationAttempts(db);
         var first = ledger.begin(7, "mall", "order", 1, "test");
         var newer = ledger.begin(7, "mall", "order", 2, "looks like a private payload");

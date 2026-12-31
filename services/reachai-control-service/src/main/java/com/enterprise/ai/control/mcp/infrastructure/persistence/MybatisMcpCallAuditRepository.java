@@ -23,7 +23,6 @@ public class MybatisMcpCallAuditRepository implements McpCallAuditRepository {
             entity.setPublicationId(entry.publicationId());
             entity.setClientId(entry.clientId());
             entity.setClientName(entry.clientName());
-            entity.setRemoteServerId(entry.remoteServerId());
             entity.setMethod(entry.method());
             entity.setToolName(entry.toolName());
             entity.setProjectId(entry.projectId());

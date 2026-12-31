@@ -2,6 +2,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { isRecord } from './protocol.js';
 import type { ManagedSandboxProfile } from './runner.js';
+import { APPROVAL_TIMEOUT_MS, APPROVAL_WAIT_BUDGET_MS } from './execution-budget.js';
 
 export const MANAGED_EXECUTOR_JOB_SCHEMA = 'reachai.managed-executor.job.v1' as const;
 
@@ -28,9 +29,12 @@ export interface ManagedExecutorJobConfigV1 {
   modelRelayBaseUrl?: string;
   maxWallTimeMs: number;
   approvalTimeoutMs: number;
+  approvalWaitBudgetMs?: number;
 }
 
 export interface LoadedManagedExecutorJob extends ManagedExecutorJobConfigV1 {
+  executorProvider: ManagedExecutorProvider;
+  approvalWaitBudgetMs: number;
   configPath: string;
   objective: string;
 }
@@ -68,6 +72,7 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     'modelRelayBaseUrl',
     'maxWallTimeMs',
     'approvalTimeoutMs',
+    'approvalWaitBudgetMs',
   ]), 'job config');
 
   if (raw.schema !== MANAGED_EXECUTOR_JOB_SCHEMA) {
@@ -126,7 +131,9 @@ export async function loadManagedExecutorJob(configPathInput: string): Promise<L
     sandboxProfile,
     acceptanceCommands,
     maxWallTimeMs: boundedInteger(raw.maxWallTimeMs, 'maxWallTimeMs', 30 * 60_000, 1_000, 4 * 60 * 60_000),
-    approvalTimeoutMs: boundedInteger(raw.approvalTimeoutMs, 'approvalTimeoutMs', 10 * 60_000, 1_000, 30 * 60_000),
+    approvalTimeoutMs: boundedInteger(raw.approvalTimeoutMs, 'approvalTimeoutMs', APPROVAL_TIMEOUT_MS, 1_000, APPROVAL_TIMEOUT_MS),
+    approvalWaitBudgetMs: boundedInteger(raw.approvalWaitBudgetMs, 'approvalWaitBudgetMs',
+      executorProvider === 'CODEX' ? APPROVAL_WAIT_BUDGET_MS : 0, 0, APPROVAL_WAIT_BUDGET_MS),
     objective,
     ...(model ? { model } : {}),
     ...(codexBinary ? { codexBinary } : {}),

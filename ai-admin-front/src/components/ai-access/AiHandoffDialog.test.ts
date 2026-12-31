@@ -53,7 +53,7 @@ const revokedConnection = {
 
 let wrapper: ReturnType<typeof mount> | undefined
 
-async function open(context: Record<string, string> = {}, scenario = 'doctor-project') {
+async function open(context: Record<string, string> = {}, scenario = 'project-workbench-onboarding') {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: ['/workflows', '/me/ai-connections'].map(path => ({ path, component: { template: '<div />' } })),
@@ -124,7 +124,7 @@ describe('AiHandoffDialog', () => {
     mocks.list.mockResolvedValue({ data: [revokedConnection] })
     await open({ projectCode: 'yudao-erp' })
 
-    expect(document.body.textContent).toContain('还没连接 AI 工具。点右侧按钮在当前窗口完成接入，接入一次所有功能共用。')
+    expect(document.body.textContent).toContain('还没连接 AI 工具。点「连接 AI 工具」在当前窗口完成接入，接入一次所有功能共用。')
     const connectButton = document.querySelector<HTMLButtonElement>('[data-testid="ai-handoff-connect"]')!
     expect(connectButton.textContent?.trim()).toBe('连接 AI 工具')
     expect(connectButton.classList.contains('el-button--primary')).toBe(true)
@@ -157,7 +157,7 @@ describe('AiHandoffDialog', () => {
     expect(wrapper!.emitted('update:modelValue')).toBeUndefined()
     expect(router.currentRoute.value.path).toBe('/workflows')
     expect(document.querySelector('.platform-ai-access-dialog')).not.toBeNull()
-    expect(document.body.textContent).toContain('接入一次，所有功能共用。按你当前的平台账号权限实时授权。')
+    expect(document.body.textContent).toContain('接入凭据的权限以签发时的范围为上限。账号权限收回后立即生效，新增权限需手动同步。')
 
     mocks.list.mockResolvedValue({ data: [activeConnection] })
     ;(document.querySelector('[data-tool-kind="CODEX"] input') as HTMLInputElement).click()
@@ -175,13 +175,13 @@ describe('AiHandoffDialog', () => {
   })
 
   it('expands editable task instructions by default without a collapse toggle, copies edited text, and supports reset', async () => {
-    await open({ projectCode: 'yudao-erp' })
+    await open({ projectCode: 'yudao-erp' }, 'project-workbench-onboarding')
     expect(document.querySelector('.ai-handoff__preview-toggle')).toBeNull()
     expect(document.querySelector('[data-testid="ai-handoff-reset"]')).toBeNull()
 
     const prompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
     expect(prompt.tagName).toBe('TEXTAREA')
-    expect(prompt.value).toContain('reachai_guide（topic="doctor-project"，projectCode="yudao-erp"）')
+    expect(prompt.value).toContain('reachai_guide（topic="project-workbench-onboarding"，projectCode="yudao-erp"）')
 
     copies()[0]!.click()
     await flushPromises()
@@ -211,7 +211,29 @@ describe('AiHandoffDialog', () => {
     expect(document.querySelector('[data-testid="ai-handoff-reset"]')).toBeNull()
   })
 
-  it('shows the open-project-code step only for scenarios that work inside a business repository', async () => {
+  it('preserves task instructions across equivalent refreshes and resets on project, mode or owner change', async () => {
+    await open({ projectCode: 'shop' }, 'project-workbench-onboarding')
+    const prompt = document.querySelector<HTMLTextAreaElement>('[data-testid="ai-handoff-prompt"]')!
+    expect(prompt.value).toContain('embedChat=false')
+    prompt.value = '仅配置后端 SDK'
+    prompt.dispatchEvent(new Event('input'))
+    await wrapper!.setProps({ context: { projectCode: 'shop' } })
+    expect(prompt.value).toBe('仅配置后端 SDK')
+    await wrapper!.setProps({ context: { projectCode: 'orders' } })
+    expect(prompt.value).toContain('projectCode="orders"')
+    expect(prompt.value).not.toContain('仅配置后端 SDK')
+    await wrapper!.setProps({ context: { projectCode: 'orders', embedChat: 'true' } })
+    expect(prompt.value).toContain('embedChat=true')
+    await wrapper!.setProps({ scenario: 'workflow-edit', context: { projectCode: 'orders', workflowKey: 'wf-1' } })
+    expect(prompt.value).toContain('workflowKey="wf-1"')
+    prompt.value = '我的临时任务'
+    prompt.dispatchEvent(new Event('input'))
+    owner.value = { userId: 8, username: 'reviewer' }
+    await flushPromises()
+    expect(prompt.value).not.toContain('我的临时任务')
+  })
+
+  it('shows the open-project-code step and concise examples for project-onboarding without a copied prompt textarea', async () => {
     mocks.list.mockResolvedValue({ data: [activeConnection] })
     await open({}, 'project-onboarding')
 
@@ -220,11 +242,23 @@ describe('AiHandoffDialog', () => {
     expect(workspaceStep.textContent).toContain('用 AI 工具打开项目代码')
     expect(workspaceStep.querySelector('.ai-handoff__step')?.textContent?.trim()).toBe('2')
     expect(document.querySelector('.ai-handoff__task .ai-handoff__step')?.textContent?.trim()).toBe('3')
+    expect(document.querySelector('[aria-label="提示词示例"]')?.textContent).toContain('接入 ReachAI')
+    expect(document.querySelector('[data-testid="ai-handoff-prompt"]')).toBeNull()
+    expect(copies()).toHaveLength(0)
 
     await wrapper!.setProps({ scenario: 'doctor-project', context: { projectCode: 'yudao-erp' } })
     await flushPromises()
     expect(document.querySelector('[data-testid="ai-handoff-workspace-step"]')).toBeNull()
     expect(document.querySelector('.ai-handoff__task .ai-handoff__step')?.textContent?.trim()).toBe('2')
+    expect(document.querySelector('[aria-label="提示词示例"]')?.textContent).toContain('yudao-erp')
+  })
+
+  it('uses the selected project in the retrofit examples without offering a copied task', async () => {
+    await open({ projectCode: 'orders' }, 'capability-retrofit')
+    const examples = document.querySelector('[aria-label="提示词示例"]')!
+    expect(examples.textContent).toContain('项目 orders')
+    expect(examples.textContent).not.toContain('{{projectCode}}')
+    expect(document.querySelector('.ai-handoff textarea')).toBeNull()
   })
 
   it('shows workflow examples as reference text without copy or prompt textarea', async () => {
@@ -306,13 +340,12 @@ describe('AiHandoffDialog', () => {
     expect(mocks.list).not.toHaveBeenCalled()
   })
 
-  it('forwards notice, fallback, and footer slots from AiHandoffButton', async () => {
+  it('forwards notice and footer slots from AiHandoffButton', async () => {
     const Host = defineComponent({
       components: { AiHandoffButton },
       template: `
         <AiHandoffButton scenario="doctor-project" :context="{ projectCode: 'erp' }">
           <template #notice><p data-testid="slot-notice">自定义提示</p></template>
-          <template #fallback><p data-testid="slot-fallback">备选入口</p></template>
           <template #footer><button data-testid="slot-footer">底部按钮</button></template>
         </AiHandoffButton>
       `,
@@ -328,7 +361,6 @@ describe('AiHandoffDialog', () => {
     await flushPromises()
     expect(mocks.list).toHaveBeenCalledTimes(1)
     expect(document.querySelector('[data-testid="slot-notice"]')?.textContent).toBe('自定义提示')
-    expect(document.querySelector('[data-testid="slot-fallback"]')?.textContent).toBe('备选入口')
     expect(document.querySelector('[data-testid="slot-footer"]')?.textContent).toBe('底部按钮')
   })
 

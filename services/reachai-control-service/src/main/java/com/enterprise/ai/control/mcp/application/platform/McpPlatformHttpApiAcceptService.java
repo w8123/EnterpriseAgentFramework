@@ -22,4 +22,9 @@ public class McpPlatformHttpApiAcceptService {
         return PlatformAiDirectWrites.once(() -> apis.accept(actor.session(), apiId, expectedSourceSetRevision),
                 "接纳结果未确认，请重新读取这个 API 再决定；不要直接重试。");
     }
+
+    public ResponseEntity<?> batchAccept(ConnectionIdentity actor, java.util.Map<String, Object> body) {
+        return PlatformAiDirectWrites.once(() -> apis.batchAccept(actor.session(), body),
+                "批量接纳结果未确认，请先用 reachai_http_apis_list 核对当前接纳状态后再决定。");
+    }
 }

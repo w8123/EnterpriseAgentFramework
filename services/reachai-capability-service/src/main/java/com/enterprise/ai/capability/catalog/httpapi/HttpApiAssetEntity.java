@@ -25,7 +25,6 @@ public class HttpApiAssetEntity {
     private String status;
     private String acceptedContractHash;
     private String acceptedContractJson;
-    private Long toolDefinitionId;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

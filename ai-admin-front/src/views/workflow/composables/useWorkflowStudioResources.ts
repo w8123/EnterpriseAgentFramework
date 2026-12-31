@@ -1,6 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { getKnowledgeList } from '@/api/knowledge'
 import { getModelInstances } from '@/api/model'
+import { independent } from '@/auth/independentResources'
 import { canLoadModelCatalog, sessionAllows } from '@/auth/modelCatalogAccess'
 import { PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_WORKFLOW_CREDENTIAL_MANAGE } from '@/auth/platformAccess'
 import { listAllBusinessMethods } from '@/api/businessMethod'
@@ -17,7 +18,6 @@ import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 
 export interface UseWorkflowStudioResourcesDeps {
   studio: Ref<WorkflowWorkingCopyState | null>
-  selectedToolName: Ref<string>
 }
 
 export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps) {
@@ -82,15 +82,6 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
       && method.projectCode === deps.studio.value?.projectCode),
   )
 
-  const llmModelOptions = computed(() => {
-    const llmOptions = modelOptions.value.filter((item) => item.modelType === 'LLM')
-    return llmOptions.length ? llmOptions : modelOptions.value
-  })
-
-  const selectedToolInfo = computed(() =>
-    toolOptions.value.find((tool) => tool.name === deps.selectedToolName.value) ?? null,
-  )
-
   async function loadNodeTypes() {
     nodeTypesLoading.value = true
     try {
@@ -135,16 +126,20 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
   }
 
   async function loadModelOptions() {
-    if (!canLoadModelCatalog()) return
+    const state = deps.studio.value
+    const forUse = !!state && independent(state)
+    if ((forUse && (!state?.workflowId || !state.resourceActions?.includes('WRITE'))) || (!forUse && !canLoadModelCatalog())) return
     const sequence = ++modelOptionsSequence
     const scope = resourceScope()
     const isCurrent = () => sequence === modelOptionsSequence && scope === resourceScope()
     modelOptionsLoading.value = true
     modelOptionsLoadError.value = false
     try {
-      const { data } = await getModelInstances({ modelType: 'LLM' })
+      const { data } = await getModelInstances(forUse && state?.workflowId
+        ? { modelType: 'LLM', forUse: true, appId: state.workflowId, appKind: 'WORKFLOW' } : { modelType: 'LLM' })
       if (!isCurrent()) return
       modelOptions.value = normalizeActiveModelInstances(data, 'LLM')
+        .filter(model => !deps.studio.value || !independent(deps.studio.value) || !model.projectCode)
       // An empty selection follows the Workflow default; catalog refreshes must not pin it.
     } catch {
       if (!isCurrent()) return
@@ -164,7 +159,8 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     try {
       const { data } = await getKnowledgeList()
       if (!isCurrent()) return
-      knowledgeOptions.value = Array.isArray(data) ? data : []
+      knowledgeOptions.value = Array.isArray(data) ? data.filter(kb =>
+        !!deps.studio.value && independent(deps.studio.value) === (kb.scope === 'RESOURCE')) : []
       knowledgeOptionsLoadError.value = false
     } catch {
       if (!isCurrent()) return
@@ -210,7 +206,7 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     const sequence = ++credentialOptionsSequence
     const scope = resourceScope()
     const isCurrent = () => shouldApply() && sequence === credentialOptionsSequence && scope === resourceScope()
-    if (!sessionAllows(PLATFORM_PERMISSION_WORKFLOW_CREDENTIAL_MANAGE)) {
+    if (!state || independent(state) || !sessionAllows(PLATFORM_PERMISSION_WORKFLOW_CREDENTIAL_MANAGE)) {
       credentialOptions.value = []
       return
     }
@@ -247,8 +243,6 @@ export function useWorkflowStudioResources(deps: UseWorkflowStudioResourcesDeps)
     toolOptionsLoadError,
     graphNodeTypeCapabilitiesLoaded,
     availableTools,
-    llmModelOptions,
-    selectedToolInfo,
     loadNodeTypes,
     loadToolOptions,
     loadModelOptions,

@@ -2,7 +2,7 @@ package com.enterprise.ai.control.aicoding.onboarding;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 
 /**
  * Port allowing the onboarding checkpoint service in {@code aicoding} to synchronize
@@ -11,22 +11,18 @@ import java.util.Map;
  */
 public interface ProjectOnboardingPageCatalogPort {
 
+    record CatalogPageChanged(String projectCode, String pageKey) {}
+
+    record CatalogPageSyncItem(String pageKey, String moduleKey, String moduleName, String title,
+                               String routePattern, String componentPath, List<ActionSyncSpec> actions) {}
+
+    Optional<CatalogPageSyncItem> currentCatalogPage(String projectCode, String pageKey);
+
     void syncSelectedModulePages(long projectId,
                                  String projectCode,
                                  String businessPageUrl,
                                  List<PageSyncSpec> pages,
                                  LocalDateTime now);
-
-    default Map<String, CatalogPageState> listCatalogPageStates(long projectId) {
-        return Map.of();
-    }
-
-    record CatalogPageState(String pageKey,
-                            String moduleKey,
-                            String moduleName,
-                            String sourceType,
-                            int activeActionCount) {
-    }
 
     record PageSyncSpec(String moduleKey,
                         String moduleName,
@@ -36,21 +32,16 @@ public interface ProjectOnboardingPageCatalogPort {
                         String componentPath,
                         List<ActionSyncSpec> actions,
                         boolean onboarded) {
-        public PageSyncSpec(String moduleKey,
-                            String moduleName,
-                            String pageKey,
-                            String title,
-                            String routePattern,
-                            String componentPath,
-                            List<ActionSyncSpec> actions) {
-            this(moduleKey, moduleName, pageKey, title, routePattern, componentPath, actions, true);
-        }
     }
 
     record ActionSyncSpec(String actionKey,
                           String title,
                           String riskLevel,
                           boolean confirmRequired,
-                          String submitPolicy) {
+                          String submitPolicy,
+                          boolean confirmedPolicy) {
+        public ActionSyncSpec(String actionKey, String title, String riskLevel, boolean confirmRequired, String submitPolicy) {
+            this(actionKey, title, riskLevel, confirmRequired, submitPolicy, false);
+        }
     }
 }

@@ -2,10 +2,13 @@ package com.enterprise.ai.model.runtime;
 
 import com.enterprise.ai.common.exception.BizException;
 import com.enterprise.ai.common.net.EgressIpPolicy;
+import com.enterprise.ai.model.instance.BailianWorkspace;
 import com.enterprise.ai.model.instance.ConnectionConfigSupport;
 import com.enterprise.ai.model.instance.ModelInstanceRuntime;
 import com.enterprise.ai.model.instance.ModelProtectedOptions;
 import com.enterprise.ai.model.instance.ModelType;
+import com.enterprise.ai.model.instance.ProviderCapabilityCache;
+import com.enterprise.ai.model.service.ModelMeter;
 import com.enterprise.ai.model.service.ChatRequest;
 import com.enterprise.ai.model.service.ChatResponse;
 import com.enterprise.ai.model.service.EmbeddingResponse;
@@ -63,9 +66,8 @@ public class OpenAiCompatibleRuntimeClient {
     private static final int MODEL_LIST_MAX_BYTES = 4 * 1024 * 1024;
     private static final int TONGYI_EMBEDDING_V4_BATCH_SIZE = 10;
 
-    @Autowired
-    private com.enterprise.ai.model.service.ModelMeter meter;
-
+    private final ModelMeter meter;
+    private final ProviderCapabilityCache liveCatalog;
     private final ObjectMapper objectMapper;
     private final DnsLookup dnsLookup;
     private final HttpClient httpClient = HttpClient.newBuilder()
@@ -74,13 +76,27 @@ public class OpenAiCompatibleRuntimeClient {
             .build();
 
     @Autowired
-    public OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper) {
-        this(objectMapper, InetAddress::getAllByName);
+    public OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper, ModelMeter meter, ProviderCapabilityCache liveCatalog) {
+        this(objectMapper, meter, liveCatalog, InetAddress::getAllByName);
     }
 
-    OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper, DnsLookup dnsLookup) {
+    OpenAiCompatibleRuntimeClient(ObjectMapper objectMapper, ModelMeter meter,
+                                  ProviderCapabilityCache liveCatalog, DnsLookup dnsLookup) {
         this.objectMapper = objectMapper;
-        this.dnsLookup = dnsLookup == null ? InetAddress::getAllByName : dnsLookup;
+        this.meter = java.util.Objects.requireNonNull(meter);
+        this.liveCatalog = java.util.Objects.requireNonNull(liveCatalog);
+        this.dnsLookup = java.util.Objects.requireNonNull(dnsLookup);
+    }
+
+    public ChatResponse verifyCapability(ModelInstanceRuntime model, String feature) {
+        var challenge = CapabilityChallenge.create(feature, objectMapper);
+        if (!com.enterprise.ai.model.instance.ModelFeatures.accepts(model, java.util.Set.of(feature), false))
+            throw new BizException(400, "当前模型已禁用这项能力或需要专用接口");
+        return meter.measure(model, feature + "-check", 0, () -> {
+            var response = feature.equals("stream") ? challenge.readStream(streamRaw(model, challenge.request()))
+                    : chatRaw(model, challenge.request(), Duration.ofSeconds(45));
+            return challenge.validate(response, objectMapper);
+        });
     }
 
     public ChatResponse verifyImage(ModelInstanceRuntime model,ChatRequest request,String expected) {
@@ -100,9 +116,11 @@ public class OpenAiCompatibleRuntimeClient {
 
     /** Complete non-streaming response budget, including body consumption on JDK 17. */
     public ChatResponse chat(ModelInstanceRuntime runtime, ChatRequest request, Duration timeout) {
+        if (com.enterprise.ai.model.instance.ModelFeatures.decisionOnly(runtime))
+            throw new BizException(400, "该决策模型要求 systemone 专用接口，请改选对话模型");
         if (!com.enterprise.ai.model.instance.ModelFeatures.accepts(runtime,
                 com.enterprise.ai.model.instance.ModelFeatures.required(request,false),false)) throw new BizException(400,"该模型能力已禁用");
-        return meter == null ? chatRaw(runtime,request,timeout) : meter.measure(runtime,
+        return meter.measure(runtime,
                 com.enterprise.ai.model.instance.ModelFeatures.required(request,false).contains("vision") ? "vision" : "chat",0,()->chatRaw(runtime,request,timeout));
     }
 
@@ -223,10 +241,12 @@ public class OpenAiCompatibleRuntimeClient {
      * 唯一正式模型流路径；不把 reasoning 合并进 content。
      */
     public Flux<ModelStreamEvent> chatStreamEvents(ModelInstanceRuntime runtime, ChatRequest request) {
+        if (com.enterprise.ai.model.instance.ModelFeatures.decisionOnly(runtime))
+            throw new BizException(400, "该决策模型要求 systemone 专用接口，请改选对话模型");
         if (!com.enterprise.ai.model.instance.ModelFeatures.accepts(runtime,
                 com.enterprise.ai.model.instance.ModelFeatures.required(request,true),false)) throw new BizException(400,"该模型能力已禁用");
         var events = streamRaw(runtime, request);
-        return meter == null ? events : meter.stream(runtime, runtime.getCall()==null ?
+        return meter.stream(runtime, runtime.getCall()==null ?
                 com.enterprise.ai.model.service.ModelMeter.Call.current() : runtime.getCall(),events);
     }
 
@@ -313,16 +333,6 @@ public class OpenAiCompatibleRuntimeClient {
     }
 
     /**
-     * 读取供应商 OpenAI 兼容 SSE，按 [DONE] / finish_reason / 提前 EOF 决定唯一终态。
-     * package-visible 供单测覆盖真实读循环（含 EOF）。
-     */
-    static SseTerminal drainOpenAiSse(BufferedReader reader,
-                                      ObjectMapper objectMapper,
-                                      java.util.function.Consumer<ModelStreamEvent> onEvent) throws Exception {
-        return drainOpenAiSse(reader, objectMapper, onEvent, () -> { }, () -> false);
-    }
-
-    /**
      * stream_options.include_usage 时供应商在 finish_reason 块之后再发一个 choices 为空的 usage 块，
      * 然后才是 [DONE]。所以 finish_reason 之后继续读到 usage 或 [DONE]；同时调用 onAwaitingUsage
      * 让调用方限时关闭连接，避免不发 [DONE] 又不断开的供应商把调用方挂住。等待期间的读失败按正常结束处理。
@@ -330,18 +340,10 @@ public class OpenAiCompatibleRuntimeClient {
     static SseTerminal drainOpenAiSse(BufferedReader reader,
                                       ObjectMapper objectMapper,
                                       java.util.function.Consumer<ModelStreamEvent> onEvent,
-                                      Runnable onAwaitingUsage) throws Exception {
-        return drainOpenAiSse(reader, objectMapper, onEvent, onAwaitingUsage, () -> false);
-    }
-
-    static SseTerminal drainOpenAiSse(BufferedReader reader,
-                                      ObjectMapper objectMapper,
-                                      java.util.function.Consumer<ModelStreamEvent> onEvent,
                                       Runnable onAwaitingUsage,
                                       BooleanSupplier isCancelled) throws Exception {
-        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser(objectMapper);
+        OpenAiCompatibleStreamParser parser = new OpenAiCompatibleStreamParser();
         boolean receivedDone = false;
-        boolean usageSeen = false;
         boolean awaitingUsage = false;
         String line;
         try {
@@ -358,13 +360,12 @@ public class OpenAiCompatibleRuntimeClient {
                     break;
                 }
                 JsonNode root = objectMapper.readTree(data);
-                usageSeen |= root.hasNonNull("usage");
                 parser.acceptChunk(root, onEvent);
                 if (isCancelled.getAsBoolean()) {
                     break;
                 }
                 if (parser.finishReason() != null && !parser.finishReason().isBlank()) {
-                    if (usageSeen) {
+                    if (parser.usageSeen()) {
                         break;
                     }
                     if (!awaitingUsage) {
@@ -471,7 +472,7 @@ public class OpenAiCompatibleRuntimeClient {
     }
 
     private EmbeddingResponse embedBatch(ModelInstanceRuntime runtime, List<String> texts) {
-        return meter == null ? embedBatchRaw(runtime,texts) : meter.measure(runtime,
+        return meter.measure(runtime,
                 "embed",1,()->embedBatchRaw(runtime,texts));
     }
 
@@ -508,14 +509,16 @@ public class OpenAiCompatibleRuntimeClient {
     }
 
     public RerankResponse rerank(ModelInstanceRuntime runtime, RerankRequest request) {
-        return meter == null ? rerankRaw(runtime,request) : meter.measure(runtime,
+        return meter.measure(runtime,
                 "rerank",request.getDocuments()==null ? 0 : request.getDocuments().size(),()->rerankRaw(runtime,request));
     }
 
     private RerankResponse rerankRaw(ModelInstanceRuntime runtime, RerankRequest request) {
         ObjectNode body = buildRerankBody(runtime, request);
-        String path = resolvePath(runtime, "rerankPath", ModelApiUrl.DEFAULT_RERANK_PATH);
-        HttpRequest httpRequest = requestBuilder(runtime, path)
+        boolean bailian = BailianWorkspace.adapter(runtime) == BailianWorkspace.QWEN_RERANK;
+        String path = bailian ? "/services/rerank/text-rerank/text-rerank"
+                : resolvePath(runtime, "rerankPath", ModelApiUrl.DEFAULT_RERANK_PATH);
+        HttpRequest httpRequest = requestBuilder(bailian ? BailianWorkspace.nativeApi(runtime) : runtime, path)
                 .POST(HttpRequest.BodyPublishers.ofString(toJson(body), StandardCharsets.UTF_8))
                 .build();
         try {
@@ -524,7 +527,11 @@ public class OpenAiCompatibleRuntimeClient {
             ensureSuccess(response.statusCode(), response.body(), runtime);
             JsonNode root = objectMapper.readTree(response.body());
             List<RerankResponse.RerankResult> results = new ArrayList<>();
-            JsonNode resultNodes = root.has("results") ? root.path("results") : root.path("data");
+            JsonNode resultNodes = bailian ? root.at("/output/results")
+                    : root.has("results") ? root.path("results") : root.path("data");
+            if (bailian && (!resultNodes.isArray() || resultNodes.isEmpty())) {
+                throw new BizException(502, "百炼未返回有效的重排结果");
+            }
             if (resultNodes.isArray()) {
                 for (JsonNode item : resultNodes) {
                     int index = item.has("index") ? item.path("index").asInt()
@@ -657,9 +664,7 @@ public class OpenAiCompatibleRuntimeClient {
                 input.add(text == null ? "" : text);
             }
         }
-        Map<String, Object> opts = runtime.getDefaultOptions() == null
-                ? Map.of()
-                : new LinkedHashMap<>(runtime.getDefaultOptions());
+        Map<String, Object> opts = ModelProtectedOptions.mergeOptions(runtime.getDefaultOptions(), null);
         ModelProtectedOptions.assertAllowed(ModelType.EMBEDDING, opts);
         opts.forEach((key, value) -> body.set(key, objectMapper.valueToTree(value)));
         return body;
@@ -684,6 +689,15 @@ public class OpenAiCompatibleRuntimeClient {
                 request.getOptions());
         ModelProtectedOptions.assertAllowed(ModelType.RERANKER, options);
         options.forEach((key, value) -> body.set(key, objectMapper.valueToTree(value)));
+        if (BailianWorkspace.adapter(runtime) == BailianWorkspace.QWEN_RERANK) {
+            ObjectNode nativeBody = objectMapper.createObjectNode();
+            nativeBody.set("model", body.remove("model"));
+            var input = nativeBody.putObject("input");
+            input.set("query", body.remove("query"));
+            input.set("documents", body.remove("documents"));
+            nativeBody.set("parameters", body);
+            return nativeBody;
+        }
         return body;
     }
 
@@ -691,20 +705,15 @@ public class OpenAiCompatibleRuntimeClient {
      * 用实例连接配置调用供应商 {@code GET {baseUrl}/models}，列出当前凭证可用的模型。
      */
     public List<UpstreamModel> listModels(ModelInstanceRuntime runtime) {
-        HttpRequest httpRequest = requestBuilder(runtime, ModelApiUrl.DEFAULT_MODELS_PATH)
-                .timeout(MODEL_LIST_TIMEOUT)
-                .GET()
-                .build();
         try {
-            assertSafeOutboundTarget(httpRequest.uri());
-            HttpResponse<byte[]> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
-            byte[] bytes = response.body() == null ? new byte[0] : response.body();
-            if (bytes.length > MODEL_LIST_MAX_BYTES) {
-                throw new BizException(502, "供应商返回的模型列表太大（超过 4MB），请确认接口地址指向的是模型供应商。");
+            // Only the configured endpoint decides which model IDs this account can access.
+            var models = UpstreamModelListParser.parse(fetchModels(runtime, ModelApiUrl.DEFAULT_MODELS_PATH));
+            if (!models.isEmpty() && com.enterprise.ai.model.instance.ModelCapabilityCatalog.workspace(
+                    runtime.getProvider(), baseUrl(runtime))) {
+                models = enrichWorkspace(runtime, models);
             }
-            String body = new String(bytes, StandardCharsets.UTF_8);
-            ensureSuccess(response.statusCode(), body, runtime);
-            return UpstreamModelListParser.parse(objectMapper.readTree(body));
+            liveCatalog.remember(runtime.getProvider(), runtime.getConnectionConfig(), models);
+            return models;
         } catch (BizException e) {
             throw e;
         } catch (HttpTimeoutException e) {
@@ -719,8 +728,51 @@ public class OpenAiCompatibleRuntimeClient {
         }
     }
 
-    static String joinApiUrl(String apiRoot, String relativePath) {
-        return ModelApiUrl.join(apiRoot, relativePath);
+    private JsonNode fetchModels(ModelInstanceRuntime runtime, String path) throws Exception {
+        return fetchModels(runtime, path, MODEL_LIST_TIMEOUT);
+    }
+
+    private JsonNode fetchModels(ModelInstanceRuntime runtime, String path, Duration timeout) throws Exception {
+        HttpRequest httpRequest = requestBuilder(runtime, path).timeout(timeout).GET().build();
+        assertSafeOutboundTarget(httpRequest.uri());
+        var response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofByteArray());
+        byte[] bytes = response.body() == null ? new byte[0] : response.body();
+        if (bytes.length > MODEL_LIST_MAX_BYTES)
+            throw new BizException(502, "供应商返回的模型列表太大（超过 4MB），请检查服务地址。");
+        String body = new String(bytes, StandardCharsets.UTF_8);
+        ensureSuccess(response.statusCode(), body, runtime);
+        return objectMapper.readTree(body);
+    }
+
+    private List<UpstreamModel> enrichWorkspace(ModelInstanceRuntime runtime, List<UpstreamModel> models) {
+        // Same HTTPS origin only. Never send a Token Plan credential to the workspace API.
+        var workspace = BailianWorkspace.nativeApi(runtime);
+        var metadata = new LinkedHashMap<String,Map<String,Object>>();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8);
+        try {
+            for (int page = 1, read = 0; page <= 20 && System.nanoTime() < deadline; page++) {
+                var root = fetchModels(workspace, "/models?page_size=100&page_no=" + page,
+                        Duration.ofNanos(Math.max(1, deadline - System.nanoTime())));
+                var rows = root.path("output").path("models");
+                if (!rows.isArray() || rows.isEmpty()) break;
+                for (var row : rows) {
+                    if (row.path("model").isTextual())
+                        metadata.put(row.path("model").asText(), UpstreamModelListParser.metadata(row));
+                }
+                read += rows.size();
+                if (read >= root.path("output").path("total").asInt(read)) break;
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
+            // A credential may allow chat but not metadata. Do not fail account discovery.
+            log.debug("Workspace model metadata unavailable");
+        }
+        return models.stream().map(model -> {
+            var flags = new LinkedHashMap<>(metadata.getOrDefault(model.id(), Map.of()));
+            flags.putAll(model.metadata());
+            return new UpstreamModel(model.id(), model.ownedBy(), model.created(), model.inferredType(), Map.copyOf(flags));
+        }).toList();
     }
 
     HttpRequest.Builder requestBuilder(ModelInstanceRuntime runtime, String path) {

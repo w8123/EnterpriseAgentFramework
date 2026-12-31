@@ -9,11 +9,39 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CapabilityChangePolicyTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final CapabilityChangePolicy policy = new CapabilityChangePolicy(mapper);
+
+    @Test
+    void fullSourceSnapshotAcceptsFiveThousandMethodsAndPreservesEveryRisk() {
+        var methods = IntStream.range(0, 5_001).mapToObj(i -> registration("operation." + i,
+                i % 2 == 0 ? "READ_ONLY" : "WRITE", List.of())).toList();
+        var result = policy.normalize(project(), methods.subList(0, 5_000));
+        assertEquals(5_000, result.size());
+        assertEquals(5_000, result.stream().map(CapabilityRegistration::name).distinct().count());
+        for (var item : result) {
+            int i = Integer.parseInt(item.name().substring("operation.".length()));
+            assertEquals(methods.get(i).sideEffect(), item.sideEffect());
+            assertEquals(i % 2 == 0, policy.decide("ADDED", item, List.of()).automatic());
+        }
+        var error = assertThrows(IllegalArgumentException.class, () -> policy.normalize(project(), methods));
+        assertTrue(error.getMessage().contains("5000"));
+    }
+
+    @Test
+    void fullSourceSnapshotChecksForNameCollisionsBeyondTwoThousand() {
+        var methods = new java.util.ArrayList<>(IntStream.range(0, 2_397)
+                .mapToObj(i -> registration("operation." + i, "READ_ONLY", List.of())).toList());
+        methods.add(registration("preview.operation", "READ_ONLY", List.of()));
+        assertEquals(2_398, policy.normalize(project(), methods).size());
+        methods.add(registration("preview-operation", "WRITE", List.of()));
+        var error = assertThrows(IllegalArgumentException.class, () -> policy.normalize(project(), methods));
+        assertTrue(error.getMessage().contains("调用标识冲突"));
+    }
 
     @Test
     void admitsCompleteReadOnlyAdditionWithoutHumanWork() {
@@ -75,8 +103,12 @@ class CapabilityChangePolicyTest {
         tool.setEndpointPath(item.endpointPath()); tool.setRequestBodyType(item.requestBodyType());
         tool.setResponseType(item.responseType()); tool.setSideEffect("READ_ONLY"); tool.setEnabled(true);
         tool.setParametersJson(mapper.writeValueAsString(item.parameters()));
-        tool.setCapabilityMetadataJson("{\"sideEffect\":\"READ_ONLY\",\"assetType\":\"BUSINESS_METHOD\"}");
+        assertFalse(item.metadata().containsKey("sideEffect"));
+        tool.setCapabilityMetadataJson(mapper.writeValueAsString(item.metadata()));
         assertEquals(policy.contractHash(item), policy.contractHash(tool));
+        tool.setSideEffect("WRITE");
+        assertNotEquals(policy.contractHash(item), policy.contractHash(tool));
+        tool.setSideEffect("READ_ONLY");
         tool.setEndpointPath("/changed");
         assertNotEquals(policy.contractHash(item), policy.contractHash(tool));
     }

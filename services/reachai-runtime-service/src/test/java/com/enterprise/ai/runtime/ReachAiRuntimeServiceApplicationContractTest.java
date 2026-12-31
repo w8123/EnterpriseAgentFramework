@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class ReachAiRuntimeServiceApplicationContractTest {
 
     @Test
-    void scansOnlyRuntimeFeignClientsDuringShellPhase() {
+    void scansOnlyRuntimeFeignClients() {
         EnableFeignClients enableFeignClients =
                 ReachAiRuntimeServiceApplication.class.getAnnotation(EnableFeignClients.class);
 
@@ -19,7 +19,7 @@ class ReachAiRuntimeServiceApplicationContractTest {
     }
 
     @Test
-    void scansOnlyAnnotatedRuntimeMappersDuringShellPhase() {
+    void scansOnlyAnnotatedRuntimeMappers() {
         MapperScan mapperScan = ReachAiRuntimeServiceApplication.class.getAnnotation(MapperScan.class);
 
         assertArrayEquals(new String[] {

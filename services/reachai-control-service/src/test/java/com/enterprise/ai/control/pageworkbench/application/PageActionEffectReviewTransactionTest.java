@@ -26,22 +26,38 @@ import static org.mockito.Mockito.*;
 
 /** H2 transaction evidence, not a substitute for MySQL isolation tests. */
 class PageActionEffectReviewTransactionTest {
+    private static void assertStatus(Fixture f, String expected) {
+        var pages = f.catalog.listPages("mall", true);
+        var reviewed = f.reviews.withReviewStatuses("mall", pages);
+        var json = new ObjectMapper().findAndRegisterModules().valueToTree(reviewed).get(0);
+        assertEquals("profile", json.path("pageKey").asText());
+        assertEquals("fill", json.path("actions").get(0).path("actionKey").asText());
+        assertEquals(expected, json.path("actionReviewStatuses").path("2").asText());
+        assertFalse(json.toString().contains("live-session"));
+    }
+
     @Test void discoveryJoinsOnlyTheActiveProjectRevisionAndExcludesPersistentActions() throws Exception {
         var f = fixture();
+        assertStatus(f, "PENDING");
         var preview = f.reviews.preview(f.actor, "mall", "profile", "fill");
         var read = f.reviews.approve(f.actor, "mall", "profile", "fill",
                 new PageActionEffectReviewService.ReviewCommand("PAGE_READ", preview.catalogHash(), "build-1",
                         "个人资料", preview.currentRevision(), true, Map.of("nickname", "昵称")));
         assertEquals("PAGE_READ", f.store.discoveryReviews("mall").get(read.actionId()).getEffect());
+        assertStatus(f, "APPROVED");
         assertTrue(f.store.discoveryReviews("other").isEmpty());
         f.reviews.revoke(f.actor, "mall", "profile", "fill",
                 new PageActionEffectReviewService.RevokeCommand(read.approvalId(), read.revision(), read.catalogHash()));
         assertTrue(f.store.discoveryReviews("mall").isEmpty());
+        assertStatus(f, "PENDING");
         var fresh = f.reviews.preview(f.actor, "mall", "profile", "fill");
         f.reviews.approve(f.actor, "mall", "profile", "fill",
                 new PageActionEffectReviewService.ReviewCommand("PERSISTENT", fresh.catalogHash(), "build-2",
                         "个人资料", fresh.currentRevision(), true, Map.of("nickname", "昵称")));
         assertTrue(f.store.discoveryReviews("mall").isEmpty());
+        assertStatus(f, "APPROVED");
+        f.jdbc.update("UPDATE control_page_action SET title='Updated' WHERE id=2");
+        assertStatus(f, "CONTRACT_CHANGED");
     }
 
     @Test void reviewSerializesWithCatalogChangeAndAbaCannotRestoreIt() throws Exception {
@@ -76,6 +92,7 @@ class PageActionEffectReviewTransactionTest {
         f.catalog.upsertPageCatalog(7L, "mall", report("/a", f.input), PageSource.SDK, false);
         assertTrue(f.reviews.resolveApproved("mall", "profile", "fill").isEmpty());
         assertEquals(1, f.jdbc.queryForObject("SELECT count(*) FROM control_page_action_effect_review", Integer.class));
+        assertStatus(f, "CONTRACT_CHANGED");
         var fresh = f.reviews.preview(f.actor, "mall", "profile", "fill");
         f.reviews.approve(f.actor, "mall", "profile", "fill",
                 new PageActionEffectReviewService.ReviewCommand("PAGE_LOCAL_DRAFT", fresh.catalogHash(), "build-1", "个人资料", fresh.currentRevision(), true, Map.of("nickname", "昵称")));
@@ -87,6 +104,25 @@ class PageActionEffectReviewTransactionTest {
         f.catalog.upsertPageCatalog(7L, "mall", report("/a", changed), PageSource.SDK, false);
         f.catalog.upsertPageCatalog(7L, "mall", report("/a", f.input), PageSource.SDK, false);
         assertTrue(f.reviews.resolveApproved("mall", "profile", "fill").isEmpty());
+    }
+
+    @Test void evidenceUsesLatestTerminalBrowserReceiptForThisProjectAndCurrentAction() throws Exception {
+        var f = fixture();
+        var pages = f.catalog.listPages("mall", true);
+        var hash = f.reviews.preview(f.actor, "mall", "profile", "fill").catalogHash();
+        f.jdbc.update("INSERT INTO control_embed_session VALUES('one','t','app','a','mall'), ('two','t','app','a','other')");
+        String insert = "INSERT INTO control_page_action_event VALUES(?,?,'t','app','a',?,'profile','fill',?,NULL,NULL,?,TIMESTAMP '2026-01-01 01:00:00')";
+        f.jdbc.update(insert, 1, "one", "PAGE_ACTION", hash, "SUCCESS");
+        f.jdbc.update(insert, 2, "two", "PAGE_ACTION", hash, "FAILED");
+        f.jdbc.update(insert, 3, "one", "NAVIGATE", hash, "FAILED");
+        f.jdbc.update(insert, 4, "one", "PAGE_ACTION", hash, "REQUESTED");
+        java.util.function.Supplier<String> status = () -> f.reviews.withReviewStatuses("mall", pages)
+                .get(0).actionVerifications().get(2L).state();
+        assertEquals("SUCCESS", status.get());
+        f.jdbc.update(insert, 5, "one", "PAGE_ACTION", hash, "FAILED");
+        assertEquals("FAILED", status.get());
+        f.jdbc.update(insert, 6, "one", "PAGE_ACTION", "different", "SUCCESS");
+        assertEquals("EXPIRED", status.get());
     }
 
     private static PageReport report(String route, ActionInput input) {
@@ -107,7 +143,10 @@ class PageActionEffectReviewTransactionTest {
         jdbc.execute("CREATE TABLE control_page_action_effect_review(id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,action_id BIGINT,page_id BIGINT,project_id BIGINT,project_code VARCHAR(96),page_key VARCHAR(160),action_key VARCHAR(160),revision BIGINT,decision VARCHAR(24),effect VARCHAR(32),catalog_hash CHAR(64),implementation_version VARCHAR(1000),target_alias VARCHAR(80),field_labels_json CLOB,actor_user_id BIGINT,actor_session_id VARCHAR(128),created_at TIMESTAMP)");
         jdbc.update("INSERT INTO control_project_page(id,project_id,project_code,page_key,name,route_pattern,source_type,lifecycle_status) VALUES(1,7,'mall','profile','Profile','/a','SDK','ACTIVE')");
         jdbc.update("INSERT INTO control_page_action(id,page_id,project_id,project_code,page_key,action_key,title,action_type,risk_level,confirm_required,input_schema_json,output_schema_json,sample_args_json,allowed_agent_ids_json,implementation_ref,source_type,status) VALUES(2,1,7,'mall','profile','fill','Fill','PAGE_ACTION','READ',FALSE,'{\"type\":\"object\",\"properties\":{\"nickname\":{\"type\":\"string\"}}}','{}','{}','[]',NULL,'SDK','ACTIVE')");
+        jdbc.execute("CREATE TABLE control_embed_session(session_id VARCHAR(80),tenant_id VARCHAR(32),app_id VARCHAR(32),agent_id VARCHAR(64), project_code VARCHAR(96))");
+        jdbc.execute("CREATE TABLE control_page_action_event(id BIGINT,session_id VARCHAR(80),tenant_id VARCHAR(32),app_id VARCHAR(32),agent_id VARCHAR(64),command_type VARCHAR(32),target_page_key VARCHAR(160),action_key VARCHAR(160),action_contract_hash VARCHAR(64),effect_approval_id BIGINT,effect_approval_revision BIGINT,status VARCHAR(32),completed_at TIMESTAMP)");
         var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(com.enterprise.ai.control.platform.PlatformPageActionEventMapper.class);
         config.addMapper(ProjectPageMapper.class); config.addMapper(PageActionMapper.class);
         config.addMapper(PageActionEffectGenerationMapper.class); config.addMapper(PageActionEffectReviewMapper.class);
         var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(config);
@@ -121,7 +160,7 @@ class PageActionEffectReviewTransactionTest {
         PageCatalogApplicationService catalog = transactional(target, manager);
         var store = new PageActionEffectReviewStore(generations, sql.getMapper(PageActionEffectReviewMapper.class));
         var reviewTarget = new PageActionEffectReviewService(catalog, store,
-                mock(PlatformAuthAuditService.class), json);
+                mock(PlatformAuthAuditService.class), json, sql.getMapper(com.enterprise.ai.control.platform.PlatformPageActionEventMapper.class));
         PageActionEffectReviewService reviews = transactional(reviewTarget, manager);
         var actor = mock(PlatformAuthenticatedSession.class);
         when(actor.user()).thenReturn(new PlatformPrincipal(9L, "reviewer", "Reviewer"));

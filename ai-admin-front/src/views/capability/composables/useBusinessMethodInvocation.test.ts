@@ -19,7 +19,7 @@ const invocationId = '123e4567-e89b-42d3-a456-426614174000'
 function context(projectCode = 'orders') {
   return {
     contractVersion: 1, name: 'orders.lookup', assetType: 'BUSINESS_METHOD', projectId: 8, projectCode,
-    qualifiedName: 'orders.lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
+    qualifiedName: 'orders:lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
     sourceAvailability: 'READY', enabled: true, credentialAvailable: true, businessIdentityRequired: false,
     executable: true, parameters: [], sideEffect: 'READ',
   }
@@ -27,7 +27,7 @@ function context(projectCode = 'orders') {
 function outcome(id = invocationId) {
   return {
     contractVersion: 1, invocationId: id, runId: 7, traceId: 'trace-7', projectId: 8, projectCode: 'orders',
-    qualifiedName: 'orders.lookup', identityMode: 'PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY',
+    qualifiedName: 'orders:lookup', identityMode: 'PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY',
     status: 'SUCCEEDED', dispatchStage: 'CONFIRMED', terminal: true,
   }
 }
@@ -44,7 +44,8 @@ describe('useBusinessMethodInvocation', () => {
   function mountHarness(referenceContextKey?: string) {
     const Harness = defineComponent({
       setup() {
-        api = useBusinessMethodInvocation({ methodName: method, contextKey: scope, referenceContextKey, actorId: actor, active, authorized })
+        api = useBusinessMethodInvocation({ methodName: method, projectId: 8, projectCode: 'orders',
+      qualifiedName: () => method.value === 'orders.lookup' ? 'orders:lookup' : 'orders:other', contextKey: scope, referenceContextKey, actorId: actor, active, authorized })
         return () => h('div')
       },
     })
@@ -63,6 +64,22 @@ describe('useBusinessMethodInvocation', () => {
     wrapper?.unmount()
     vi.unstubAllGlobals()
   })
+
+it('rejects a context and receipts belonging to another method or project', async () => {
+  await flushPromises()
+  vi.mocked(getBusinessMethodInvocationContext).mockResolvedValueOnce({ data: context('other') } as any)
+  expect(await api.loadContext()).toBe(false)
+  expect(api.context.value).toBeNull()
+  await api.loadContext()
+  vi.mocked(invokeBusinessMethod).mockResolvedValueOnce({ data: { ...outcome(), qualifiedName: 'orders:other' } } as any)
+  await api.submit(false, { id: 1 })
+  expect(api.outcome.value).toBeNull()
+  expect(api.clientState.value).toBe('OUTCOME_UNCONFIRMED')
+  vi.mocked(getBusinessMethodInvocation).mockResolvedValueOnce({ data: { ...outcome(), projectId: 9 } } as any)
+  await api.query()
+  expect(api.outcome.value).toBeNull()
+  expect(api.clientState.value).toBe('OUTCOME_UNCONFIRMED')
+})
 
   it('uses one fixed POST id, then only queries after an unconfirmed response', async () => {
     await flushPromises()
@@ -254,7 +271,7 @@ describe('useBusinessMethodInvocation', () => {
     await nextTick()
 
     expect(api.input.value).toEqual({ id: 'keep-when-tab-hides' })
-    expect(api.context.value?.qualifiedName).toBe('orders.lookup')
+    expect(api.context.value?.qualifiedName).toBe('orders:lookup')
     expect(api.outcome.value?.invocationId).toBe(invocationId)
     expect(api.currentInvocationId.value).toBe(invocationId)
   })

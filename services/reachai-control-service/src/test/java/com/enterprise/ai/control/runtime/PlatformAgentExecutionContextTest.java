@@ -29,14 +29,14 @@ class PlatformAgentExecutionContextTest {
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         var controller = controller(gateway);
         var request = request();
-        when(gateway.executeTrusted(any(), eq("AGENT"), eq("7")))
+        when(gateway.executeTrusted(any(), eq("AGENT"), eq("mapped-7")))
                 .thenReturn(ResponseEntity.ok(Map.of("success", true)));
 
         controller.executeAgent(null, request);
         controller.executeAgentDetailed(null, request);
 
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
-        verify(gateway, times(2)).executeTrusted(body.capture(), eq("AGENT"), eq("7"));
+        verify(gateway, times(2)).executeTrusted(body.capture(), eq("AGENT"), eq("mapped-7"));
         body.getAllValues().forEach(this::assertContext);
         assertEquals("forged-tenant", request.get("tenantId"));
         assertEquals("attacker", ((Map<?, ?>) request.get("metadata")).get("userId"));
@@ -50,7 +50,7 @@ class PlatformAgentExecutionContextTest {
         controller.executeAgentStream(null, request()).getBody().writeTo(output);
 
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.forClass(Map.class);
-        verify(gateway).streamTrusted(body.capture(), eq("AGENT"), eq("7"), eq(output), any());
+        verify(gateway).streamTrusted(body.capture(), eq("AGENT"), eq("mapped-7"), eq(output), any());
         assertContext(body.getValue());
     }
 
@@ -61,12 +61,13 @@ class PlatformAgentExecutionContextTest {
                         "test-session", LocalDateTime.now().plusMinutes(5), List.of("PROJECT_OWNER"),
                         List.of(), List.of()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(http));
-        return new ControlRuntimePublicController(mock(RuntimeProxyClient.class), null,
-                mock(RuntimeAgentStreamProxy.class), gateway, null);
+        when(gateway.executionTarget("sales-assistant")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "sales-assistant", "projectCode", "sales")));
+        return new RuntimeControllerFixture(mock(RuntimeProxyClient.class)).stream(mock(RuntimeAgentStreamProxy.class)).execution(gateway).build();
     }
 
     private Map<String, Object> request() {
-        return Map.of("message", "query", "userId", "attacker", "tenantId", "forged-tenant",
+        return Map.of("agentId", "sales-assistant", "message", "query", "userId", "attacker", "tenantId", "forged-tenant",
                 "roles", List.of("PLATFORM_ADMIN"), "metadata", Map.of("tenantId", "metadata-tenant",
                         "roles", List.of("SUPERUSER"), "userId", "attacker", "projectCode", "sales"));
     }
@@ -74,11 +75,11 @@ class PlatformAgentExecutionContextTest {
     private void assertContext(Map<String, Object> body) {
         assertEquals("default", body.get("tenantId"));
         assertEquals(List.of("PROJECT_OWNER"), body.get("roles"));
-        assertEquals("7", body.get("userId"));
+        assertEquals("mapped-7", body.get("userId"));
         Map<?, ?> metadata = (Map<?, ?>) body.get("metadata");
         assertEquals("default", metadata.get("tenantId"));
         assertEquals(List.of("PROJECT_OWNER"), metadata.get("roles"));
-        assertEquals("7", metadata.get("userId"));
+        assertEquals("mapped-7", metadata.get("userId"));
         assertEquals("sales", metadata.get("projectCode"));
     }
 }

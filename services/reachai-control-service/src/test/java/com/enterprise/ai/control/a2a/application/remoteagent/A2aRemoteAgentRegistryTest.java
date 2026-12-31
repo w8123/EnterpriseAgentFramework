@@ -66,7 +66,7 @@ class A2aRemoteAgentRegistryTest {
 
         var result = registry.completeVerification(
                 new A2aRemoteAgentRegistry.VerificationLease(
-                        11L, A2aRemoteAgentStatus.DISCOVERED, verifying.cardUrl(), "operator"),
+                        11L, verifying.version(), A2aRemoteAgentStatus.DISCOVERED, verifying.cardUrl(), "operator"),
                 card("a".repeat(64)), "b".repeat(64), "{}", null, null);
 
         assertEquals("REVIEW_REQUIRED", result.outcome());
@@ -95,7 +95,7 @@ class A2aRemoteAgentRegistryTest {
 
         var result = registry.completeVerification(
                 new A2aRemoteAgentRegistry.VerificationLease(
-                        11L, A2aRemoteAgentStatus.QUARANTINED, verifying.cardUrl(), "operator"),
+                        11L, verifying.version(), A2aRemoteAgentStatus.QUARANTINED, verifying.cardUrl(), "operator"),
                 card("a".repeat(64)), "b".repeat(64), "{}", null, null);
 
         assertEquals("REVIEW_REQUIRED", result.outcome());
@@ -115,6 +115,21 @@ class A2aRemoteAgentRegistryTest {
                         31L, null, "operator"));
         assertEquals("A2A_TRUST_PROFILE_DIRECTION_INVALID", directionFailure.code());
         verify(authenticationPlanner, never()).requireBinding(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void staleVerificationCannotCommitSuccessOrFailureOverAnotherDiscovery() {
+        var verifying = agent(A2aRemoteAgentStatus.VERIFYING, 20L, 4);
+        when(repository.findById(11L)).thenReturn(Optional.of(verifying));
+        var stale = new A2aRemoteAgentRegistry.VerificationLease(11L, 3, A2aRemoteAgentStatus.TRUSTED,
+                verifying.cardUrl(), "operator");
+        assertEquals("A2A_REMOTE_VERIFICATION_CONFLICT", assertThrows(A2aDomainException.class,
+                () -> registry.verificationFailed(stale, "INVALID")).code());
+        assertEquals("A2A_REMOTE_VERIFICATION_CONFLICT", assertThrows(A2aDomainException.class,
+                () -> registry.completeVerification(stale, card("a".repeat(64)), "b".repeat(64), "{}", null, null)).code());
+        verify(repository, never()).save(any());
+        assertEquals(A2aRemoteAgentStatus.DISABLED, verifying.verifiedUnchanged(java.time.LocalDateTime.now(),
+                "same", A2aRemoteAgentStatus.VERIFYING, A2aRemoteRevisionReviewStatus.APPROVED, "operator").status());
     }
 
     private A2aRemoteAgent agent(A2aRemoteAgentStatus status, Long revisionId, int version) {

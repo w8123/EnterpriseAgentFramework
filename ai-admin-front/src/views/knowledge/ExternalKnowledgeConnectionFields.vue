@@ -44,7 +44,7 @@
     <div class="external-connection__datasets">
       <div class="external-connection__datasets-head">
         <span>要检索的远端知识库</span>
-        <el-button size="small" :loading="testing" :disabled="!modelValue.provider" @click="runTest">
+        <el-button size="small" :loading="testing" :disabled="!currentProvider" @click="runTest">
           {{ remoteDatasets.length ? '重新读取' : '测试连接并读取' }}
         </el-button>
       </div>
@@ -63,7 +63,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getExternalKnowledgeProviders, testExternalKnowledge } from '@/api/knowledge'
 import type { ExternalKnowledgeConnectionForm, ExternalKnowledgeDataset, ExternalKnowledgeProvider } from '@/types/knowledge'
 
@@ -81,17 +81,23 @@ const emit = defineEmits<{
   'update:modelValue': [value: ExternalKnowledgeConnectionForm]
 }>()
 
-const FALLBACK_PROVIDERS: ExternalKnowledgeProvider[] = [
-  { type: 'RAGFLOW', name: 'RAGFlow', defaultBaseUrl: null, requiresClientId: false },
-  { type: 'IMA', name: '腾讯 ima', defaultBaseUrl: 'https://ima.qq.com', requiresClientId: true },
-  { type: 'DIFY', name: 'Dify 知识库', defaultBaseUrl: null, requiresClientId: false },
-]
-const providers = ref<ExternalKnowledgeProvider[]>(FALLBACK_PROVIDERS)
+const providers = ref<ExternalKnowledgeProvider[]>([])
 const providersLoading = ref(false)
 const remoteDatasets = ref<ExternalKnowledgeDataset[]>([])
 const testing = ref(false)
 const testError = ref('')
 const testedOk = ref(false)
+let generation = 0
+function resetTest() {
+  generation++
+  testing.value = testedOk.value = false
+  testError.value = ''
+  remoteDatasets.value = []
+}
+watch([() => props.kbCode, () => props.scope, () => props.projectCode, () => props.modelValue.provider, () => props.modelValue.baseUrl,
+  () => props.modelValue.clientId, () => props.modelValue.apiKey, () => props.modelValue.workspaceId, () => props.modelValue.projectCode,
+  () => props.modelValue.scope], resetTest, { flush: 'sync' })
+onBeforeUnmount(resetTest)
 
 const currentProvider = computed(() => providers.value.find(item => item.type === props.modelValue.provider))
 const selectedIds = computed(() => props.modelValue.datasets.map(item => item.id))
@@ -135,9 +141,7 @@ function patch(change: Partial<ExternalKnowledgeConnectionForm>) {
 
 function changeProvider(provider: string) {
   const next = providers.value.find(item => item.type === provider)
-  remoteDatasets.value = []
-  testedOk.value = false
-  testError.value = ''
+  resetTest()
   patch({ provider, baseUrl: next?.defaultBaseUrl || '', clientId: '', apiKey: '', datasets: [] })
 }
 
@@ -147,6 +151,8 @@ function selectIds(ids: Array<string | number | boolean>) {
 }
 
 async function runTest() {
+  if (!providers.value.some(item => item.type === props.modelValue.provider)) return
+  const current = ++generation
   testing.value = true
   testError.value = ''
   testedOk.value = false
@@ -157,6 +163,7 @@ async function runTest() {
       scope: props.scope || props.modelValue.scope,
       projectCode: props.projectCode ?? props.modelValue.projectCode,
     })
+    if (current !== generation) return
     remoteDatasets.value = Array.isArray(data) ? data : []
     testedOk.value = true
     // 只有一个库时直接选上，省一步。
@@ -164,9 +171,10 @@ async function runTest() {
       patch({ datasets: [...remoteDatasets.value] })
     }
   } catch (error: unknown) {
+    if (current !== generation) return
     testError.value = error instanceof Error && error.message ? error.message : '连接失败'
   } finally {
-    testing.value = false
+    if (current === generation) testing.value = false
   }
 }
 
@@ -174,9 +182,11 @@ onMounted(async () => {
   providersLoading.value = true
   try {
     const { data } = await getExternalKnowledgeProviders()
-    if (Array.isArray(data) && data.length) providers.value = data
+    if (!Array.isArray(data)) throw new Error('无效的外部系统目录')
+    providers.value = data
+    if (!data.length) testError.value = '当前没有可用的外部知识库系统。'
   } catch {
-    // 读不到时用内置列表。
+    testError.value = '未能读取外部系统目录，请重新打开后重试。'
   } finally {
     providersLoading.value = false
   }

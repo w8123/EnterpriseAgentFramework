@@ -12,11 +12,6 @@ spring:
           url: jdbc:mysql://${YUDAO_DB_HOST:mysql}:3306/yudao?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true
           username: yudao
           password: ${YUDAO_DB_PASSWORD}
-  data:
-    redis:
-      host: ${YUDAO_REDIS_HOST:redis}
-      port: 6379
-      database: 1
   redis:
     host: ${YUDAO_REDIS_HOST:redis}
     port: 6379
@@ -34,9 +29,6 @@ yudao:
     enable: false
   security:
     mock-enable: false
-  reachai:
-    default-tenant-id: 1
-    default-user-id: 1
   tenant:
     ignore-urls:
       - /jmreport/*

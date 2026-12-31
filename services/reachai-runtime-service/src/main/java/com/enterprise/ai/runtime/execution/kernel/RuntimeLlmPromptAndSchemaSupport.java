@@ -47,11 +47,7 @@ final class RuntimeLlmPromptAndSchemaSupport {
                                        List<String> appliedContextVariables) {
         List<ChatMessage> messages = new ArrayList<>();
         Set<String> rawReferencedVars = collectReferencedTemplateVariables(config);
-        String systemPrompt = valueResolver.renderTemplate(text(config.get("systemPrompt")), context);
-        if (StringUtils.hasText(systemPrompt)) {
-            messages.add(ChatMessage.builder().role("system").content(systemPrompt).build());
-        }
-        int memoryInsertIndex = messages.size();
+        int memoryInsertIndex = 0;
         Object configuredMessages = config.get("messages");
         if (configuredMessages instanceof List<?> items && !items.isEmpty()) {
             for (Object item : items) {
@@ -69,10 +65,7 @@ final class RuntimeLlmPromptAndSchemaSupport {
             }
         }
         if (messages.stream().noneMatch(message -> "user".equalsIgnoreCase(message.getRole()))) {
-            String userPrompt = firstText(
-                    valueResolver.renderTemplate(text(config.get("userPrompt")), context),
-                    valueResolver.renderTemplate(text(config.get("prompt")), context),
-                    valueResolver.userInputText(context));
+            String userPrompt = valueResolver.userInputText(context);
             if (StringUtils.hasText(userPrompt)) {
                 messages.add(ChatMessage.builder().role("user").content(userPrompt).build());
             }
@@ -281,6 +274,12 @@ final class RuntimeLlmPromptAndSchemaSupport {
                                         List<Map<String, Object>> outputSchema,
                                         boolean strictJsonSchema) {
         Map<String, Object> options = rawOptions == null ? new LinkedHashMap<>() : new LinkedHashMap<>(rawOptions);
+        for (var entry : Map.of("topP", "top_p", "maxTokens", "max_tokens",
+                "presencePenalty", "presence_penalty", "frequencyPenalty", "frequency_penalty").entrySet()) {
+            if (options.containsKey(entry.getKey())) {
+                options.put(entry.getValue(), options.remove(entry.getKey()));
+            }
+        }
         if (structuredRequested && !options.containsKey("response_format")) {
             if (!outputSchema.isEmpty()) {
                 Map<String, Object> jsonSchemaSpec = new LinkedHashMap<>();
@@ -446,14 +445,7 @@ final class RuntimeLlmPromptAndSchemaSupport {
         String template = firstText(
                 text(config.get("template")), text(config.get("answer")),
                 text(config.get("content")), text(config.get("message")));
-        if (!StringUtils.hasText(template)) {
-            return true;
-        }
-        String normalized = template.trim();
-        return "{{lastOutput}}".equals(normalized)
-                || "{{previousOutput}}".equals(normalized)
-                || "{{last_output}}".equals(normalized)
-                || "{{previous_output}}".equals(normalized);
+        return template != null && template.matches("\\s*\\{\\{\\s*lastOutput\\s*}}\\s*");
     }
 
     Map<String, Object> modelMetadata(GraphSpec.Node node, ModelChatData data) {
@@ -490,9 +482,6 @@ final class RuntimeLlmPromptAndSchemaSupport {
 
     private Set<String> collectReferencedTemplateVariables(Map<String, Object> config) {
         Set<String> referenced = new LinkedHashSet<>();
-        extractTemplateVars(text(config.get("systemPrompt")), referenced);
-        extractTemplateVars(text(config.get("userPrompt")), referenced);
-        extractTemplateVars(text(config.get("prompt")), referenced);
         Object configuredMessages = config.get("messages");
         if (configuredMessages instanceof List<?> items) {
             for (Object item : items) {

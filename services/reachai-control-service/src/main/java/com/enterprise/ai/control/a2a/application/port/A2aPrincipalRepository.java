@@ -15,7 +15,7 @@ public interface A2aPrincipalRepository {
     Page findPage(String search, String status, int limit, int offset);
     A2aPrincipal save(A2aPrincipal principal);
     void markAuthenticated(long principalId, LocalDateTime authenticatedAt);
-    void rebindCredential(long oldCredentialId, long newCredentialId);
+    void rebindCredential(long oldCredentialId, long newCredentialId, String authenticatedSubject);
 
     record Page(List<A2aPrincipal> items, long total) {
         public Page {

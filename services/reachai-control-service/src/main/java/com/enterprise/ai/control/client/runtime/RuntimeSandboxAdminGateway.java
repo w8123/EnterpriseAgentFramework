@@ -39,8 +39,19 @@ public class RuntimeSandboxAdminGateway {
     }
 
     public JsonNode execute(Action action, String actor, Object payload) {
+        return execute(action, actor, null, payload);
+    }
+
+    public JsonNode execute(Action action, String actor, String actorName, Object payload) {
         try {
-            byte[] bytes = mapper.writeValueAsBytes(Map.of("action", action.name(), "actor", actor, "payload", payload));
+            Map<String, Object> envelope = new java.util.LinkedHashMap<>();
+            envelope.put("action", action.name());
+            envelope.put("actor", actor);
+            envelope.put("payload", payload);
+            if (actorName != null && !actorName.isBlank()) {
+                envelope.put("actorName", actorName.trim());
+            }
+            byte[] bytes = mapper.writeValueAsBytes(envelope);
             if (bytes.length > 64 * 1024) {
                 throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "沙箱配置过大，请减少绑定项");
             }

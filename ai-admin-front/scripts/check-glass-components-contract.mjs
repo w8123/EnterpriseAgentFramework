@@ -1,12 +1,12 @@
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { parse } from '@vue/compiler-sfc'
 
 import {
   componentFiles,
   failures,
   readNormalizedUtf8,
   root,
-  validateAgentSupervisorWorkbenchConsumer,
   validateAppDialog,
   validateAppDrawer,
   validateCommonSfc,
@@ -25,17 +25,11 @@ import {
   runMutationProofs,
   mutationProofCount,
   safeVariantProofCount,
-  knowledgeHarnessProofCount,
-  agentHarnessProofCount,
-  mcpHarnessProofCount
 } from './glass-component-contract/proofs.mjs'
 
 await runMutationProofs()
 console.log(`MUTATION_PROOFS=${mutationProofCount}`)
 console.log(`SAFE_VARIANT_PROOFS=${safeVariantProofCount}`)
-console.log(`KNOWLEDGE_HARNESS_PROOFS=${knowledgeHarnessProofCount}`)
-console.log(`AGENT_HARNESS_PROOFS=${agentHarnessProofCount}`)
-console.log(`MCP_HARNESS_PROOFS=${mcpHarnessProofCount}`)
 
 const elementPlusPath = resolve(root, 'src/styles/_element-plus.scss')
 if (!existsSync(elementPlusPath)) {
@@ -100,33 +94,45 @@ if (existsSync(toolListConsumerPath)) {
   failures.push('src/views/tool/ToolList.vue must stay retired; generic Tool is not a product asset')
 }
 
-// src/views/KnowledgeDetail.vue was rebuilt in the 2026-10-18 knowledge cleanup (files / retrieval
-// test / hit analysis / settings); the frozen glass-migration snapshot of the old seven-tab page no
-// longer applies to it. The synthetic KnowledgeDetail harness above still guards the validator itself.
+// The outer adapters own pagination and filter actions delegated by the shared shells.
+const adapters = [
+  ['src/components/common/LiquidGlassTable.vue', [
+    '#toolbar', '<slot name="toolbar"', '#empty', '<slot name="empty"', '#pagination', '<slot name="pagination"',
+    'props.showPagination && (props.total > 0 || props.showEmptyPagination || $slots.pagination)',
+    '<LiquidGlassPagination', 'v-model:current-page="currentPage"', 'v-model:page-size="pageSize"',
+    "@change=\"(page, size) => emit('change', page, size)\"",
+  ]],
+  ['src/components/common/LiquidGlassFilterBar.vue', [
+    '<FilterBar', "@query=\"emit('query')\"", '#actions', '<slot name="actions">', 'native-type="button"',
+    "@click=\"emit('reset')\"", 'native-type="submit"',
+  ]],
+]
+for (const [label, required] of adapters) {
+  const { descriptor, errors } = parse(readNormalizedUtf8(resolve(root, label)), { filename: label })
+  if (errors.length) failures.push(label + ' must parse as a Vue component')
+  const template = descriptor.template?.content.replace(/<!--[\s\S]*?-->/g, '') ?? ''
+  for (const token of required) {
+    if (!template.includes(token)) failures.push(label + ' template must include ' + token)
+  }
+}
 
-const agentEditConsumerPath = resolve(root, 'src/views/agent/AgentEdit.vue')
-if (!existsSync(agentEditConsumerPath)) {
-  failures.push('src/views/agent/AgentEdit.vue is missing; Agent form consumer contract unavailable')
-} else {
-  const agentEditSource = readNormalizedUtf8(agentEditConsumerPath)
-  const agentEditLabel = 'src/views/agent/AgentEdit.vue (/agent/new/edit and /agent/:id/edit)'
-  if (agentEditSource.includes('id="agent-config-basic"')) {
-    failures.push(
-      ...(await validateAgentSupervisorWorkbenchConsumer(agentEditSource, agentEditLabel)),
-    )
-  } else {
-    // AgentEdit.vue was decomposed into src/views/agent/edit/* sections + useAgentEditor.ts
-    // (covered by AgentEdit.detail-layout.test.ts). Keep shell & retired-token guards active here.
-    failures.push(...(await validateCommonSfc(agentEditSource, agentEditLabel)))
-    if (!agentEditSource.includes('<WorkbenchPage') || !agentEditSource.includes('domain="agent"')) {
-      failures.push(`${agentEditLabel} must compose WorkbenchPage and domain="agent" PageHeader`)
-    }
-    if (!agentEditSource.includes('<AgentDetailOverview')) {
-      failures.push(`${agentEditLabel} must compose AgentDetailOverview`)
-    }
-    if (/PAGE_ENTRY/.test(agentEditSource) || /agentDefinitionId/.test(agentEditSource)) {
-      failures.push(`${agentEditLabel} must not reintroduce retired PAGE_ENTRY or agentDefinitionId`)
-    }
+const agentConsumers = [
+  ['src/views/agent/AgentEdit.vue', ['<WorkbenchPage', 'domain="agent"', '<AgentDetailOverview', '<AgentBasicSection']],
+  ['src/views/agent/edit/AgentBasicSection.vue', ['<AppDialog', 'id="agent-config-basic"', ':model="draft"', ':rules="rules"']],
+]
+for (const [label, required] of agentConsumers) {
+  const file = resolve(root, label)
+  if (!existsSync(file)) {
+    failures.push(label + ' is missing')
+    continue
+  }
+  const source = readNormalizedUtf8(file)
+  failures.push(...(await validateCommonSfc(source, label)))
+  for (const token of required) {
+    if (!source.includes(token)) failures.push(label + ' must include ' + token)
+  }
+  if (/PAGE_ENTRY|agentDefinitionId/.test(source)) {
+    failures.push(label + ' must not reintroduce retired PAGE_ENTRY or agentDefinitionId')
   }
 }
 

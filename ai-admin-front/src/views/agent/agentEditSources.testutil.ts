@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 const files = [
   resolve(__dirname, './AgentEdit.vue'),
   ...readdirSync(resolve(__dirname, './edit'))
-    .filter((name) => /\.(vue|ts)$/.test(name))
+    .filter((name) => /\.(vue|ts)$/.test(name) && !name.endsWith('.test.ts'))
     .sort()
     .map((name) => resolve(__dirname, './edit', name)),
 ]
@@ -19,5 +19,3 @@ export const agentEditTemplate = sources
 export const agentEditScript = sources
   .map(({ file, text }) => (file.endsWith('.vue') ? text.split('<script setup')[1] || '' : text))
   .join('\n')
-
-export const agentEditSource = sources.map(({ text }) => text).join('\n')

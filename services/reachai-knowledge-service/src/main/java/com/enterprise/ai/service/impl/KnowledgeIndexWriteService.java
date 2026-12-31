@@ -1,7 +1,6 @@
 package com.enterprise.ai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.enterprise.ai.domain.dto.KnowledgeImportRequest;
 import com.enterprise.ai.domain.dto.ChunkVO;
 import com.enterprise.ai.domain.dto.ChunkUpdateRequest;
 import com.enterprise.ai.domain.entity.Chunk;
@@ -12,6 +11,7 @@ import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexTargetSnapshot;
+import com.enterprise.ai.pipeline.step.EmbeddingStep;
 import com.enterprise.ai.pipeline.step.MetadataPersistStep;
 import com.enterprise.ai.pipeline.step.VectorStoreStep;
 import com.enterprise.ai.repository.ChunkRepository;
@@ -59,17 +59,6 @@ public class KnowledgeIndexWriteService {
         suspended.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
         publication=new TransactionTemplate(transactionManager);
         publication.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-    }
-
-    public void importChunks(KnowledgeImportRequest request) {
-        suspended.executeWithoutResult(status -> {
-            if (request == null) throw new IllegalArgumentException("导入请求不能为空");
-            var kb=bases.requireByCode(request.getKnowledgeBaseCode());
-            com.enterprise.ai.domain.KnowledgeBaseSettings.requireLocal(kb);
-            var context=context(kb,request.getFileId(),request.getFileName(),request.getChunks(),"DIRECT");
-            context.setVectors(embedding.embedBatch(requireEmbeddingModelInstanceId(kb),context.getChunks()));
-            writeAndPublish(context,()->metadata.process(context));
-        });
     }
 
     public WorkflowUpsertOutcome upsertWorkflowText(WorkflowUpsertCommand command) {
@@ -158,7 +147,8 @@ public class KnowledgeIndexWriteService {
         if (edit != null) target = target.editing(chunk, edit.getContent(), edit.getTitle(), edit.getEnabled());
         var context = context(kb, chunk.getFileId(), file.getFileName(), List.of(target.indexedContent()), "REEMBED");
         context.setIndexTarget(target);
-        context.setVectors(List.of(embedding.embed(requireEmbeddingModelInstanceId(kb), target.indexedContent())));
+        String embeddingInput = EmbeddingStep.contextualEmbeddingText(chunk.getSectionPath(), target.indexedContent());
+        context.setVectors(List.of(embedding.embed(requireEmbeddingModelInstanceId(kb), embeddingInput)));
         var result = new java.util.concurrent.atomic.AtomicReference<ChunkVO>();
         writeAndPublish(context, () -> {
             executions.publishReplacement(context);

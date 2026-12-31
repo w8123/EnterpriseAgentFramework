@@ -33,9 +33,11 @@ class RuntimeAgentStreamProxyTest {
         assertThrows(IllegalArgumentException.class,
                 () -> proxy.stream("/api/embed/chat/stream", Map.of(), new ByteArrayOutputStream()));
         assertThrows(IllegalArgumentException.class,
+                () -> proxy.stream(RuntimeAgentStreamProxy.AGENT_EXECUTE_TRUSTED_STREAM, Map.of(), new ByteArrayOutputStream()));
+        assertThrows(IllegalArgumentException.class,
                 () -> proxy.stream(RuntimeAgentStreamProxy.DEBUG_SESSION_STREAM, Map.of(), new ByteArrayOutputStream()));
         assertThrows(IllegalArgumentException.class,
-                () -> proxy.stream("/api/runtime/debug-sessions/session-1/submit/stream", Map.of(), new ByteArrayOutputStream()));
+                () -> proxy.stream("/internal/runtime/debug-sessions/session-1/submit/stream", Map.of(), new ByteArrayOutputStream()));
         assertThrows(IllegalArgumentException.class,
                 () -> proxy.streamSignedDebugSession("/api/embed/chat/stream", new byte[0], Map.of(), new ByteArrayOutputStream()));
     }

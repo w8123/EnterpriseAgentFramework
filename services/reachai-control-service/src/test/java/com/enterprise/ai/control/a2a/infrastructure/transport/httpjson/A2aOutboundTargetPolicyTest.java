@@ -32,6 +32,13 @@ class A2aOutboundTargetPolicyTest {
     }
 
     @Test
+    void preservesBracketedIpv6WithoutBypassingNetworkChecks() {
+        var uri = java.net.URI.create("https://[2001:db8::1]/card.json");
+        assertEquals(uri, policy.normalize(uri));
+        assertThrows(A2aDomainException.class, () -> policy.validate(java.net.URI.create("https://[::1]/card.json")));
+    }
+
+    @Test
     void keepsValidUtf8PercentEncodingCanonical() {
         URI normalized = policy.normalize(
                 URI.create("https://8.8.8.8/cards/%E6%B1%89%E5%AD%97.json"));

@@ -17,11 +17,66 @@ class SupervisorExecutionPlanStateTest {
     private final SupervisorExecutionPlanState state = new SupervisorExecutionPlanState(Set.of("a", "b", "c"), 1, 3, 3);
 
     @Test
+    void dependentReadCanFollowACompletedLookupWithoutReplacingPendingStepsOrResettingLimits() {
+        var tools = Set.of("lookup", "detail");
+        var reads = new SupervisorExecutionPlanState(tools, tools, 1, 3, 2);
+        assertNull(reads.record(plan("lookup"), 0).error());
+        assertNotNull(reads.record(plan("detail"), 0).error());
+        assertNull(reads.reserve("lookup"));
+        reads.complete("lookup");
+        reads.release("lookup");
+        assertNull(reads.finalAnswerBlockReason());
+        assertNull(reads.record(plan("detail"), 1).error());
+        assertNull(reads.reserve("detail"));
+        reads.complete("detail");
+        reads.release("detail");
+        assertNotNull(reads.record(plan("lookup"), 2).error());
+        assertNull(reads.finalAnswerBlockReason());
+    }
+
+    @Test
     void registrationMayOnlyNarrowThePlanAllowlist() {
         state.restrictToRegistered(Set.of("b", "workspace_read_document"));
         assertNotNull(state.record(plan("a"), 0).error());
         assertNotNull(state.record(plan("workspace_read_document"), 0).error());
         assertNull(state.record(plan("b"), 0).error());
+    }
+
+    @Test
+    void inputCanSuspendOnlyTheExactFinalVerifiedReadAfterAllReservationsAreReleased() {
+        var reads = Set.of("lookup", "detail");
+        var plan = new SupervisorExecutionPlanState(reads, reads, 1, 3, 3);
+        assertNull(plan.record(plan("lookup", "detail"), 0).error());
+        assertFalse(plan.canSuspendFinalRead("lookup"));
+        assertFalse(plan.canSuspendFinalRead("detail"));
+        assertNull(plan.reserve("lookup"));
+        plan.complete("lookup");
+        assertFalse(plan.canSuspendFinalRead("detail"));
+        plan.release("lookup");
+        var before = plan.snapshot();
+        assertFalse(plan.canSuspendFinalRead("lookup"));
+        assertTrue(plan.canSuspendFinalRead("detail"));
+        assertEquals(before, plan.snapshot());
+        assertNull(plan.reserve("detail"));
+        assertFalse(plan.canSuspendFinalRead("detail"));
+        plan.release("detail");
+        plan.fail(null);
+        assertFalse(plan.canSuspendFinalRead("detail"));
+    }
+
+    @Test
+    void inputCannotBypassBlockedToolsWritesOrRegistrationRestrictions() {
+        var plan = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 3, 3);
+        assertNull(plan.record(plan("write"), 0).error());
+        assertFalse(plan.canSuspendFinalRead("write"));
+        plan.fail("write");
+        assertNull(plan.record(plan("read"), 1).error());
+        assertFalse(plan.canSuspendFinalRead("read"));
+
+        var restricted = new SupervisorExecutionPlanState(Set.of("read"), Set.of("read"), 1, 3, 3);
+        assertNull(restricted.record(plan("read"), 0).error());
+        restricted.restrictToRegistered(Set.of());
+        assertFalse(restricted.canSuspendFinalRead("read"));
     }
 
     @Test
@@ -59,20 +114,47 @@ class SupervisorExecutionPlanStateTest {
     }
 
     @Test
-    void repeatedReadCheckpointWithoutExactPositionsFailsClosed() {
-        var state = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
-        Map<String, Object> saved = new LinkedHashMap<>();
-        saved.put("planNo", 1);
-        saved.put("recordedPlan", plan("read", "read", "write"));
-        saved.put("plannedWorkflowToolNames", List.of("read", "read", "write"));
-        saved.put("plannedWorkflowCursor", 1);
-        saved.put("completedWorkflowToolNames", List.of("read"));
-        assertThrows(IllegalArgumentException.class,
-                () -> state.restore(Map.of("__supervisorContinuation", saved)));
-        saved.put("completedPlanPositions", List.of(0, 1));
-        var invalidCursor = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
-        assertThrows(IllegalArgumentException.class,
-                () -> invalidCursor.restore(Map.of("__supervisorContinuation", saved)));
+    void noPlanCanInferPositionsOrAcceptAnAlreadyFinishedCursor() {
+        for (var names : List.of(List.of("read", "write"), List.of("read", "read", "write"))) {
+            var plan = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
+            assertNull(plan.record(plan(names.toArray(String[]::new)), 0).error());
+            assertNull(plan.reserve("read"));
+            plan.complete("read");
+            plan.release("read");
+            var checkpoint = plan.approvalInput(Map.of(), Map.of("workflow", 1, "a2a", 0, "managed", 0, "handoff", 0));
+            var saved = new LinkedHashMap<Object, Object>((Map<?, ?>) checkpoint.get("__supervisorContinuation"));
+            var invalid = new LinkedHashMap<>(checkpoint);
+            invalid.put("__supervisorContinuation", saved);
+            saved.remove("completedPlanPositions");
+            var restored = new SupervisorExecutionPlanState(Set.of("read", "write"), Set.of("read"), 1, 4, 4);
+            assertThrows(IllegalArgumentException.class, () -> restored.restore(invalid));
+            saved.put("completedPlanPositions", List.of(0, 1));
+            assertThrows(IllegalArgumentException.class, () -> restored.restore(invalid));
+            assertEquals(0, restored.planCount());
+        }
+    }
+
+    @Test
+    void invalidApprovalSnapshotCannotResetTheExecutionBudgetOrReopenAWrite() {
+        assertNull(state.record(plan("a", "b"), 0).error());
+        assertNull(state.reserve("a"));
+        state.complete("a");
+        state.release("a");
+        var input = state.approvalInput(Map.of(), new SupervisorExecutionCallCounts(1, 0, 0, 0).snapshot());
+        var saved = (Map<?, ?>) input.get("__supervisorContinuation");
+        assertEquals(4, saved.get("continuationSchemaVersion"));
+        Map<String,Object> mutations = Map.of("continuationSchemaVersion", 3, "planNo", 4294967297L,
+                "plannedWorkflowCursor", 1.5, "blockedWorkflowToolNames", List.of(),
+                "executionCallCounts", new SupervisorExecutionCallCounts(0, 0, 0, 0).snapshot());
+        mutations.forEach((field, wrong) -> {
+            var invalid = new LinkedHashMap<Object, Object>(saved);
+            invalid.put(field, wrong);
+            var restored = new SupervisorExecutionPlanState(Set.of("a", "b"), 1, 3, 3);
+            assertThrows(IllegalArgumentException.class, () -> restored.restore(Map.of(
+                    "__blockedWorkflowTools", List.of("a"), "__supervisorContinuation", invalid)), field);
+            assertEquals(0, restored.planCount());
+            assertNotNull(restored.approvedStepError("a"));
+        });
     }
 
     @Test
@@ -257,9 +339,13 @@ class SupervisorExecutionPlanStateTest {
         Map<String, Object> recorded = new LinkedHashMap<>(plan("a", "b"));
         recorded.put("steps", steps);
         recorded.put("planNo", 2);
-        state.restore(Map.of("__blockedWorkflowTools", List.of("c"), "__supervisorContinuation", Map.of(
+        recorded.put("kind", "REPLAN");
+        state.restore(Map.of("__blockedWorkflowTools", List.of("a", "c"), "__supervisorContinuation", Map.of(
+                "continuationSchemaVersion", 4, "blockedWorkflowToolNames", List.of("a", "c"),
                 "planNo", 2, "recordedPlan", recorded, "plannedWorkflowToolNames", List.of("a", "b"),
-                "plannedWorkflowCursor", 1, "completedWorkflowToolNames", List.of("a"))));
+                "plannedWorkflowCursor", 1, "completedWorkflowToolNames", List.of("a"),
+                "completedPlanPositions", List.of(0),
+                "executionCallCounts", Map.of("workflow", 2, "a2a", 0, "managed", 0, "handoff", 0))));
         steps.clear();
         assertEquals(List.of("resume"), state.snapshot().recordedPlan().get("steps"));
         assertTrue(state.isCompleted("a"));

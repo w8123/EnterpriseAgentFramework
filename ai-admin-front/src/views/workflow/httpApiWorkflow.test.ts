@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { HttpApiConnection, HttpApiDetail, HttpApiSummary } from '@/types/httpApi'
 import type { ToolNodeConfig } from '@/types/studio'
 import type { CanvasSnapshot } from '@/types/studio'
-import type { AgentForm, WorkflowCanvasSource } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import { canvasToDefinition, definitionToCanvas } from '@/utils/studio'
 import { applyHttpApiSelection, httpApiInputTargets, httpApiOutputFields,
   httpApiOutputPorts, httpApiReadinessReason } from './httpApiWorkflow'
@@ -68,13 +68,33 @@ describe('Workflow HTTP API author contract', () => {
       ...writeDetail.acceptedContract!, sideEffect: 'READ_ONLY',
     } }, connection, scope)).toContain('WRITE')
     const market = { ...writeSummary, sourceKinds: ['API_MARKET_OPERATION'] }
-    expect(httpApiReadinessReason(market, { ...writeDetail, summary: market }, connection, scope)).toContain('市场 WRITE')
+    expect(httpApiReadinessReason(market, { ...writeDetail, summary: market }, connection, scope)).toContain('不支持该 HTTP API 来源')
     for (const field of [{ type: 'array' }, { type: 'object' }, { type: 'string', nullable: true }]) {
       expect(httpApiReadinessReason(writeSummary, { ...writeDetail, acceptedContract: {
         ...writeDetail.acceptedContract!, requestBody: { ...writeDetail.acceptedContract!.requestBody!, schema: {
           type: 'object', properties: { note: field },
         } },
       } }, connection, scope)).toContain('不支持')
+    }
+  })
+
+  it('rejects retired market projections and unknown sources before selection, including GET', () => {
+    for (const invalid of [
+      { ...summary, sourceKinds: ['API_MARKET_OPERATION'] },
+      { ...summary, sourceKinds: ['MANUAL', 'UNKNOWN'] },
+      { ...summary, sourceKinds: [] },
+      { ...summary, qualifiedName: 'http-api:erp:dev:market:' + HASH },
+    ]) {
+      const invalidDetail = { ...detail, summary: invalid }
+      expect(httpApiReadinessReason(invalid, invalidDetail, connection, scope)).toContain('来源')
+      expect(httpApiReadinessReason(summary, invalidDetail, connection, scope)).toContain('来源')
+      const config: ToolNodeConfig = { inputMapping: {} }
+      expect(() => applyHttpApiSelection(config, invalidDetail)).toThrow('来源')
+      expect(config).toEqual({ inputMapping: {} })
+    }
+    for (const kind of ['STARTER_MVC', 'OPENAPI_SCAN', 'MANUAL']) {
+      const supported = { ...summary, sourceKinds: [kind] }
+      expect(httpApiReadinessReason(supported, { ...detail, summary: supported }, connection, scope)).toBe('')
     }
   })
 
@@ -114,12 +134,12 @@ describe('Workflow HTTP API author contract', () => {
     const config: ToolNodeConfig = { ref: 'legacy', qualifiedName: 'legacy', projectCode: 'orders',
       credentialRef: 'old-credential', inputMapping: { unrelated: 'lastOutput' },
       runtimeConfigExtras: { contractHash: HASH, origin: 'https://old.invalid' },
-      nestedConfigExtras: { definitionId: 3 }, }
+    }
     applyHttpApiSelection(config, detail)
     expect(config).toMatchObject({ ref: REF, qualifiedName: REF, projectCode: 'orders',
       httpApiAssetId: 41, credentialRef: '', inputMapping: {
         'pathParams.orderId': '', 'queryParams.expanded': '',
-      }, runtimeConfigExtras: {}, nestedConfigExtras: {} })
+      }, runtimeConfigExtras: {} })
     const wire = JSON.stringify(config)
     expect(wire).not.toContain(HASH)
     expect(wire).not.toContain('old.invalid')
@@ -138,8 +158,8 @@ describe('Workflow HTTP API author contract', () => {
       position: { x: 0, y: 0 }, data: { label: 'GET /orders/{orderId}', kind: 'tool', configVersion: 2,
         outputAlias: 'order', inputs: [], outputs: httpApiOutputPorts('order', detail.acceptedContract),
         toolConfig: config } }], edges: [] }
-    const base = { projectId: 7, projectCode: 'orders', graphSpec: { schemaVersion: 2,
-      entryNodeId: 'api-node', exitNodeIds: ['api-node'], nodes: [], edges: [] } } as unknown as AgentForm
+    const base = { graphSpec: { schemaVersion: 2,
+      entryNodeId: 'api-node', exitNodeIds: ['api-node'], nodes: [], edges: [] } } satisfies WorkflowCanvasSource
     const saved = canvasToDefinition(base, snapshot)
     const node = saved.graphSpec!.nodes[0]
     expect(node.type).toBe('TOOL')
@@ -151,7 +171,7 @@ describe('Workflow HTTP API author contract', () => {
     expect(wire).not.toContain(HASH)
     expect(wire).not.toContain('https://')
     expect(wire).not.toContain('definitionId')
-    const reopened = definitionToCanvas(saved as unknown as WorkflowCanvasSource)
+    const reopened = definitionToCanvas(saved)
     const again = canvasToDefinition(base, reopened).graphSpec!.nodes[0]
     expect(again.ref).toMatchObject(node.ref!)
     expect(again.config).toMatchObject({ httpApiAssetId: 41,

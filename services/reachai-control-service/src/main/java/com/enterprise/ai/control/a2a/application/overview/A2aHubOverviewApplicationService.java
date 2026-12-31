@@ -18,15 +18,15 @@ public class A2aHubOverviewApplicationService {
     public A2aHubOverviewView overview() {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDateTime since = now.minusHours(24);
-        A2aHubOverviewReader.Snapshot snapshot = reader.read(since, now.plusDays(30));
+        A2aHubOverviewReader.Snapshot snapshot = reader.read(since, now, now.plusDays(30));
 
         List<A2aHubOverviewView.AttentionItem> attention = new ArrayList<>();
         addAttention(attention, "REMOTE_AGENT_QUARANTINED", "CRITICAL",
-                snapshot.quarantinedRemoteAgents(), "/a2a-hub/remote-agents?status=QUARANTINED");
+                snapshot.quarantinedRemoteAgents(), "/a2a-hub/remote-agents");
         addAttention(attention, "CREDENTIAL_EXPIRING", "WARNING",
-                snapshot.expiringCredentials(), "/a2a-hub/trust?filter=EXPIRING");
+                snapshot.expiringCredentials(), "/a2a-hub/trust");
         addAttention(attention, "CONFORMANCE_FAILED", "CRITICAL",
-                snapshot.failedConformanceRuns(), "/a2a-hub/developer?status=FAILED");
+                snapshot.failedConformanceRuns(), "/a2a-hub/publications");
         addAttention(attention, "TASK_AUTH_REQUIRED", "WARNING",
                 snapshot.authRequiredTasks(), "/a2a-hub/tasks?state=TASK_STATE_AUTH_REQUIRED");
         addAttention(attention, "TASK_INPUT_REQUIRED", "INFO",
@@ -56,9 +56,7 @@ public class A2aHubOverviewApplicationService {
                         snapshot.transportRequests(),
                         snapshot.successfulTransportRequests(),
                         percentage(snapshot.successfulTransportRequests(), snapshot.transportRequests()),
-                        snapshot.averageTransportLatencyMs(),
-                        null,
-                        "P95_PENDING_TIME_SERIES"),
+                        snapshot.averageTransportLatencyMs()),
                 new A2aHubOverviewView.GovernanceSummary(
                         snapshot.expiringCredentials(),
                         snapshot.failedConformanceRuns()),

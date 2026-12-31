@@ -93,7 +93,7 @@ class RuntimeEvalJsonSupport {
         return result;
     }
 
-    private JsonNode sort(JsonNode node) {
+    JsonNode sort(JsonNode node) {
         if (node == null || node.isNull() || node.isValueNode()) {
             return node;
         }

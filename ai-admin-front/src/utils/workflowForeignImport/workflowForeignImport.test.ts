@@ -22,6 +22,58 @@ function graph(result: NonNullable<ReturnType<typeof convertForeignWorkflow>>) {
 describe('Dify DSL import', () => {
   const result = convertForeignWorkflow(fixture('dify-chatflow.yml'), 'kefu.yml')!
 
+  function importAssigner(data: Record<string, unknown>) {
+    const converted = convertDifyDsl({
+      workflow: { graph: { nodes: [
+        { id: 's', data: { type: 'start', title: '开始' } },
+        { id: 'a', data: { type: 'assigner', title: '更新状态', ...data } },
+      ], edges: [{ source: 's', target: 'a' }] } },
+    })
+    return graph(converted).byName('更新状态').config
+  }
+
+  it('keeps all ordered Dify sets including repeated targets, reads and JSON values', () => {
+    const config = importAssigner({ items: [
+      { variable_selector: ['conversation', 'n'], operation: 'over-write', input_type: 'constant', value: 0 },
+      { variable_selector: ['conversation', 'previous'], operation: 'overwrite', input_type: 'variable', value: ['conversation', 'n'] },
+      { variable_selector: ['conversation', 'n'], operation: 'set', input_type: 'constant', value: [false, null] },
+    ] })
+    expect(config).not.toHaveProperty('assignments')
+    expect(config.operations).toEqual([
+      { target: 'conversation.n', operator: 'set', value: 0 },
+      { target: 'conversation.previous', operator: 'set', value: 'conversation.n' },
+      { target: 'conversation.n', operator: 'set', value: [false, null] },
+    ])
+  })
+
+  it('maps Dify arithmetic and supports a single write with input and target selectors', () => {
+    expect(importAssigner({ items: [
+      { variable_selector: ['conversation', 'n'], operation: 'set', input_type: 'constant', value: 1 },
+      { variable_selector: ['conversation', 'n'], operation: 'add', input_type: 'constant', value: '2' },
+      { variable_selector: ['conversation', 'n'], operation: 'subtract', input_type: 'constant', value: '1' },
+    ] }).operations).toEqual([
+      { target: 'conversation.n', operator: 'set', value: 1 },
+      { target: 'conversation.n', operator: 'increment', value: 2 },
+      { target: 'conversation.n', operator: 'decrement', value: 1 },
+    ])
+    expect(importAssigner({ assigned_variable_selector: ['conversation', 'n'],
+      write_mode: 'over-write', input_variable_selector: ['s', 'count'] }).operations)
+      .toEqual([{ target: 'conversation.n', operator: 'set', value: 'params.count' }])
+  })
+
+  it.each([
+    { items: 'broken' }, { items: [] }, { items: [null] },
+    { items: [{ variable_selector: [], operation: 'clear' }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: 'unknown', input_type: 'constant', value: 1 }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: 'set', input_type: 'variable', value: [] }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: '+=', input_type: 'constant', value: false }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: 'set', input_type: 'constant' }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: 'clear' }, { operation: 'set', value: ['s', 'count'] }] },
+    { items: [{ variable_selector: ['conversation', 'n'], operation: 'clear' }], assigned_variable_selector: ['conversation', 'n'] },
+  ])('refuses invalid Dify writes without dropping or replacing a step %#', data => {
+    expect(() => importAssigner(data)).toThrow(/VARIABLE_ASSIGN/)
+  })
+
   it('builds a GraphSpec v2 draft with the app name', () => {
     expect(result.name).toBe('客服助手')
     expect(result.report.sourceLabel).toBe('Dify Chatflow')
@@ -99,11 +151,32 @@ describe('Dify DSL import', () => {
     expect(out(ifNode.id).map((edge) => edge.condition).sort()).toEqual(['else', 'route:true'])
   })
 
-  it('serializes the parallel branches and never imports secrets', () => {
+  it('rejects oversized fan-out without discarding or reordering branches', () => {
+    const many = Array.from({ length: 9 }, (_, index) => String(index))
+    expect(() => convertDifyDsl({ workflow: { graph: {
+      nodes: [{ id: 's', data: { type: 'start' } }, ...many.map(id => ({ id, data: { type: 'end' } }))],
+      edges: many.map(target => ({ source: 's', target })),
+    } } })).toThrow('并行分支')
+  })
+
+  it('preserves ordered messages and rejects unrepresentable roles', () => {
+    const convert = (roles: string[]) => convertDifyDsl({ workflow: { graph: {
+      nodes: [{ id: 's', data: { type: 'start' } }, { id: 'a', data: { type: 'llm', title: '多轮',
+        prompt_template: roles.map((role, i) => ({ role, text: 'T' + i })) } }],
+      edges: [{ source: 's', target: 'a' }],
+    } } })
+    const roles = ['system', 'user', 'assistant', 'user']
+    expect(graph(convert(roles)).byName('多轮').config.messages)
+      .toMatchObject(roles.map((role, i) => ({ role, content: 'T' + i })))
+    expect(() => convert(['tool'])).toThrow('提示词角色')
+  })
+
+  it('keeps parallel branches and never imports secrets', () => {
     const { byName, out } = graph(result)
     const http = byName('查订单')
-    expect(out(http.id)).toHaveLength(1)
-    expect(result.report.remarks.join()).toContain('依次执行')
+    expect(out(http.id).map(edge => edge.to)).toEqual([byName('整理订单').id, byName('发飞书通知').id])
+    expect(out(byName('整理订单').id).map(edge => edge.to)).toEqual([byName('汇总').id])
+    expect(result.report.remarks.join()).not.toContain('依次执行')
     expect(JSON.stringify(result.graphSpec)).not.toContain('secret-should-not-import')
     const tool = byName('发飞书通知')
     expect(out(tool.id).map((edge) => edge.to)).toEqual([byName('汇总').id])
@@ -201,7 +274,7 @@ describe('Dify DSL import', () => {
     expect(llm.config.contextVariables).toEqual(['params.items'])
     expect(llm.config.outputSchema).toEqual([
       { name: 'risk', type: 'string', required: true, description: '风险等级' },
-      { name: 'score', type: 'number', required: false, description: '风险分数' },
+      { name: 'score', type: 'integer', required: false, description: '风险分数' },
     ])
 
     const assign = byName('更新状态')
@@ -424,6 +497,29 @@ describe('n8n import', () => {
     expect(JSON.stringify(ifNode.config)).toContain(`nodeOutput.${set.id}.priority`)
     expect(JSON.stringify(byName('Respond').config)).toContain(`nodeOutput.${byName('Create Issue').id}.parsedBody.key`)
     expect(JSON.stringify(byName('Slack').config)).toContain(`nodeOutput.${byName('AI Agent').id}`)
+  })
+
+  it('uses filtered items downstream and preserves n8n message roles', () => {
+    const nodes = [
+      { name: 'Start', type: 'n8n-nodes-base.manualTrigger', parameters: {} },
+      { name: 'Filter', type: 'n8n-nodes-base.filter', parameters: {} },
+      { name: 'Limit', type: 'n8n-nodes-base.limit', parameters: { maxItems: 1 } },
+      { name: 'Chat', type: '@n8n/n8n-nodes-langchain.chainLlm', parameters: {
+        messages: { messageValues: [
+          { type: 'SystemMessagePromptTemplate', message: 'S' },
+          { type: 'HumanMessagePromptTemplate', message: 'U' },
+          { type: 'AIMessagePromptTemplate', message: 'A' },
+        ] }, text: 'Q',
+      } },
+    ].map((node, i) => ({ ...node, id: String(i), typeVersion: 1, position: [i * 200, 0] }))
+    const connections = Object.fromEntries(nodes.slice(1).map((node, i) =>
+      [nodes[i].name, { main: [[{ node: node.name, type: 'main', index: 0 }]] }]))
+    const { byName } = graph(convertForeignWorkflow(JSON.stringify({ nodes, connections }), 'filtered.json')!)
+    expect(byName('Limit').config.source).toBe('nodeOutput.' + byName('Filter').id + '.items')
+    expect(byName('Chat').config.messages).toMatchObject([
+      { role: 'system', content: 'S' }, { role: 'user', content: 'U' },
+      { role: 'assistant', content: 'A' }, { role: 'user', content: 'Q' },
+    ])
   })
 
   it('bridges the no-op and maps if outputs', () => {

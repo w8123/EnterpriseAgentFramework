@@ -1,20 +1,22 @@
 import { adaptEmbedEvent, expandEmbedAdapted } from '../core/adapters/adaptEmbedEvent'
 import type { ConversationEventEnvelope } from '../core/conversationEvents'
-import { createEvent } from '../core/conversationEvents'
+import { createEvent, isTerminalTurn, unconfirmedTurn } from '../core/conversationEvents'
 import type { ConversationSnapshot, ConversationTurnInput } from '../core/conversationTypes'
 import { parseSseStream, isAbortError } from '../core/parseSseStream'
 import { createAttemptIdempotencyKey } from '../core/buildInteractionIdempotencyKey'
 import { canFallbackFromStreamFailure } from '../core/streamFallbackPolicy'
-import { isBlockingUiRequest, isCardOnlyUiRequest } from '../core/normalizeUiRequest'
+import { isCardOnlyUiRequest, normalizeUiRequest } from '../core/normalizeUiRequest'
 import type { ApprovalStatusView, ConversationTransport } from './transportTypes'
 
+import { agentUiCapabilities } from '../renderers/a2ui'
+
 export interface EmbedTransportOptions {
+  resultKeys?: string[]
   apiBase: string
   tokenProvider: () => string
   getSessionId: () => string | undefined
   getOfficeFileIds?: () => string[] | undefined
   setSessionId: (sessionId: string | undefined) => void
-  getContext?: () => Record<string, unknown> | undefined
   getPageObservation?: () => object | undefined
   createSessionPayload?: () => Record<string, unknown>
   onUnauthorized?: () => Promise<string | void>
@@ -29,9 +31,13 @@ export interface EmbedTransportOptions {
   fetchImpl?: typeof fetch
   /** Explicitly allow the host to restore server-authorized message history. */
   restoreHistory?: boolean
+  /** A transferred portal tab must never retry a rejected turn in a new conversation. */
+  strictSession?: boolean
 }
 
-export function createEmbedTransport(options: EmbedTransportOptions): ConversationTransport {
+export function createEmbedTransport(options: EmbedTransportOptions): ConversationTransport & {
+  ensureSession(signal?: AbortSignal): Promise<string>
+} {
   const fetchImpl = options.fetchImpl || fetch
   const preferStream = options.preferStream !== false
   let disposed = false
@@ -73,8 +79,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
   }
 
   function unconfirmed(sessionId: string): ConversationEventEnvelope {
-    const message = '操作结果尚未确认，请先核对业务记录，避免重复提交。'
-    return createEvent('turn.failed', { code: 'EMBED_OUTCOME_UNCONFIRMED', message }, { sessionId })
+    return unconfirmedTurn(sessionId, 'EMBED_OUTCOME_UNCONFIRMED')
   }
 
   async function executionFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response | null> {
@@ -90,8 +95,8 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     const payload: unknown = await response.json().catch(() => null)
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
     const envelope = payload as Record<string, unknown>
-    if (typeof envelope.code === 'number' && envelope.code !== 200) return null
-    const data = 'data' in envelope ? envelope.data : envelope
+    if (envelope.code !== 200) return null
+    const data = envelope.data
     if (!data || typeof data !== 'object' || Array.isArray(data)) return null
     const result = data as Record<string, unknown>
     return 'answer' in result || 'uiRequest' in result ? result : null
@@ -110,15 +115,15 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
         const sessionsPath = options.sessionsPath || '/chat/sessions'
         const response = await authorizedFetch(resolveUrl(sessionsPath), {
           method: 'POST',
-          body: JSON.stringify(options.createSessionPayload?.() || { context: options.getContext?.() }),
+          body: JSON.stringify(options.createSessionPayload?.() || {}),
         }, signal)
 
         if (!response.ok) {
           throw httpError('Embed session create failed', response.status)
         }
         const payload = await response.json().catch(() => ({})) as Record<string, unknown>
-        const data = (payload.data && typeof payload.data === 'object' ? payload.data : payload) as Record<string, unknown>
-        const sessionId = data.sessionId ? String(data.sessionId) : (data.id ? String(data.id) : undefined)
+        const data = payload?.code === 200 ? payload.data as Record<string, unknown> | undefined : undefined
+        const sessionId = typeof data?.sessionId === 'string' && data.sessionId.trim() ? data.sessionId : undefined
         if (!sessionId) throw new Error('Embed session create returned no sessionId')
         options.setSessionId(sessionId)
         return sessionId
@@ -144,16 +149,15 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     let terminal = false
     try {
       for await (const frame of parseSseStream(response.body, { signal })) {
+        if (terminal) continue
         const adapted = adaptEmbedEvent(frame.event, frame.data, { sessionId })
         for (const event of expandEmbedAdapted(adapted)) {
-          if (['turn.completed', 'turn.waiting', 'turn.failed', 'turn.cancelled'].includes(event.type)) terminal = true
+          if (isTerminalTurn(event.type)) terminal = true
           yield event
         }
       }
     } catch (error) {
       if (isAbortError(error) || signal?.aborted) throw error
-      if (!terminal) yield unconfirmed(sessionId)
-      return
     }
     if (!terminal) yield unconfirmed(sessionId)
   }
@@ -166,30 +170,28 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     if (data.answer && !isCardOnlyUiRequest(data.uiRequest)) {
       yield createEvent('message.delta', { text: String(data.answer) }, { sessionId })
     }
-    const publicMetadata = data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata)
-      ? { ...(data.metadata as Record<string, unknown>) }
-      : undefined
-    if (data.uiRequest) {
-      yield createEvent('ui.requested', { uiRequest: data.uiRequest }, { sessionId })
-      yield createEvent(isBlockingUiRequest(data.uiRequest) ? 'turn.waiting' : 'turn.completed', {
-        answer: data.answer,
-        uiRequest: data.uiRequest,
-        sessionId,
-        result: data,
-        metadata: publicMetadata,
-        intentType: data.intentType,
-        toolCalls: data.toolCalls,
-      }, { sessionId })
-    } else {
-      yield createEvent('turn.completed', {
-        answer: data.answer,
-        sessionId,
-        result: data,
-        metadata: publicMetadata,
-        intentType: data.intentType,
-        toolCalls: data.toolCalls,
-      }, { sessionId })
-    }
+    yield* expandEmbedAdapted(adaptEmbedEvent('message.completed', data, { sessionId }))
+  }
+
+  function messageBody(input: ConversationTurnInput, pageObservation?: object) {
+    const newQuestion = Boolean(input.message)
+    return JSON.stringify({
+      a2uiVersion: '1.0',
+      a2uiCapabilities: agentUiCapabilities(options.resultKeys),
+      message: input.message,
+      modelInstanceId: newQuestion ? input.modelInstanceId : undefined,
+      skipMemory: newQuestion && input.skipMemory === true ? true : undefined,
+      managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
+      officeFileIds: options.getOfficeFileIds?.(),
+      pageObservation,
+    })
+  }
+
+  async function modelFailure(response: Response, sessionId: string) {
+    const failure = await response.json().catch(() => null)
+    const code = failure?.data?.metadata?.code
+    if (code !== 'AGENT_MODEL_UNAVAILABLE') return null
+    return adaptEmbedEvent('error', { code, message: '当前模型不可用，请核对可用模型后重新发送。' }, { sessionId })
   }
 
   async function* startTurnJson(
@@ -203,23 +205,19 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
       || `/chat/sessions/${encodeURIComponent(sessionId)}/messages`
     const response = await executionFetch(resolveUrl(path), {
       method: 'POST',
-      body: JSON.stringify({
-        message: input.message,
-        managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
-        officeFileIds: options.getOfficeFileIds?.(),
-        pageObservation,
-        context: options.getContext?.(),
-        interactionId: input.interactionId,
-        uiSubmit: input.uiSubmit,
-      }),
+      body: messageBody(input, pageObservation),
     }, signal)
     if (!response) { yield unconfirmed(sessionId); return }
-    if (response.status === 401 && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
+    if (response.status === 401 && !options.strictSession && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
       const nextSessionId = await recreateSession(signal)
       yield* startTurnJson(nextSessionId, input, signal, false)
       return
     }
     if (!response.ok) {
+      if (response.status === 422) {
+        const failure = await modelFailure(response, sessionId)
+        if (failure) { yield* expandEmbedAdapted(failure); return }
+      }
       if (response.status >= 500) { yield unconfirmed(sessionId); return }
       throw httpError('Embed message failed', response.status)
     }
@@ -240,19 +238,11 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     const response = await executionFetch(resolveUrl(path), {
       method: 'POST',
       headers: { Accept: 'text/event-stream' },
-      body: JSON.stringify({
-        message: input.message,
-        managedExecutorRequested: input.managedExecutorRequested === true ? true : undefined,
-        officeFileIds: options.getOfficeFileIds?.(),
-        pageObservation,
-        context: options.getContext?.(),
-        interactionId: input.interactionId,
-        uiSubmit: input.uiSubmit,
-      }),
+      body: messageBody(input, pageObservation),
     }, signal)
     if (!response) { yield unconfirmed(sessionId); return }
 
-    if (response.status === 401 && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
+    if (response.status === 401 && !options.strictSession && allowSessionRecovery && options.getOfficeFileIds?.() === undefined) {
       const nextSessionId = await recreateSession(signal)
       yield* startTurnStream(nextSessionId, input, signal, false)
       return
@@ -260,6 +250,10 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
 
     const contentType = response.headers.get('content-type') || ''
     if (!response.ok || !response.body || !contentType.includes('text/event-stream')) {
+      if (response.status === 422) {
+        const failure = await modelFailure(response, sessionId)
+        if (failure) { yield* expandEmbedAdapted(failure); return }
+      }
       if (canFallbackFromStreamFailure({
         status: response.status,
         bytesOrEventsConsumed: false,
@@ -281,6 +275,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     signal?: AbortSignal,
   ): AsyncIterable<ConversationEventEnvelope> {
     if (disposed) return
+    if (input.interactionId || input.uiSubmit) throw new Error('Use resumeInteraction to submit an Embed interaction')
 
     const controller = new AbortController()
     abortControllers.add(controller)
@@ -326,10 +321,10 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     const response = await executionFetch(resolveUrl(jsonPath), {
       method: 'POST',
       body: JSON.stringify({
+        a2uiVersion: '1.0',
         action,
         values,
         idempotencyKey,
-        context: options.getContext?.(),
       }),
     }, signal)
 
@@ -337,6 +332,15 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
 
     if (!response.ok) {
       if (response.status >= 500) { yield unconfirmed(sessionId); return }
+      if (response.status === 400 || response.status === 410 || response.status === 422) {
+        const failure = await response.json().catch(() => null)
+        const code = failure?.data?.metadata?.code
+        if (code === 'AGENT_INPUT_INVALID' || code === 'AGENT_INPUT_EXPIRED'
+          || code === 'AGENT_INPUT_QUERY_FAILED' || code === 'AGENT_INPUT_RESUME_FAILED') {
+          yield* expandEmbedAdapted(adaptEmbedEvent('error', { code, message: failure?.message }, { sessionId }))
+          return
+        }
+      }
       throw httpError('Embed interaction submit failed', response.status)
     }
 
@@ -391,10 +395,10 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
           method: 'POST',
           headers: { Accept: 'text/event-stream' },
           body: JSON.stringify({
+            a2uiVersion: '1.0',
             action,
             values,
             idempotencyKey,
-            context: options.getContext?.(),
           }),
         }, localSignal)
 
@@ -458,8 +462,8 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     try {
       const response = await authorizedFetch(resolveUrl(path), { method: 'GET' })
       if (!response.ok) return null
-      const payload = await response.json() as { data?: ApprovalStatusView } & Partial<ApprovalStatusView>
-      const view = (payload && typeof payload === 'object' && 'data' in payload ? payload.data : payload) as ApprovalStatusView | undefined
+      const payload = await response.json() as { code?: number; data?: ApprovalStatusView }
+      const view = payload?.code === 200 ? payload.data : undefined
       return view && typeof view.status === 'string' ? view : null
     } catch {
       return null
@@ -480,7 +484,7 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
     startTurn,
     resumeInteraction,
     async restoreSession(): Promise<ConversationSnapshot | null> {
-      if (disposed || !options.restoreHistory) return null
+      if (disposed || !options.restoreHistory || options.tokenProvider().startsWith('hosted.')) return null
       const sessionId = options.getSessionId()
       if (!sessionId) return null
       const controller = new AbortController()
@@ -489,51 +493,74 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
         let cursor: string | undefined
         let epoch: string | undefined
         let complete = false
+        let pending: ReturnType<typeof normalizeUiRequest> = null
         let messages: ConversationSnapshot['messages'] = []
         for (let page = 0; page < 100; page += 1) {
-          const suffix = `${cursor ? `&beforeId=${encodeURIComponent(cursor)}` : ''}`
+          const suffix = `${cursor ? `&beforeId=${encodeURIComponent(cursor)}` : '&a2uiVersion=1.0'}`
             + `${epoch ? `&expectedEpoch=${encodeURIComponent(epoch)}` : ''}`
           const response = await authorizedFetch(resolveUrl(
             `/chat/sessions/${encodeURIComponent(sessionId)}/history?limit=100${suffix}`,
           ), { method: 'GET' }, controller.signal)
           if (!response.ok) throw httpError('Embed history restore failed', response.status)
           const envelope = await response.json()
-          if (envelope?.code && envelope.code !== 200 && envelope.code !== 0) {
+          if (envelope?.code !== 200) {
             throw new Error('Embed history restore failed')
           }
           const pageEpoch = envelope?.data?.epoch
           if (typeof pageEpoch !== 'string' || !/^[1-9]\d*$/.test(pageEpoch)
               || (epoch && epoch !== pageEpoch)) throw new Error('Embed history changed during restore')
           epoch = pageEpoch
+          // Only the authenticated first page can re-open a live interaction.
+          // Never parse historical chat text or replay decisions from earlier pages.
+          if (page === 0) {
+            const candidate = normalizeUiRequest(envelope?.data?.pendingUiRequest)
+            if (candidate?.component === 'a2ui' && candidate.type === 'AGENT_INPUT'
+              && candidate.behavior?.blocking === true && /^aui_[0-9a-f]{32}$/.test(candidate.interactionId)) {
+              pending = candidate
+            }
+          }
           const rows: unknown = envelope?.data?.messages
           if (!Array.isArray(rows) || rows.length > 100) throw new Error('Invalid Embed history response')
           const pageMessages: ConversationSnapshot['messages'] = rows.map((row: unknown) => {
           if (!row || typeof row !== 'object') throw new Error('Invalid Embed history message')
           const item = row as Record<string, unknown>
           if ((item.role !== 'user' && item.role !== 'assistant') || typeof item.text !== 'string'
-              || (typeof item.id !== 'string' && (typeof item.id !== 'number' || !Number.isSafeInteger(item.id)))
-              || !/^[1-9]\d*$/.test(String(item.id)) || typeof item.createdAt !== 'string') {
+              || typeof item.id !== 'string'
+              || !/^[1-9]\d*$/.test(item.id) || typeof item.createdAt !== 'string') {
             throw new Error('Invalid Embed history message')
           }
           return {
-            id: `history-${String(item.id)}`,
+            id: `history-${item.id}`,
             role: item.role,
             status: 'completed',
             createdAt: item.createdAt,
-            blocks: [{ id: `history-text-${String(item.id)}`, type: 'text', text: item.text, status: 'completed' }],
+            blocks: [{ id: `history-text-${item.id}`, type: 'text', text: item.text, status: 'completed' }],
           }
           })
           messages = [...pageMessages, ...messages]
           const next = envelope?.data?.nextBeforeId
           if (next == null) { complete = true; break }
-          if (typeof next === 'number' && !Number.isSafeInteger(next)) throw new Error('Invalid Embed history cursor')
-          const nextCursor = String(next)
+          if (typeof next !== 'string') throw new Error('Invalid Embed history cursor')
+          const nextCursor = next
           if (!/^[1-9]\d*$/.test(nextCursor) || (cursor && BigInt(nextCursor) >= BigInt(cursor))) {
             throw new Error('Invalid Embed history cursor')
           }
           cursor = nextCursor
         }
         if (!complete) throw new Error('Embed history exceeds the restore limit')
+        if (pending) {
+          const last = messages[messages.length - 1]
+          const block = {
+            id: `pending-${pending.interactionId}`, type: 'interaction' as const,
+            request: pending, state: 'waiting' as const,
+          }
+          if (last?.role === 'assistant') last.blocks.push(block)
+          else messages.push({
+            id: `history-${pending.interactionId}`, role: 'assistant', status: 'completed',
+            createdAt: new Date().toISOString(), blocks: [block],
+          })
+          return { sessionId, turnStatus: 'waiting', messages }
+        }
         return { sessionId, turnStatus: 'idle', messages }
       } finally {
         abortControllers.delete(controller)
@@ -567,5 +594,5 @@ export function createEmbedTransport(options: EmbedTransportOptions): Conversati
       for (const controller of abortControllers) controller.abort()
       abortControllers.clear()
     },
-  } as ConversationTransport & { ensureSession: typeof ensureSession }
+  }
 }

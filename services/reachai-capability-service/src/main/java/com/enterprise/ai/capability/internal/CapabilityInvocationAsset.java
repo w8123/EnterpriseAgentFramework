@@ -13,6 +13,7 @@ public record CapabilityInvocationAsset(
 ) {
 
     public enum Source {
-        BUSINESS_METHOD
+        BUSINESS_METHOD,
+        STARTER_MVC_HTTP_API
     }
 }

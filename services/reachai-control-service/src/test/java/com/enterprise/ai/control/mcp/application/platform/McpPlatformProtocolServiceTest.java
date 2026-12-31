@@ -85,12 +85,145 @@ class McpPlatformProtocolServiceTest {
         }
     }
 
+    @Test void moduleCatalogRequiresReadEvenForWriteOnlyConnections() {
+        var fixture = fixture();
+        var writeOnly = identity("platform:write");
+        var get = "reachai_project_business_resources_get";
+        var writes = List.of("reachai_project_business_module_create", "reachai_project_business_module_update",
+                "reachai_project_business_resources_assign");
+        var writeOnlyCatalog = fixture.catalog(writeOnly);
+        var readerCatalog = fixture.catalog(identity("platform:read"));
+        var managerCatalog = fixture.catalog(identity("platform:read", "platform:write"));
+        assertTrue(writeOnlyCatalog.stream().noneMatch(tool -> get.equals(tool.get("name"))));
+        assertTrue(readerCatalog.stream().anyMatch(tool -> get.equals(tool.get("name"))));
+        for (var write : writes) {
+            assertTrue(writeOnlyCatalog.stream().noneMatch(tool -> write.equals(tool.get("name"))));
+            assertTrue(readerCatalog.stream().noneMatch(tool -> write.equals(tool.get("name"))));
+            assertTrue(managerCatalog.stream().anyMatch(tool -> write.equals(tool.get("name"))));
+            var denied = assertThrows(McpDomainException.class,
+                    () -> fixture.write(writeOnly, write, Map.of("projectCode", "orders")));
+            assertEquals("MCP_TOOL_ACL_DENIED", denied.code());
+        }
+    }
+
+    @Test void manualPageRegistrationForwardsTheExactTargetAndRequiresProjectReadAndWrite() {
+        var fixture = fixture();
+        String tool = "reachai_page_workbench_page_create";
+        var definition = McpPlatformIntegrationCodingTools.TOOLS.stream()
+                .filter(entry -> entry.name().equals(tool)).findFirst().orElseThrow();
+        assertTrue(definition.properties().keySet().containsAll(List.of("expectedPageId", "primaryModuleKey")));
+        assertTrue(definition.required().contains("projectId"));
+        assertEquals(McpPlatformWriteEffect.IMMEDIATE, McpPlatformWriteEffect.of(tool));
+        var actor = identity("platform:read", "platform:write");
+        var args = new java.util.LinkedHashMap<String, Object>(Map.of("projectCode", "orders", "projectId", 7L,
+                "name", "订单列表", "pageKey", "order", "primaryModuleKey", "m_" + "1".repeat(32)));
+        for (var role : List.of("platform:read", "platform:write")) {
+            var denied = assertThrows(McpDomainException.class, () -> fixture.write(identity(role), tool, args));
+            assertEquals("MCP_TOOL_ACL_DENIED", denied.code());
+        }
+        var operation = com.enterprise.ai.control.mcp.application.port.McpPlatformProjectPagesPort.Write.CREATE_PAGE;
+        doReturn(ResponseEntity.ok(Map.of("id", 13))).when(fixture.service.projectPages)
+                .write(eq(actor), eq("orders"), eq(operation), eq(null), any());
+        assertTrue(fixture.write(actor, tool, args).success());
+        verify(fixture.service.projectPages).write(actor, "orders", operation, null,
+                Map.of("projectId", 7L, "name", "订单列表", "pageKey", "order", "primaryModuleKey", args.get("primaryModuleKey")));
+        args.put("expectedPageId", 13L);
+        assertInvalid(fixture.write(actor, tool, args));
+        args.remove("primaryModuleKey");
+        args.put("actions", List.of(Map.of("actionKey", "showSummary", "title", "查看摘要")));
+        assertTrue(fixture.write(actor, tool, args).success());
+        verify(fixture.service.projectPages).write(actor, "orders", operation, null,
+                Map.of("projectId", 7L, "name", "订单列表", "pageKey", "order", "expectedPageId", 13L, "actions", args.get("actions")));
+    }
+
+    @Test void businessModulesUseReadAndDirectWriteGatewaysWithoutAllowingLifecycleChanges() {
+        var fixture = fixture();
+        var port = fixture.service.businessResources;
+        var actor = identity("platform:read", "platform:write");
+        var reader = identity("platform:read");
+        var query = Map.<String, Object>of("projectCode", "orders");
+        var get = "reachai_project_business_resources_get";
+        var update = "reachai_project_business_module_update";
+        var entry = Map.<String, Object>of("projectCode", "orders", "moduleKey", "m_" + "1".repeat(32),
+                "name", "履约", "description", "", "expectedRevision", 1);
+        doReturn(ResponseEntity.ok(Map.of("modules", List.of()))).when(port).invoke(any(), eq("orders"), any(), any());
+        assertTrue(fixture.read(reader, get, query).success());
+        for (String write : List.of(update, "reachai_project_business_module_create", "reachai_project_business_resources_assign")) {
+            assertEquals(McpPlatformWriteEffect.IMMEDIATE, McpPlatformWriteEffect.of(write));
+            assertTrue(McpPlatformGatewayTools.modulesOf(write).containsAll(List.of("project_onboarding", "capability_api")));
+            assertThrows(McpDomainException.class, () -> fixture.write(reader, write, query));
+            assertEquals("MCP_GATEWAY_EXECUTOR_MISMATCH", fixture.read(actor, write, query).errorCode());
+        }
+        var forged = new java.util.LinkedHashMap<>(entry);
+        forged.put("status", "ARCHIVED");
+        assertInvalid(fixture.write(actor, update, forged));
+        assertTrue(fixture.write(actor, update, entry).success());
+        verify(port).invoke(actor.session(), "orders",
+                com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessResourcesPort.Operation.UPDATE, entry);
+        assertFalse(McpPlatformIntegrationCodingTools.supports("reachai_project_business_module_archive"));
+    }
+
+    @Test void projectSemanticsUsesExistingGatewaysAndNeverAcceptsConsoleIdentityOrResolutions() {
+        var fixture = fixture();
+        var port = fixture.service.projectSemantics;
+        var actor = identity("platform:read", "platform:write");
+        var reader = identity("platform:read");
+        var get = "reachai_project_semantics_get";
+        var upsert = "reachai_project_semantics_upsert";
+        var query = Map.<String, Object>of("projectCode", "orders", "module", "store");
+        var command = Map.<String, Object>of("projectCode", "orders",
+                "domains", List.of(Map.of("key", "stock", "name", "库存", "status", "CONNECTED", "pageKeys", List.of("list"))),
+                "glossary", List.of(Map.of("key", "status", "term", "库存状态", "category", "STATUS")),
+                "cards", List.of(Map.of("qualifiedName", "orders:stock", "assetKind", "BUSINESS_METHOD",
+                        "termKeys", List.of("status"), "argHints", List.of(Map.of("name", "state", "termKey", "status")),
+                        "usages", List.of(Map.of("key", "empty", "title", "缺货", "fixedArgs", Map.of("state", 0),
+                                "requiredArgs", List.of("month"), "evidence", List.of(Map.of("path", "src/Stock.ts")))),
+                        "pageLocations", List.of(Map.of("pageKey", "list")))));
+        var tool = McpPlatformIntegrationCodingTools.TOOLS.stream().filter(t -> t.name().equals(upsert)).findFirst().orElseThrow();
+        var schema = new com.fasterxml.jackson.databind.ObjectMapper().valueToTree(tool.properties());
+        assertEquals(64, schema.at("/domains/items/properties/pageKeys/maxItems").asInt());
+        assertEquals(150, schema.at("/displayItems/maxItems").asInt());
+        assertEquals("boolean", schema.at("/preview/type").asText());
+        assertTrue(schema.at("/displayItems/items/properties/bindings/items/properties/path").isObject());
+        assertFalse(schema.at("/displayItems/items/properties").has("verified"));
+        var terms = schema.at("/glossary/items/properties");
+        for (var field : List.of("unit", "measureKind", "changeMode", "polarity", "objectKeys", "targetTermKey", "evidence"))
+            assertTrue(terms.has(field), field);
+        assertEquals(64, schema.at("/objects/items/properties/perspectives/items/properties/metricKeys/maxItems").asInt());
+        var fields = schema.at("/cards/items/properties/fieldSemantics/items/properties");
+        assertTrue(tool.description().contains("metricObjectChecks"));
+        assertTrue(terms.at("/objectKeys/items/description").asText().contains("适用范围"));
+        assertTrue(fields.at("/object/description").asText().contains("全局汇总可省略"));
+        assertTrue(fields.at("/scopePath/description").asText().contains("provides"));
+        for (var field : List.of("termKey", "timeGrain", "timeScope", "timeArg", "timePath", "scopePath",
+                "labelPath", "reasonPath", "evidence"))
+            assertTrue(fields.has(field), field);
+        assertEquals(200, schema.at("/cards/items/properties/termKeys/maxItems").asInt());
+        assertEquals("string", schema.at("/cards/items/properties/argHints/items/properties/termKey/type").asText());
+        assertEquals("string", schema.at("/cards/items/properties/pageLocations/items/properties/pageKey/type").asText());
+        var usages = schema.at("/cards/items/properties/usages");
+        assertEquals(64, usages.path("maxItems").asInt());
+        assertEquals("object", usages.at("/items/properties/fixedArgs/type").asText());
+        assertEquals("array", usages.at("/items/properties/requiredArgs/type").asText());
+        assertEquals(1, usages.at("/items/properties/evidence/minItems").asInt());
+        assertEquals(64, schema.at("/cards/items/properties/removeUsageKeys/maxItems").asInt());
+        doReturn(ResponseEntity.ok(Map.of("cardCount", 3))).when(port).get(reader.session(), "orders", query);
+        doReturn(ResponseEntity.ok(Map.of("revision", 5))).when(port).upsert(actor.session(), "orders", command);
+        assertTrue(fixture.read(reader, get, query).success());
+        assertTrue(fixture.write(actor, upsert, command).success());
+        assertEquals(McpPlatformWriteEffect.IMMEDIATE, McpPlatformWriteEffect.of(upsert));
+        assertTrue(McpPlatformGatewayTools.modulesOf(upsert).contains("project_onboarding"));
+        assertThrows(McpDomainException.class, () -> fixture.write(reader, upsert, command));
+        assertEquals("MCP_GATEWAY_EXECUTOR_MISMATCH", fixture.read(actor, upsert, command).errorCode());
+        assertInvalid(fixture.write(actor, upsert, Map.of("projectCode", "orders", "source", "CONSOLE")));
+        assertFalse(McpPlatformIntegrationCodingTools.supports("reachai_project_semantics_resolve"));
+        verify(port).upsert(actor.session(), "orders", command);
+    }
+
     @Test void onboardingToolsDispatchWithTheConnectionAndExposeApprovalRequirement() {
         var fixture = fixture();
-        var enrollment = mock(McpPlatformOnboardingEnrollmentService.class);
-        var onboarding = mock(ProjectOnboardingMcpService.class);
-        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "onboardingEnrollment", enrollment);
-        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "projectOnboarding", onboarding);
+        var enrollment = fixture.service.onboardingEnrollment;
+        var onboarding = fixture.service.projectOnboarding;
         var actor = identity("platform:read", "platform:write");
         var reader = identity("platform:read");
         assertTrue(fixture.catalog(reader).stream().anyMatch(tool -> "reachai_onboarding_resources".equals(tool.get("name"))));
@@ -100,14 +233,14 @@ class McpPlatformProtocolServiceTest {
         String invocation = "00000000-0000-0000-0000-000000000011";
         doReturn(ResponseEntity.ok(Map.of("status", "PENDING"))).when(enrollment).request(
                 actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
-        doReturn(ResponseEntity.ok(Map.of("taskId", "task"))).when(onboarding).start(actor, "orders", "java", "CODEX");
+        doReturn(ResponseEntity.ok(Map.of("taskId", "task"))).when(onboarding).start(actor, "orders", "java", "CODEX", true);
         assertTrue(fixture.request(actor, "reachai_onboarding_enrollment_request",
                 Map.of("projectCode", "orders", "name", "订单系统", "baseUrl", "https://orders.example.com",
                         "sdkLanguage", "java", "invocationId", invocation)).success());
         assertTrue(fixture.write(actor, "reachai_project_onboarding_start",
-                Map.of("projectCode", "orders", "sdkLanguage", "java", "executorProvider", "CODEX")).success());
+                Map.of("projectCode", "orders", "sdkLanguage", "java", "executorProvider", "CODEX", "embedChat", true)).success());
         verify(enrollment).request(actor, "orders", "订单系统", "https://orders.example.com", "java", invocation);
-        verify(onboarding).start(actor, "orders", "java", "CODEX");
+        verify(onboarding).start(actor, "orders", "java", "CODEX", true);
     }
 
     @Test void knowledgeSettingsToolsRequireBothPermissionsAndRejectIdentityOrScopeChanges() {
@@ -199,7 +332,7 @@ class McpPlatformProtocolServiceTest {
         assertInvalid(fixture.read(reader, "reachai_models_list", Map.of("includeArchived", "true")));
         verifyNoInteractions(models, skills);
         doReturn(ResponseEntity.ok(Map.of("items", List.of(), "total", 0))).when(models).list(reader.session(), "orders", "LLM", null, false, 0, 50);
-        doReturn(ResponseEntity.ok(Map.of("id", "m1"))).when(models).get(reader.session(), "m1");
+        doReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "m1")))).when(models).get(reader.session(), "m1");
         doReturn(ResponseEntity.ok(List.of())).when(skills).list(reader.session(), null, null, 0, 50);
         doReturn(ResponseEntity.ok(Map.of())).when(skills).access(reader.session());
         doReturn(ResponseEntity.ok(Map.of())).when(skills).get(reader.session(), 1);
@@ -419,7 +552,7 @@ class McpPlatformProtocolServiceTest {
         Fixture fixture = fixture();
         ConnectionIdentity reader = identity("workflow:read");
         ConnectionIdentity writer = identity("workflow:write");
-        doReturn(ResponseEntity.ok(List.of(Map.of("type", "START"))))
+        doReturn(ResponseEntity.ok(List.of(Map.of("type", "LLM", "runtimeExecutable", true, "publishable", true))))
                 .when(fixture.reads).workflowNodeTypes(reader.session());
         doReturn(ResponseEntity.ok(Map.of("id", "wf-new")))
                 .when(fixture.authoring).createDraft(eq(writer.session()), any());
@@ -557,6 +690,10 @@ class McpPlatformProtocolServiceTest {
                 scoped.session().expiresAt(), scoped.session().roles(), List.of("knowledge:read"),
                 List.of(new PlatformPermissionGrant("knowledge:read", "GLOBAL", "*")));
         var global = new ConnectionIdentity(19L, "CODEX", globalSession);
+        doReturn(ResponseEntity.ok(List.of())).when(fixture.knowledge).businessIndexFailures(globalSession, "orders");
+        assertTrue(fixture.read(global, "reachai_business_index_failures", Map.of("indexCode", "orders")).success());
+        assertThrows(McpDomainException.class, () -> fixture.read(scoped, "reachai_business_index_failures", Map.of("indexCode", "orders")));
+        assertFalse(fixture.catalog(global).stream().anyMatch(t -> "reachai_business_index_retry".equals(t.get("name"))));
         doReturn(ResponseEntity.ok(Map.of("results", List.of())))
                 .when(fixture.knowledge).searchBusinessIndex(eq(globalSession), eq("orders"), any());
         assertTrue(fixture.read(global, "reachai_business_index_search", Map.of(
@@ -597,7 +734,7 @@ class McpPlatformProtocolServiceTest {
     }
 
     @Test
-    void resolvesProjectCodeForApiMarketSelectionAndSdkDiagnostics() {
+    void sdkDiagnosticsResolveProjectsButRetiredProjectSelectionCannotWrite() {
         Fixture f = fixture();
         var actor = identity("platform:read", "platform:write", "agent:read");
         when(f.projects.resolveProjectId(actor.session(), "orders")).thenReturn(java.util.OptionalLong.of(12L));
@@ -606,13 +743,22 @@ class McpPlatformProtocolServiceTest {
         assertTrue(f.read(actor, "reachai_agent_sdk_registration_attempts", project).success());
         verify(f.reads).listAgentSdkRegistrationAttempts(actor.session(), 12L, "orders");
 
+        for (String key : List.of("scanToolId", "query")) {
+            assertThrows(McpDomainException.class, () -> f.service.callInnerTool(actor, "reachai_business_system_rescan",
+                    Map.of("projectId", 12L, key, 9L)));
+        }
+        verifyNoInteractions(f.service.businessSystems);
         var selection = Map.<String, Object>of("projectCode", "orders", "entryKey", "erp.customer");
-        var body = Map.<String, Object>of("projectId", 12L, "projectCode", "orders");
-        doReturn(ResponseEntity.ok(Map.of("id", 2L))).when(f.service.apiMarket).select(actor, "erp.customer", body);
-        assertTrue(f.write(actor, "reachai_api_market_select", selection).success());
-        assertInvalid(f.write(actor, "reachai_api_market_select",
-                Map.of("projectCode", "hidden", "entryKey", "erp.customer")));
-        verify(f.service.apiMarket).select(actor, "erp.customer", body);
+        assertFalse(f.write(actor, "reachai_api_market_select", selection).success());
+        for (String name : List.of("reachai_api_market_integrations", "reachai_api_market_integration_get",
+                "reachai_api_market_integration_disable")) {
+            assertFalse(f.catalog(actor).stream().anyMatch(t -> name.equals(t.get("name"))));
+            assertThrows(McpDomainException.class, () -> f.service.callInnerTool(actor, name, Map.of()));
+        }
+        assertFalse(f.write(actor, "reachai_api_market_integration_disable",
+                Map.of("integrationId", 7L, "status", "DISABLED")).success());
+        assertThrows(IllegalArgumentException.class, () -> McpPlatformWriteEffect.of("reachai_api_market_integration_disable"));
+        verifyNoInteractions(f.service.apiMarket);
     }
 
     @Test
@@ -802,6 +948,13 @@ class McpPlatformProtocolServiceTest {
                 Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "changes", Map.of("projectCode", "other"))));
         assertThrows(McpDomainException.class, () -> fixture.write(reader, "reachai_agent_save_draft",
                 Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "changes", Map.of("systemPrompt", "x"))));
+        for (String historical : List.of("module:orders", "group:7")) {
+            var raw = """
+                    {"businessDiscovery":{"scope":{"projectCode":"orders","mode":"CUSTOM","modules":{"%s":"ALL"}}}}
+                    """.formatted(historical);
+            assertInvalid(fixture.write(writer, "reachai_agent_save_draft",
+                    Map.of("agentId", "agent-1", "baseRevision", "a".repeat(64), "changes", Map.of("configJson", raw))));
+        }
         verify(fixture.agentAuthoring, times(1)).saveDraft(any(), any(), any(), any());
         doReturn(ResponseEntity.ok(Map.of("revision", "b".repeat(64))))
                 .when(fixture.agentAuthoring).copyVersionToDraft(writer.session(), "agent-1", 8L, "a".repeat(64));
@@ -1028,10 +1181,8 @@ class McpPlatformProtocolServiceTest {
     @Test
     void readOnlyDiagnosticToolsEnforceCompositeAndGlobalPermissionsAndDispatchCleanly() {
         var fixture = fixture();
-        var resourceGrants = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformResourceGrantsReadPort.class);
-        var activityReads = mock(com.enterprise.ai.control.mcp.application.port.McpPlatformActivityReadPort.class);
-        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "resourceGrants", resourceGrants);
-        org.springframework.test.util.ReflectionTestUtils.setField(fixture.service, "activityReads", activityReads);
+        var resourceGrants = fixture.service.resourceGrants;
+        var activityReads = fixture.service.activityReads;
         var opsReads = (com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort)
                 org.springframework.test.util.ReflectionTestUtils.getField(fixture.service, "opsReads");
         var models = (com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort)
@@ -1084,28 +1235,54 @@ class McpPlatformProtocolServiceTest {
 
         // 6. Project resource grants requires platform:read
         var platformReader = identity("platform:read");
-        doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "modelAliases", List.of("default"))))
+        doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "models", Map.of(), "executors", Map.of(), "knowledge", Map.of())))
                 .when(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
         assertTrue(fixture.read(platformReader, "reachai_project_resource_grants_get",
                 Map.of("projectCode", "orders")).success());
         verify(resourceGrants).getProjectResourceGrants(platformReader.session(), "orders");
 
-        // 7-11. MCP usage cost, routes, activity, activity insights & employee access by project require mcp-hub:read
+        // Cost and routes read run records. Other hub tools do not require run center access.
         var hubReader = identity("mcp-hub:read");
+        var usageReader = identity("mcp-hub:read", "runops:read");
+        assertInvalid(fixture.read(hubReader, "reachai_mcp_call_logs", Map.of("direction", "INBOUND")));
+        for (String tool : List.of("reachai_mcp_usage_cost", "reachai_mcp_usage_routes")) {
+            for (var partial : List.of(hubReader, identity("runops:read"))) {
+                assertFalse(fixture.catalog(partial).stream().anyMatch(row -> tool.equals(row.get("name"))));
+                assertThrows(McpDomainException.class, () -> fixture.read(partial, tool, Map.of("days", 7, "projectCode", "orders")));
+            }
+        }
         doReturn(ResponseEntity.ok(Map.of("totalCost", "1.20"))).when(opsReads)
-                .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_COST), eq(null), any());
+                .read(eq(usageReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_COST), eq(null), any());
         doReturn(ResponseEntity.ok(Map.of("directHitCount", 8))).when(opsReads)
-                .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_ROUTES), eq(null), any());
+                .read(eq(usageReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_ROUTES), eq(null), any());
         doReturn(ResponseEntity.ok(Map.of("projectCode", "orders", "publishedCount", 2))).when(opsReads)
                 .read(eq(hubReader.session()), eq(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.EMPLOYEE_ACCESS_BY_PROJECT), eq(null), any());
         doReturn(ResponseEntity.ok(Map.of("totalEvents", 42))).when(activityReads).report(hubReader.session(), 14, "orders");
         doReturn(ResponseEntity.ok(List.of(Map.of("title", "高频查单")))).when(activityReads).insights(hubReader.session(), "orders");
 
-        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_cost", Map.of("days", 7, "projectCode", "orders")).success());
-        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_routes", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.read(usageReader, "reachai_mcp_usage_cost", Map.of("days", 7, "projectCode", "orders")).success());
+        assertTrue(fixture.read(usageReader, "reachai_mcp_usage_routes", Map.of("days", 7, "projectCode", "orders")).success());
         assertTrue(fixture.read(hubReader, "reachai_mcp_employee_access_by_project", Map.of("projectCode", "orders")).success());
         assertTrue(fixture.read(hubReader, "reachai_mcp_usage_activity", Map.of("days", 14, "projectCode", "orders")).success());
         assertTrue(fixture.read(hubReader, "reachai_mcp_usage_activity_insights", Map.of("projectCode", "orders")).success());
+
+        doReturn(ResponseEntity.ok(Map.of("hideUserNames", true))).when(activityReads).setting(hubReader.session(), "orders");
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_activity_settings", Map.of("projectCode", "orders")).success());
+        var evidence = com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.Read.MCP_USAGE_EVIDENCE;
+        doReturn(ResponseEntity.ok(Map.of("rows", List.of()))).when(opsReads)
+                .read(eq(hubReader.session()), eq(evidence), eq(null), any());
+        var query = Map.<String, Object>of("days", 14, "kind", "CALL", "projectCode", "orders",
+                "asOf", 1_742_101_456_000L, "failures", true, "offset", 20, "toolName", "list");
+        assertTrue(fixture.read(hubReader, "reachai_mcp_usage_evidence", query).success());
+        verify(opsReads).read(eq(hubReader.session()), eq(evidence), eq(null),
+                org.mockito.ArgumentMatchers.argThat(actual -> actual.entrySet().containsAll(query.entrySet())));
+        assertInvalid(fixture.read(hubReader, "reachai_mcp_usage_evidence", Map.of("kind", "CALL", "days", 14, "asOf", 1)));
+        assertInvalid(fixture.read(hubReader, "reachai_mcp_usage_evidence", Map.of("projectCode", "orders", "kind", "CALL", "asOf", 1)));
+        assertInvalid(fixture.read(hubReader, "reachai_mcp_usage_evidence",
+                Map.of("projectCode", "orders", "kind", "CHAT", "toolName", "list", "days", 14, "asOf", 1)));
+        assertThrows(McpDomainException.class, () -> fixture.read(platformReader, "reachai_mcp_usage_evidence", query));
+        assertThrows(McpDomainException.class, () -> fixture.read(platformReader, "reachai_mcp_usage_activity_settings",
+                Map.of("projectCode", "orders")));
 
         // 12. Model price checks project-scoped model access first before reading price
         var modelReader = identity("model:read");
@@ -1115,18 +1292,19 @@ class McpPlatformProtocolServiceTest {
                 () -> fixture.read(modelReader, "reachai_model_price_get", Map.of("modelId", "m-denied")));
         verify(modelWrites, never()).price("m-denied");
 
-        doReturn(ResponseEntity.ok(Map.of("id", "m-1", "projectCode", "orders"))).when(models).get(modelReader.session(), "m-1");
-        doReturn(ResponseEntity.ok(Map.of("modelId", "m-1", "inputPricePer1k", "0.002"))).when(modelWrites).price("m-1");
+        doReturn(ResponseEntity.ok(Map.of("data", Map.of("id", "m-1", "projectCode", "orders")))).when(models).get(modelReader.session(), "m-1");
+        doReturn(ResponseEntity.ok(Map.of("modelInstanceId", "m-1", "inputPricePerMillion", 2))).when(modelWrites).price("m-1");
         assertTrue(fixture.read(modelReader, "reachai_model_price_get", Map.of("modelId", "m-1")).success());
         verify(modelWrites).price("m-1");
 
-        // All 12 new diagnostic tools are strictly read-only
+        // All diagnostic tools are strictly read-only.
         var superUser = identity("*");
         for (String toolName : List.of("reachai_agent_sdk_readiness", "reachai_agent_sdk_registration_attempts",
                 "reachai_workflow_external_api_get", "reachai_workflow_external_api_keys_list",
                 "reachai_http_egress_hosts_list", "reachai_project_resource_grants_get",
                 "reachai_mcp_usage_cost", "reachai_mcp_usage_routes",
                 "reachai_mcp_usage_activity", "reachai_mcp_usage_activity_insights",
+                "reachai_mcp_usage_evidence", "reachai_mcp_usage_activity_settings",
                 "reachai_mcp_employee_access_by_project", "reachai_model_price_get")) {
             assertNull(fixture.service.recordWriteIntent(superUser, toolName));
             var descriptor = fixture.catalog(superUser).stream()
@@ -1159,7 +1337,7 @@ class McpPlatformProtocolServiceTest {
                     Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")));
         }
         var effectActor = identity("embed:read", "embed:manage", "workflow:publish");
-        doReturn(ResponseEntity.ok(Map.of("currentRevision", 2L)))
+        doReturn(ResponseEntity.ok(Map.of("currentRevision", 2L, "projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")))
                 .when(embed).pageActionEffectReview(effectActor, "orders", "order-list", "fill-filter");
         assertTrue(fixture.read(effectActor, "reachai_page_action_effect_review_get",
                 Map.of("projectCode", "orders", "pageKey", "order-list", "actionKey", "fill-filter")).success());
@@ -1181,18 +1359,7 @@ class McpPlatformProtocolServiceTest {
                 Map.of("bindingId", 9, "offset", 10)).success());
         verify(embed).personalMemoryIdentityLinks(globalUserAdmin, 9L, 10);
 
-        // 4 & 5. Learned flows and pending learned flows require agent:read
-        var agentReader = identity("agent:read");
-        doReturn(ResponseEntity.ok(List.of(Map.of("flowKey", "direct-order-query"))))
-                .when(fixture.reads).listAgentLearnedFlows(agentReader.session(), "agent-1", 14);
-        doReturn(ResponseEntity.ok(List.of(Map.of("projectCode", "orders"))))
-                .when(fixture.reads).listPendingLearnedFlows(agentReader.session(), "orders", 30);
-        assertTrue(fixture.read(agentReader, "reachai_agent_learned_flows",
-                Map.of("agentId", "agent-1", "days", 14)).success());
-        assertTrue(fixture.read(agentReader, "reachai_learned_flows_pending",
-                Map.of("projectCode", "orders", "days", 30)).success());
-
-        // 6. Evaluator suites requires GLOBAL agent:evaluate
+        // Evaluator suites require GLOBAL agent:evaluate
         var scopedEval = identity("agent:evaluate");
         assertTrue(fixture.catalog(scopedEval).stream()
                 .noneMatch(tool -> "reachai_eval_evaluator_suites".equals(tool.get("name"))));
@@ -1210,7 +1377,6 @@ class McpPlatformProtocolServiceTest {
         var superUser = identity("*");
         for (String toolName : List.of("reachai_ai_coding_credential_policy_get",
                 "reachai_page_action_effect_review_get", "reachai_personal_memory_identity_links",
-                "reachai_agent_learned_flows", "reachai_learned_flows_pending",
                 "reachai_eval_evaluator_suites")) {
             assertNull(fixture.service.recordWriteIntent(superUser, toolName));
             var descriptor = fixture.catalog(superUser).stream()
@@ -1231,27 +1397,21 @@ class McpPlatformProtocolServiceTest {
         var agentAuthoring = mock(McpPlatformAgentAuthoringPort.class);
         var audit = mock(PlatformAuthAuditService.class);
         var approvals = mock(com.enterprise.ai.control.identity.PlatformAiApprovalService.class);
-        return new Fixture(new McpPlatformProtocolService(connections, reads, projects, capabilities, invocations, knowledge, authoring,
-                workflowTrials, agentAuthoring, new McpPlatformAgentReleaseService(agentAuthoring, approvals, new com.fasterxml.jackson.databind.ObjectMapper()),
-                approvals, new com.fasterxml.jackson.databind.ObjectMapper(), audit, org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowReleaseService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeSettingsPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeSettingsApprovalService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageAssistantSyncService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowRollbackService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeImportService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSkillGovernanceService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillMarketPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformBusinessSystemReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.governance.ControlToolAclPlatformOperations.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformToolAclService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessSystemChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeChunkService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformUploadToolsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformSkillCapturePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformModelWritePort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelChangeService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformModelAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformPublicationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPublicationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformAutomationPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAutomationService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunOpsService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAccountService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformBusinessIndexService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformA2aReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformOpsReadPort.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentLifecycleService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpConnectionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIdentityMappingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformKnowledgeBaseService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCapabilityReviewService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.port.McpPlatformMemoryPort.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.identity.PlatformAiCallRecords.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformEmbedService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformApiMarketService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformCatalogResourceService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformProjectPagesService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformWorkflowCredentialService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformDebugSessionService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformHttpApiAcceptService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformSystemStatusService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAiCodingService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformMemoryErasureService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformAgentWorkflowService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformPageWorkflowDeliveryService.class),
-                org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformRunCandidateService.class), org.mockito.Mockito.mock(com.enterprise.ai.control.mcp.application.platform.McpPlatformIntegrationService.class)),
+        return new Fixture(new McpPlatformProtocolFixture()
+                .connections(connections)
+                .reads(reads)
+                .projects(projects)
+                .capabilities(capabilities)
+                .invocations(invocations)
+                .knowledge(knowledge)
+                .authoring(authoring)
+                .workflowTrials(workflowTrials)
+                .agentAuthoring(agentAuthoring)
+                .agentReleases(new McpPlatformAgentReleaseService(agentAuthoring, approvals, new com.fasterxml.jackson.databind.ObjectMapper()))
+                .approvals(approvals)
+                .objectMapper(new com.fasterxml.jackson.databind.ObjectMapper())
+                .audit(audit)
+                .build(),
                 connections, reads, projects, capabilities, invocations, knowledge, authoring, workflowTrials, agentAuthoring, approvals, audit);
     }
 

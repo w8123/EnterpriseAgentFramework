@@ -64,6 +64,15 @@ class PageAccessCenterOverviewApplicationServiceTest {
     }
 
     @Test
+    void onboardingSourceAndTimestampAreNotProofOfOpening() {
+        LocalDateTime now = LocalDateTime.now();
+        var unverified = new PageView(101L, 20L, "orders", "orders.list", "orders", "订单", "订单", null,
+                "/orders", null, null, "AI_ONBOARDING", "ACTIVE", now, now, List.of(), List.of(action()));
+        when(pageCatalog.listPages("orders", false)).thenReturn(List.of(unverified));
+        assertThat(service.overview("orders").pages().get(0).stage()).isNotEqualTo("COMPLETE");
+    }
+
+    @Test
     void startsAtGoalSelectionWithoutInventingProgress() {
         PageAccessCenterOverviewView result = service.overview("orders");
 
@@ -322,10 +331,11 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 "impl-disconnected",
                 20L,
                 "orders",
-                "PAGE_ASSISTANT",
+                "BUSINESS_PAGE_WORKBENCH",
                 "CODE_IMPLEMENTATION",
                 "v1",
                 "CODEX",
+                "EXTERNAL_CLIENT", null, null, null, null,
                 "接入订单列表",
                 "实现筛选动作",
                 "READ_WRITE",
@@ -390,7 +400,7 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 "读取页面状态",
                 null,
                 "QUERY",
-                "LOW",
+                "READ",
                 false,
                 null,
                 null,
@@ -401,7 +411,7 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 "SDK",
                 "ACTIVE",
                 null,
-                null);
+                null, null);
     }
 
     private TaskView task(
@@ -423,10 +433,11 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 taskId,
                 20L,
                 "orders",
-                "PAGE_ASSISTANT",
+                "BUSINESS_PAGE_WORKBENCH",
                 taskKind,
                 "v1",
                 "CODEX",
+                "EXTERNAL_CLIENT", null, null, null, null,
                 "处理订单列表",
                 "完成订单列表页面接入",
                 "READ_WRITE",
@@ -465,7 +476,8 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 "RELATED",
                 "READ_ONLY",
                 JsonNodeFactory.instance.objectNode()
-                        .put("workflowVersionId", published.workflowVersionId()));
+                        .put("workflowVersionId", published.workflowVersionId())
+                        .put("workflowVersion", published.workflowVersion()));
     }
 
     private PublishedWorkflowView published() {
@@ -479,7 +491,7 @@ class PageAccessCenterOverviewApplicationServiceTest {
                 "orders-page-assistant",
                 "订单页面助手",
                 "帮助用户查询并维护订单",
-                "PUBLISHED",
+                "ACTIVE",
                 101L,
                 "v1.0.0",
                 "tester",

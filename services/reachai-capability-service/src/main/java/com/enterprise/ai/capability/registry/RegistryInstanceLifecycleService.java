@@ -30,6 +30,18 @@ public class RegistryInstanceLifecycleService {
         if (request == null || !StringUtils.hasText(request.instanceId())) {
             throw new IllegalArgumentException("instanceId 不能为空");
         }
+        String serviceCode = ServicePartitionSupport.fromMetadataMap(request.metadata());
+        if (serviceCode != null && !StringUtils.hasText(request.baseUrl())) {
+            throw new IllegalArgumentException("微服务心跳必须提供实例 baseUrl");
+        }
+        // Signed heartbeats already serialize on the project row. Only another heartbeat can
+        // change service ownership. Leave the instance unlocked until the atomic upsert so an
+        // administrator can disable it while this observation is being prepared.
+        ProjectInstanceEntity previous = findInstance(project, request.instanceId(), false);
+        if (previous != null && !java.util.Objects.equals(serviceCode,
+                ServicePartitionSupport.instanceServiceCode(previous.getMetadataJson()))) {
+            throw new IllegalArgumentException("同一 instanceId 不能跨微服务使用");
+        }
         ProjectInstanceEntity entity = new ProjectInstanceEntity();
         entity.setProjectId(project.getId());
         entity.setProjectCode(project.getProjectCode());
@@ -96,15 +108,17 @@ public class RegistryInstanceLifecycleService {
     }
 
     private ProjectInstanceEntity getInstance(ScanProjectEntity project, String instanceId) {
-        ProjectInstanceEntity entity = instanceMapper.selectOne(Wrappers.<ProjectInstanceEntity>lambdaQuery()
-                .eq(ProjectInstanceEntity::getProjectCode, project.getProjectCode())
-                .eq(ProjectInstanceEntity::getInstanceId, instanceId)
-                .last("limit 1 FOR UPDATE"));
-        if (entity == null) {
-            throw new IllegalArgumentException("实例不存在: " + instanceId);
-        }
+        ProjectInstanceEntity entity = findInstance(project, instanceId, true);
+        if (entity == null) throw new IllegalArgumentException("实例不存在: " + instanceId);
         entity.setStatus(CapabilityProjectInstanceOnlineSupport.statusOrNull(entity));
         return entity;
+    }
+
+    private ProjectInstanceEntity findInstance(ScanProjectEntity project, String instanceId, boolean forUpdate) {
+        return instanceMapper.selectOne(Wrappers.<ProjectInstanceEntity>lambdaQuery()
+                .eq(ProjectInstanceEntity::getProjectCode, project.getProjectCode())
+                .eq(ProjectInstanceEntity::getInstanceId, instanceId)
+                .last(forUpdate, "FOR UPDATE"));
     }
 
     private String writeJson(Object value) {
@@ -114,7 +128,7 @@ public class RegistryInstanceLifecycleService {
         try {
             return objectMapper.writeValueAsString(value);
         } catch (Exception ex) {
-            return null;
+            throw new IllegalArgumentException("实例元数据格式无效", ex);
         }
     }
 

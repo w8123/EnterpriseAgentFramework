@@ -1,35 +1,17 @@
 <script setup lang="ts">
 import { densityClass, type WorkbenchDensity } from './glassWorkbench'
 
-const props = withDefaults(
-  defineProps<{
-    density?: WorkbenchDensity
-    loading?: boolean
-    showReset?: boolean
-    queryLabel?: string
-    resetLabel?: string
-    presentation?: 'panel' | 'inline'
-  }>(),
-  {
-    density: 'comfortable',
-    loading: false,
-    showReset: true,
-    queryLabel: '查询',
-    resetLabel: '重置',
-    presentation: 'panel',
-  },
-)
+const props = withDefaults(defineProps<{ density?: WorkbenchDensity }>(), {
+  density: 'comfortable',
+})
 
-const emit = defineEmits<{
-  query: []
-  reset: []
-}>()
+const emit = defineEmits<{ query: [] }>()
 </script>
 
 <template>
   <form
     :class="['filter-bar', 'glass-surface-control', densityClass(props.density)]"
-    :data-presentation="props.presentation"
+    data-presentation="inline"
     novalidate
     @submit.prevent="emit('query')"
   >
@@ -38,18 +20,7 @@ const emit = defineEmits<{
     </div>
 
     <div class="filter-bar__actions">
-      <slot name="actions">
-        <el-button
-          v-if="props.showReset"
-          native-type="button"
-          @click="emit('reset')"
-        >
-          {{ props.resetLabel }}
-        </el-button>
-        <el-button type="primary" native-type="submit" :loading="props.loading">
-          {{ props.queryLabel }}
-        </el-button>
-      </slot>
+      <slot name="actions" />
     </div>
   </form>
 </template>
@@ -60,8 +31,6 @@ const emit = defineEmits<{
   align-items: flex-end;
   gap: var(--section-gap);
   min-width: 0;
-  padding: var(--panel-padding);
-  border-radius: var(--radius-lg);
   color: var(--text-primary);
 }
 

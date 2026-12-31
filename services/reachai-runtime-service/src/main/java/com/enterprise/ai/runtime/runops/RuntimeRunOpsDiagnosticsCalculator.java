@@ -141,10 +141,10 @@ final class RuntimeRunOpsDiagnosticsCalculator {
     }
 
     private VersionIdentity primaryIdentity(RuntimeRunOpsSummaryView summary) {
-        if (StringUtils.hasText(summary.workflowId()) && !StringUtils.hasText(summary.agentId())) {
-            return rootWorkflowIdentity(summary);
-        }
-        return agentIdentity(summary);
+        if (StringUtils.hasText(summary.agentId()) || summary.agentConfigVersionId() != null) return agentIdentity(summary);
+        if (StringUtils.hasText(summary.workflowId()) || summary.workflowVersionId() != null) return rootWorkflowIdentity(summary);
+        return new VersionIdentity(StringUtils.hasText(summary.runType()) ? summary.runType() : "UNKNOWN",
+                null, null, null, null, null, null, null, null, summary.runtimeType());
     }
 
     private VersionIdentity agentIdentity(RuntimeRunOpsSummaryView summary) {

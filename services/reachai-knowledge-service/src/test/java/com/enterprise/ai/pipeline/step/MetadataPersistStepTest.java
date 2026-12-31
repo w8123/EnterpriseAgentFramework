@@ -101,7 +101,9 @@ class MetadataPersistStepTest {
         context.setKnowledgeBaseCode("kb_contract"); context.setKnowledgeBaseId(7L); context.setVectorCollectionName("kb_contract");
         context.setImportJobId(importJobId);
         context.setChunks(List.of("contract text"));
-        context.setVectorIds(List.of("file_1_chunk_0"));
+        context.setImportLeaseOwner("lease");
+        context.setVectorIds(com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest
+                .forExecution(context.getFileId(), context.getImportLeaseOwner(), 1).batch(0, 1));
         context.setRawText("contract text");
         return context;
     }

@@ -26,21 +26,11 @@ public enum WorkflowInteractionType {
     }
 
     public boolean enabledForExecution() {
-        return this == PRESENT_OUTPUT
-                || this == COLLECT_INPUT
-                || this == USER_CHOICE
-                || this == CONFIRM_ACTION
-                || this == REVIEW_EDIT;
+        return ENABLED_VARIANT_NAMES.contains(name());
     }
 
     public static WorkflowInteractionType resolve(Map<String, Object> config) {
-        if (config == null || config.isEmpty()) {
-            return COLLECT_INPUT;
-        }
-        Object raw = config.get("interactionType");
-        if (raw == null) raw = config.get("mode");
-        if (raw == null) raw = config.get("type");
-        return from(raw);
+        return from(config == null ? null : config.get("interactionType"));
     }
 
     public static WorkflowInteractionType from(Object raw) {

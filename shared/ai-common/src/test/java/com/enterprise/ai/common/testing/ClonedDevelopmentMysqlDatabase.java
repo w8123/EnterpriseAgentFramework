@@ -1,5 +1,7 @@
 package com.enterprise.ai.common.testing;
 
+import com.enterprise.ai.database.DatabaseSettings;
+import com.enterprise.ai.database.DatabaseVendor;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -18,11 +20,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** Explicit development MySQL verification; owning-service SQL is redirected to independent cloned tables. */
 public class ClonedDevelopmentMysqlDatabase extends AbstractDataSource implements AutoCloseable {
-    private static final String SERVER = "d68937fe-df9e-11f0-ad94-00163e10c3b6";
     private final String namespace;
     private final HikariDataSource pool;
     private final Map<String, String> allocated = new LinkedHashMap<>();
@@ -39,14 +41,9 @@ public class ClonedDevelopmentMysqlDatabase extends AbstractDataSource implement
             throw new IllegalArgumentException("Unexpected owning-service verification tables");
         }
         namespace = namespacePrefix + "_" + UUID.randomUUID().toString().replace("-", "");
-        String url = System.getenv("AI_MYSQL_URL");
-        if (url == null || !url.startsWith("jdbc:mysql:")) throw new IllegalStateException("Development MySQL configuration is unavailable");
-        URI target = URI.create(url.substring("jdbc:".length()));
-        if (!"39.106.238.224".equals(target.getHost()) || target.getPort() != 33106
-                || !"/reach_ai".equals(target.getPath()) || target.getUserInfo() != null) {
-            throw new IllegalStateException("MySQL target is not the reviewed development database");
-        }
-        var source = new DriverManagerDataSource(url, System.getenv("AI_MYSQL_USER"), System.getenv("AI_MYSQL_PASSWORD"));
+        var target = target(System::getenv);
+        var settings = target.settings();
+        var source = new DriverManagerDataSource(settings.url(), settings.username(), settings.password());
         var options = new Properties();
         options.setProperty("connectTimeout", "10000"); options.setProperty("socketTimeout", "15000");
         options.setProperty("characterEncoding", "UTF-8"); source.setConnectionProperties(options);
@@ -58,7 +55,7 @@ public class ClonedDevelopmentMysqlDatabase extends AbstractDataSource implement
         try {
             // Warm and verify both sessions before the timed transaction interleavings begin.
             try (var first = pool.getConnection(); var second = pool.getConnection()) {
-                verifyServer(first); verifyServer(second);
+                verifyServer(first, target); verifyServer(second, target);
                 System.out.println("MYSQL_CLONE_SESSIONS_READY isolation=" + first.getTransactionIsolation());
             }
             var admin = new JdbcTemplate(pool);
@@ -83,9 +80,36 @@ public class ClonedDevelopmentMysqlDatabase extends AbstractDataSource implement
         }
     }
 
-    private static void verifyServer(Connection connection) throws SQLException {
+    record Target(DatabaseSettings settings, String schema, String serverUuid) { }
+
+    static Target target(Function<String, String> environment) {
+        String schema = environment.apply("REACHAI_DB_TEST_SCHEMA");
+        String server = environment.apply("REACHAI_DB_TEST_SERVER_UUID");
+        if (schema == null || !schema.matches(DatabaseFixture.SCHEMAS)
+                || server == null || !server.matches("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")) {
+            throw new IllegalArgumentException("Dedicated test schema and MySQL server UUID required");
+        }
+        var settings = DatabaseSettings.from(key -> key.startsWith("REACHAI_DB_") ? environment.apply(key) : null);
+        if (settings.vendor() != DatabaseVendor.MYSQL) throw new IllegalArgumentException("MySQL fixture required");
+        URI uri;
+        try {
+            uri = URI.create(settings.url().substring("jdbc:".length()));
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalArgumentException("Invalid MySQL fixture URL");
+        }
+        if (uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+                || !("/" + schema).equals(uri.getRawPath())
+                || (uri.getQuery() != null && uri.getQuery().matches("(?is).*(?:^|[&;])(?:user|password)=.*"))) {
+            throw new IllegalArgumentException("MySQL URL must select the dedicated test schema without credentials");
+        }
+        return new Target(settings, schema, server);
+    }
+
+    private static void verifyServer(Connection connection, Target target) throws SQLException {
+        DatabaseVendor.MYSQL.verify(connection);
         try (var statement = connection.createStatement(); var result = statement.executeQuery("SELECT @@server_uuid, DATABASE()")) {
-            if (!result.next() || !SERVER.equals(result.getString(1)) || !"reach_ai".equals(result.getString(2))) {
+            if (!result.next() || !target.serverUuid().equalsIgnoreCase(result.getString(1))
+                    || !target.schema().equals(result.getString(2))) {
                 throw new IllegalStateException("Development MySQL server identity mismatch");
             }
         }

@@ -42,9 +42,6 @@ public class SupervisorToolPolicyService {
                     + "(读取|查看|查询|获取).{0,20}(当前)?(页面|界面).{0,20}(状态|筛选|内容|数据|表格|行)|"
                     + "open\\s+(the\\s+)?page|navigate\\s+to|go\\s+to|on\\s+the\\s+page.{0,30}(?:read|inspect|query|get|fill|enter|type|clear|reset)|"
                     + "(read|inspect|query|get).{0,30}(current\\s+)?(page|screen).{0,30}(state|filter|content|data|table|row))");
-    private static final Pattern WRITE_INTENT = Pattern.compile(
-            "(?i)\\b(?:create|add|modify|update|edit|delete|remove|cancel|submit|save|pay|ship|"
-                    + "enable|disable|activate|deactivate|archive|unarchive|restore)\\b");
     private static final Pattern PAGE_CONTROL = Pattern.compile(
             "(?i)(搜索框|输入框|文本框|搜索栏|输入栏|表单字段|页面字段|筛选框|"
                     + "\\b(?:search\\s+(?:box|field|bar)|input\\s+(?:box|field)|text\\s+field)\\b)");
@@ -77,35 +74,50 @@ public class SupervisorToolPolicyService {
     private final SupervisorApprovalInteractionService approvalService;
     private final ObjectMapper objectMapper;
 
+    /** Filter the read catalog before sharing tool names. Execution still runs the full policy and audit. */
+    boolean canDiscoverWorkflow(RuntimeAgentView agent, RuntimeAgentConfigSnapshot config,
+                                RuntimeAgentWorkflowToolSnapshot tool, Map<String, Object> input,
+                                WorkflowExecutionIdentity identity) {
+        return tool != null && Boolean.TRUE.equals(tool.getReadOnly())
+                && "READ".equals(normalizeRisk(tool))
+                && canPlanWorkflow(agent, config, tool, input, identity);
+    }
+
+    /** The main planner can request a governed operation. Only evaluate() can authorize dispatch. */
+    boolean canPlanWorkflow(RuntimeAgentView agent, RuntimeAgentConfigSnapshot config,
+                            RuntimeAgentWorkflowToolSnapshot tool, Map<String,Object> input, WorkflowExecutionIdentity identity) {
+        if (agent == null || config == null || tool == null || identity == null
+                || !identity.canResolveUserAcl() || !StringUtils.hasText(identity.tenantId())
+                || !identity.authorizeProjectCredential(agent.projectId(), agent.projectCode())) return false;
+
+        // Control attests console roles in the signed command. An empty Embed role set stays empty.
+        var roles = switch (identity.source()) {
+            case EMBED_SESSION -> identity.roles();
+            case AGENT -> stringList(input == null ? null : input.get("roles"));
+            default -> null;
+        };
+        if (roles == null) return false;
+        String project = contextText(input, "projectCode");
+        String tenant = contextText(input, "tenantId");
+        if (StringUtils.hasText(project) && !project.equalsIgnoreCase(agent.projectCode())
+                || StringUtils.hasText(tenant) && !tenant.equalsIgnoreCase(identity.tenantId())) return false;
+        var caller = new LinkedHashMap<String, Object>();
+        caller.put("projectCode", identity.projectCode());
+        caller.put("tenantId", identity.tenantId());
+        caller.put("roles", roles);
+        String profile = firstText(config.getPolicyProfile(), "STANDARD").toUpperCase(Locale.ROOT);
+        return structuralChecks(agent, config, tool, caller, profile, policy(config.getConfigJson()),
+                new LinkedHashMap<>()) == null;
+    }
+
     boolean requiresWorkflowConfirmation(RuntimeAgentConfigSnapshot config, RuntimeAgentWorkflowToolSnapshot tool) {
         return requiresWorkflowConfirmation(normalizeRisk(tool), policy(config.getConfigJson()).values());
     }
 
     private boolean requiresWorkflowConfirmation(String riskLevel, Map<String, Object> policy) {
-        return "WRITE".equals(riskLevel) || "IRREVERSIBLE".equals(riskLevel)
+        return !SupervisorBusinessMethodRiskGuard.knownRisk(riskLevel)
+                || "WRITE".equals(riskLevel) || "IRREVERSIBLE".equals(riskLevel)
                 || Boolean.TRUE.equals(policy.get("confirmPageActions")) && "PAGE_ACTION".equals(riskLevel);
-    }
-
-    public PolicyDecision evaluate(SupervisorExecutionTraceService.TraceHandle trace,
-                                   RuntimeAgentView agent,
-                                   RuntimeAgentConfigSnapshot config,
-                                   RuntimeAgentWorkflowToolSnapshot tool,
-                                   Map<String, Object> input,
-                                   Map<String, Object> args,
-                                   PolicyApprovalGrant approvalGrant) {
-        return evaluate(trace, agent, config, tool, input, args, approvalGrant, null);
-    }
-
-    public PolicyDecision evaluate(SupervisorExecutionTraceService.TraceHandle trace,
-                                   RuntimeAgentView agent,
-                                   RuntimeAgentConfigSnapshot config,
-                                   RuntimeAgentWorkflowToolSnapshot tool,
-                                   Map<String, Object> input,
-                                   Map<String, Object> args,
-                                   PolicyApprovalGrant approvalGrant,
-                                   WorkflowExecutionIdentity trustedIdentity) {
-        return evaluate(trace, agent, config, tool, input, args, approvalGrant,
-                trustedIdentity, RuntimeEvalExecutionContext.none());
     }
 
     public PolicyDecision evaluate(SupervisorExecutionTraceService.TraceHandle trace,
@@ -132,9 +144,7 @@ public class SupervisorToolPolicyService {
 
         RuntimeEvalExecutionContext evaluation = evalContext == null
                 ? RuntimeEvalExecutionContext.none() : evalContext;
-        if (evaluation.isEvaluation()
-                && !"READ".equals(riskLevel)
-                && !"READ_ONLY".equals(riskLevel)) {
+        if (evaluation.isEvaluation() && !"READ".equals(riskLevel)) {
             metadata.put("evalMode", evaluation.mode().name());
             PolicyDecision denied = evalSideEffectDenied(
                     "Eval execution permits only READ Workflow tools; blocked " + riskLevel);
@@ -236,25 +246,12 @@ public class SupervisorToolPolicyService {
             Map<String, Object> input,
             Map<String, Object> args,
             PolicyApprovalGrant approvalGrant,
-            WorkflowExecutionIdentity trustedIdentity) {
-        return evaluateA2a(trace, agent, config, binding, input, args, approvalGrant,
-                trustedIdentity, RuntimeEvalExecutionContext.none());
-    }
-
-    public PolicyDecision evaluateA2a(
-            SupervisorExecutionTraceService.TraceHandle trace,
-            RuntimeAgentView agent,
-            RuntimeAgentConfigSnapshot config,
-            RemoteAgentBinding binding,
-            Map<String, Object> input,
-            Map<String, Object> args,
-            PolicyApprovalGrant approvalGrant,
             WorkflowExecutionIdentity trustedIdentity,
             RuntimeEvalExecutionContext evalContext) {
         String toolName = binding == null ? null : text(binding.getToolName());
         String permissionKey = binding == null ? null : text(binding.getPermissionKey());
         String riskLevel = binding == null ? null : text(binding.getRiskLevel());
-        riskLevel = StringUtils.hasText(riskLevel) ? riskLevel.toUpperCase(Locale.ROOT) : "READ";
+        riskLevel = StringUtils.hasText(riskLevel) ? riskLevel.toUpperCase(Locale.ROOT) : "UNKNOWN";
         String profile = firstText(config.getPolicyProfile(), "STANDARD").toUpperCase(Locale.ROOT);
         ParsedPolicy parsedPolicy = policy(config.getConfigJson());
         Map<String, Object> policy = parsedPolicy.values();
@@ -373,6 +370,9 @@ public class SupervisorToolPolicyService {
         if (!com.enterprise.ai.runtime.agent.RuntimeAgentToolCatalogMode.supported(config.getToolCatalogMode())) {
             return deny("Supervisor toolCatalogMode is not supported");
         }
+        if (!SupervisorBusinessMethodRiskGuard.knownRisk(tool.getRiskLevel())) {
+            return deny("Workflow tool risk is missing or unsupported");
+        }
         if (!Boolean.TRUE.equals(tool.getEnabled())) {
             return deny("Workflow tool is disabled in the active Agent configuration");
         }
@@ -423,7 +423,7 @@ public class SupervisorToolPolicyService {
         Map<String, Object> safeInput = input == null ? Map.of() : input;
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("targetKind", "PROJECT_CAPABILITIES");
-        PolicyDecision decision = checkProjectCapabilityAccess(agent, config, safeInput, trustedIdentity, metadata);
+        PolicyDecision decision = checkProjectCapabilityAccess(agent, config, trustedIdentity, metadata);
         if (decision == null) {
             decision = new PolicyDecision(true, false, "ALLOW",
                     "Project capability toolbox access satisfied Agent policy", null, null);
@@ -435,7 +435,6 @@ public class SupervisorToolPolicyService {
 
     private PolicyDecision checkProjectCapabilityAccess(RuntimeAgentView agent,
                                                         RuntimeAgentConfigSnapshot config,
-                                                        Map<String, Object> input,
                                                         WorkflowExecutionIdentity trustedIdentity,
                                                         Map<String, Object> metadata) {
         if (agent == null || config == null) {
@@ -448,21 +447,26 @@ public class SupervisorToolPolicyService {
             return deny("Supervisor policy configuration is invalid");
         }
         Map<String, Object> policy = parsedPolicy.values();
-        String requestProject = trustedIdentity != null && StringUtils.hasText(trustedIdentity.projectCode())
-                ? trustedIdentity.projectCode() : contextText(input, "projectCode");
-        if (StringUtils.hasText(agent.projectCode()) && StringUtils.hasText(requestProject)
-                && !agent.projectCode().equalsIgnoreCase(requestProject)) {
-            return deny("Project capability toolbox project does not match the Agent project");
+        boolean personal = trustedIdentity != null && trustedIdentity.isPersonal() && agent.projectId() == null
+                && !StringUtils.hasText(agent.projectCode()) && "AGENT".equals(trustedIdentity.personalRootKind())
+                && agent.id().equals(trustedIdentity.personalRootId()) && trustedIdentity.workflowId() == null
+                && trustedIdentity.personalVersionId().equals(config.getId())
+                && agent.id().equals(config.getAgentId()) && "ACTIVE".equals(config.getStatus())
+                && trustedIdentity.personalVersionId().equals(agent.activeConfigVersionId());
+        if (!personal && (agent.projectId() == null || !StringUtils.hasText(agent.projectCode()) || trustedIdentity == null
+                || trustedIdentity.source() != WorkflowExecutionIdentity.Source.EMBED_SESSION
+                || !trustedIdentity.projectTrusted() || !trustedIdentity.userTrusted()
+                || !agent.projectCode().equals(trustedIdentity.projectCode())
+                || trustedIdentity.projectId() != null && !agent.projectId().equals(trustedIdentity.projectId()))) {
+            return deny("The Agent and verified employee must belong to this business system");
         }
-        List<String> roles = trustedIdentity != null && trustedIdentity.roles() != null && !trustedIdentity.roles().isEmpty()
-                ? trustedIdentity.roles() : stringList(input.get("roles"));
+        List<String> roles = trustedIdentity.roles() == null ? List.of() : trustedIdentity.roles();
         List<String> agentRoles = jsonStringList(agent.allowedRolesJson());
         if (!agentRoles.isEmpty() && disjoint(roles, agentRoles)) {
             return deny("Caller roles do not satisfy the Agent allowed role set");
         }
         if (!"DEV_ALLOW_ALL".equals(profile)) {
-            String tenantId = trustedIdentity != null && StringUtils.hasText(trustedIdentity.tenantId())
-                    ? trustedIdentity.tenantId() : contextText(input, "tenantId");
+            String tenantId = trustedIdentity.tenantId();
             if (!StringUtils.hasText(tenantId)) {
                 return deny("tenantId is required by the active policy profile");
             }
@@ -492,6 +496,7 @@ public class SupervisorToolPolicyService {
         try {
             String tenantId = identity != null && identity.projectTrusted() ? identity.tenantId() : null;
             Map<String, Object> safeMetadata = new LinkedHashMap<>(WorkflowTraceSanitizer.sanitizeGuardMetadata(metadata));
+            if (identity != null && identity.isPersonal()) safeMetadata.remove("args");
             if (StringUtils.hasText(agent.projectCode())) safeMetadata.put("projectCode", agent.projectCode());
             else safeMetadata.remove("projectCode");
             if (StringUtils.hasText(tenantId)) safeMetadata.put("tenantId", tenantId);
@@ -592,35 +597,8 @@ public class SupervisorToolPolicyService {
             if (EXPLICIT_PAGE_INTENT.matcher(clause).find()) return true;
             if (!StringUtils.hasText(contextText(input, "pageKey"))) continue;
             if (PAGE_CONTROL.matcher(clause).find() && PAGE_CONTROL_OPERATION.matcher(clause).find()) return true;
-            if (containsAny(clause, "查", "查询", "统计", "多少", "哪些", "列表", "筛选", "读取", "总数", "查看", "获取")
-                    || hasUnnegatedWriteIntent(clause)) return true;
-        }
-        return false;
-    }
-
-    private boolean hasUnnegatedWriteIntent(String message) {
-        String remaining = firstText(message, "");
-        for (String negated : List.of(
-                "不要修改", "不修改", "不要更新", "不更新", "不要删除", "不删除",
-                "不要新增", "不新增", "不要创建", "不创建", "不要提交", "不提交",
-                "不要保存", "不保存", "不要付款", "不付款", "不要发货", "不发货",
-                "不要启用", "不启用", "不要停用", "不停用", "不要禁用", "不禁用",
-                "不要恢复", "不恢复", "不要归档", "不归档")) {
-            remaining = remaining.replace(negated, "");
-        }
-        return containsAny(remaining, "新增", "创建", "修改", "更新", "删除", "取消", "提交", "保存", "付款", "发货",
-                "启用", "停用", "禁用", "恢复", "归档")
-                || WRITE_INTENT.matcher(remaining).find();
-    }
-
-    private boolean containsAny(String value, String... candidates) {
-        if (value == null || candidates == null) {
-            return false;
-        }
-        for (String candidate : candidates) {
-            if (candidate != null && value.contains(candidate)) {
-                return true;
-            }
+            if (SupervisorPageQueryPolicy.containsAny(clause, "查", "查询", "统计", "多少", "哪些", "列表", "筛选", "读取", "总数", "查看", "获取")
+                    || SupervisorPageQueryPolicy.hasUnnegatedWriteIntent(clause)) return true;
         }
         return false;
     }
@@ -650,8 +628,7 @@ public class SupervisorToolPolicyService {
 
     private String normalizeRisk(RuntimeAgentWorkflowToolSnapshot tool) {
         String risk = text(tool.getRiskLevel());
-        if (StringUtils.hasText(risk)) return risk.toUpperCase(Locale.ROOT);
-        return Boolean.TRUE.equals(tool.getReadOnly()) ? "READ" : "WRITE";
+        return SupervisorBusinessMethodRiskGuard.knownRisk(risk) ? risk.toUpperCase(Locale.ROOT) : "UNKNOWN";
     }
 
     private PolicyDecision deny(String reason) {

@@ -1,5 +1,10 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.enterprise.ai.agent.graph.BusinessReadBinding;
+import com.enterprise.ai.common.workflow.WorkflowDeletionReceipts;
+import com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService;
+import com.enterprise.ai.runtime.execution.market.MarketBinding;
+import com.enterprise.ai.runtime.execution.market.RuntimeMarketExecution;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowDeletionReferences;
@@ -7,6 +12,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -22,6 +29,9 @@ import java.util.regex.Pattern;
 @Service
 @RequiredArgsConstructor
 public class RuntimeWorkflowDefinitionService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private RuntimeBusinessReadService businessReads;
+
 
     private static final Pattern KEY_SLUG = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_-]{1,127}");
     private static final ObjectMapper HOT_TUNE_JSON = new ObjectMapper();
@@ -32,6 +42,8 @@ public class RuntimeWorkflowDefinitionService {
     private final RuntimeWorkflowDocumentCanonicalizer documentCanonicalizer;
     private final RuntimeWorkflowResourceBindingService resourceBindingService;
     private final RuntimeWorkflowReferenceIndex referenceIndex;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private RuntimeMarketExecution market;
 
     public List<RuntimeWorkflowDefinitionEntity> list(Long projectId,
                                                        String projectCode,
@@ -151,10 +163,11 @@ public class RuntimeWorkflowDefinitionService {
         return mapper.selectList(Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaQuery()
                         .select(RuntimeWorkflowDefinitionEntity::getId, RuntimeWorkflowDefinitionEntity::getProjectId,
                                 RuntimeWorkflowDefinitionEntity::getKeySlug, RuntimeWorkflowDefinitionEntity::getName,
-                                RuntimeWorkflowDefinitionEntity::getStatus)
+                                RuntimeWorkflowDefinitionEntity::getStatus, RuntimeWorkflowDefinitionEntity::getUpdatedAt,
+                                RuntimeWorkflowDefinitionEntity::getExtraJson)
                         .in(RuntimeWorkflowDefinitionEntity::getKeySlug, slugs))
                 .stream()
-                .map(w -> new WorkflowSummary(w.getId(), w.getProjectId(), w.getKeySlug(), w.getName(), w.getStatus()))
+                .map(WorkflowSummary::from)
                 .toList();
     }
 
@@ -166,14 +179,23 @@ public class RuntimeWorkflowDefinitionService {
         return mapper.selectList(Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaQuery()
                         .select(RuntimeWorkflowDefinitionEntity::getId, RuntimeWorkflowDefinitionEntity::getProjectId,
                                 RuntimeWorkflowDefinitionEntity::getKeySlug, RuntimeWorkflowDefinitionEntity::getName,
-                                RuntimeWorkflowDefinitionEntity::getStatus)
+                                RuntimeWorkflowDefinitionEntity::getStatus, RuntimeWorkflowDefinitionEntity::getUpdatedAt,
+                                RuntimeWorkflowDefinitionEntity::getExtraJson)
                         .in(RuntimeWorkflowDefinitionEntity::getId, ids))
                 .stream()
-                .map(w -> new WorkflowSummary(w.getId(), w.getProjectId(), w.getKeySlug(), w.getName(), w.getStatus()))
+                .map(WorkflowSummary::from)
                 .toList();
     }
 
-    public record WorkflowSummary(String id, Long projectId, String keySlug, String name, String status) { }
+    public record WorkflowSummary(String id, Long projectId, String keySlug, String name, String status,
+                                  String revision, List<String> learnedRefs) {
+        private static WorkflowSummary from(RuntimeWorkflowDefinitionEntity workflow) {
+            return new WorkflowSummary(workflow.getId(), workflow.getProjectId(), workflow.getKeySlug(),
+                    workflow.getName(), workflow.getStatus(),
+                    workflow.getUpdatedAt() == null ? null : workflow.getUpdatedAt().toString(),
+                    RuntimeWorkflowDraftOrigin.refs(workflow.getExtraJson()));
+        }
+    }
 
     @Transactional
     public RuntimeWorkflowDefinitionEntity create(RuntimeWorkflowDefinitionEntity entity) {
@@ -181,6 +203,7 @@ public class RuntimeWorkflowDefinitionService {
             throw new IllegalArgumentException("workflow is required");
         }
         normalizeForCreate(entity);
+        validateApplicationBindings(entity, null);
         assertKeySlugAvailable(entity.getKeySlug(), null);
         try {
             mapper.insert(entity);
@@ -191,11 +214,6 @@ public class RuntimeWorkflowDefinitionService {
         }
         referenceIndex.indexDraft(entity);
         return entity;
-    }
-
-    @Transactional
-    public RuntimeWorkflowDefinitionEntity update(String id, RuntimeWorkflowDefinitionEntity update) {
-        return update(id, update, null);
     }
 
     /** Recheck ownership under the same lock as the draft update. */
@@ -221,7 +239,7 @@ public class RuntimeWorkflowDefinitionService {
         RuntimeWorkflowDefinitionEntity workflow = lockForWrite(workflowId);
         RuntimeWorkflowEditingPolicy.requireUserEditable(workflow);
         if (!WorkflowSemanticValues.KIND_PAGE_ASSISTANT.equals(workflow.getWorkflowKind())) {
-            throw new RuntimeWorkflowEditingException("WORKFLOW_PAGE_DRAFT_INVALID", "受限页面草稿只能用于页面副驾驶 Workflow");
+            throw new RuntimeWorkflowEditingException("WORKFLOW_PAGE_DRAFT_INVALID", "受限页面草稿只能用于页面助手 Workflow");
         }
         resourceBindingService.ensureReviewedTarget(workflow, pageKey);
     }
@@ -236,6 +254,7 @@ public class RuntimeWorkflowDefinitionService {
         LocalDateTime expectedRevision = parseBaseRevision(baseRevision);
         assertRevision(current, baseRevision, expectedRevision);
         merge(current, update);
+        if (update != null && update.getGraphSpecJson() != null) validateApplicationBindings(current, baseRevision);
         // SDK sync replaces its declaration. Missing optional values clear the prior release's draft fields.
         boolean sdkReplacement = WorkflowSemanticValues.AUTHORITY_SDK.equals(update.getDefinitionAuthority())
                 && WorkflowSemanticValues.CHANNEL_SDK_SYNC.equals(update.getCreationChannel()) && update.getGraphSpecJson() != null;
@@ -243,22 +262,20 @@ public class RuntimeWorkflowDefinitionService {
             current.setDescription(update.getDescription());
             current.setInputSchemaJson(update.getInputSchemaJson());
             current.setDefaultModelInstanceId(update.getDefaultModelInstanceId());
+            current.setOutputSchemaJson(update.getOutputSchemaJson());
         }
         assertKeySlugAvailable(current.getKeySlug(), current.getId());
         current.setUpdatedAt(nextRevision(persistedRevision));
         int updated;
         try {
-            if (expectedRevision == null && !sdkReplacement) {
-                updated = mapper.updateById(current);
-            } else {
-                var target = Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaUpdate()
-                        .eq(RuntimeWorkflowDefinitionEntity::getId, current.getId())
-                        .eq(expectedRevision != null, RuntimeWorkflowDefinitionEntity::getUpdatedAt, expectedRevision)
-                        .set(sdkReplacement && current.getDescription() == null, RuntimeWorkflowDefinitionEntity::getDescription, null)
-                        .set(sdkReplacement && current.getInputSchemaJson() == null, RuntimeWorkflowDefinitionEntity::getInputSchemaJson, null)
-                        .set(sdkReplacement && current.getDefaultModelInstanceId() == null, RuntimeWorkflowDefinitionEntity::getDefaultModelInstanceId, null);
-                updated = mapper.update(current, target);
-            }
+            var target = Wrappers.<RuntimeWorkflowDefinitionEntity>lambdaUpdate()
+                    .eq(RuntimeWorkflowDefinitionEntity::getId, current.getId())
+                    .eq(RuntimeWorkflowDefinitionEntity::getUpdatedAt, expectedRevision)
+                    .set(sdkReplacement && current.getDescription() == null, RuntimeWorkflowDefinitionEntity::getDescription, null)
+                    .set(sdkReplacement && current.getInputSchemaJson() == null, RuntimeWorkflowDefinitionEntity::getInputSchemaJson, null)
+                    .set(sdkReplacement && current.getOutputSchemaJson() == null, RuntimeWorkflowDefinitionEntity::getOutputSchemaJson, null)
+                    .set(sdkReplacement && current.getDefaultModelInstanceId() == null, RuntimeWorkflowDefinitionEntity::getDefaultModelInstanceId, null);
+            updated = mapper.update(current, target);
         } catch (DuplicateKeyException ex) {
             throw new RuntimeWorkflowKeySlugConflictException(current.getKeySlug());
         }
@@ -311,6 +328,36 @@ public class RuntimeWorkflowDefinitionService {
         return current;
     }
 
+    private void validateApplicationBindings(RuntimeWorkflowDefinitionEntity workflow, String baseRevision) {
+        String graph = workflow.getGraphSpecJson();
+        if (!StringUtils.hasText(graph) || (!graph.contains("marketBinding")
+                && !graph.contains("businessBinding") && !graph.contains("INTERNAL_READ") && !graph.contains("\\u"))) return;
+        try {
+            var spec = HOT_TUNE_JSON.readValue(graph, com.enterprise.ai.agent.graph.GraphSpec.class);
+            if (spec.getNodes() == null) return;
+            for (var node : spec.getNodes()) {
+                if (BusinessReadBinding.present(node)) {
+                    if (businessReads == null || !StringUtils.hasText(baseRevision) || workflow.getProjectId() != null
+                            || StringUtils.hasText(workflow.getProjectCode()) || "SDK".equals(workflow.getDefinitionAuthority())) {
+                        throw new IllegalArgumentException("请先保存独立工作流，再基于最新草稿选择业务系统");
+                    }
+                    businessReads.verify(workflow.getId(), node);
+                    continue;
+                }
+                if (node == null || !MarketBinding.present(node.getConfig())) continue;
+                if (market == null || !StringUtils.hasText(baseRevision)
+                        || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode())
+                        || "SDK".equals(workflow.getDefinitionAuthority())
+                        || !"HTTP_REQUEST".equals(com.enterprise.ai.agent.graph.AgentGraphNodeType.normalize(node.getType()))) {
+                    throw new IllegalArgumentException("请先保存独立工作流，再基于最新草稿选择市场操作");
+                }
+                market.requireWorkflow(workflow.getId(), node.getConfig());
+            }
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new IllegalArgumentException("请核对工作流市场操作配置");
+        }
+    }
+
     public void assertRevision(RuntimeWorkflowDefinitionEntity workflow, String baseRevision) {
         assertRevision(workflow, baseRevision, parseBaseRevision(baseRevision));
     }
@@ -355,6 +402,22 @@ public class RuntimeWorkflowDefinitionService {
         if (mapper.deleteById(workflowId) <= 0) {
             throw new IllegalArgumentException("workflow not found: " + id);
         }
+        // Cleanup by Control must remain recoverable even when the DELETE response is lost.
+        if (mapper.recordDeletion(workflow.getId()) != 1) {
+            throw new IllegalStateException("workflow deletion receipt was not recorded");
+        }
+    }
+
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED)
+    public WorkflowDeletionReceipts pendingDeletionReceipts() {
+        return new WorkflowDeletionReceipts(mapper.pendingDeletionIds(WorkflowDeletionReceipts.BATCH_SIZE));
+    }
+
+    @Transactional
+    public boolean acknowledgeDeletions(WorkflowDeletionReceipts receipts) {
+        if (receipts == null || !receipts.validBatch()) return false;
+        mapper.acknowledgeDeletions(receipts.workflowIds());
+        return true;
     }
 
     public boolean isDeletable(String id) {
@@ -484,9 +547,6 @@ public class RuntimeWorkflowDefinitionService {
     private void assertRevision(RuntimeWorkflowDefinitionEntity workflow,
                                 String baseRevision,
                                 LocalDateTime expectedRevision) {
-        if (expectedRevision == null) {
-            return;
-        }
         LocalDateTime currentRevision = workflow == null ? null : workflow.getUpdatedAt();
         if (!expectedRevision.equals(currentRevision)) {
             throw revisionConflict(workflow == null ? null : workflow.getId(), baseRevision, currentRevision);
@@ -495,7 +555,7 @@ public class RuntimeWorkflowDefinitionService {
 
     private LocalDateTime parseBaseRevision(String baseRevision) {
         if (!StringUtils.hasText(baseRevision)) {
-            return null;
+            throw new IllegalArgumentException("WORKFLOW_REVISION_REQUIRED: 更新工作流必须携带已读取的草稿修订");
         }
         try {
             return LocalDateTime.parse(baseRevision.trim());

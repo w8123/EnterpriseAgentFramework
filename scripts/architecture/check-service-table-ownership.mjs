@@ -28,7 +28,7 @@ const servicePackagePrefixes = {
     'com.enterprise.ai.embedding',
     'com.enterprise.ai.external',
     'com.enterprise.ai.internalauth',
-    'com.enterprise.ai.memory',
+    'com.enterprise.ai.personalmemory',
     'com.enterprise.ai.pipeline',
     'com.enterprise.ai.repository',
     'com.enterprise.ai.service',
@@ -206,8 +206,8 @@ function parseInitTables() {
 
   const text = fs.readFileSync(initPath, 'utf8')
   const tables = new Set()
-  for (const match of text.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`([^`]+)`/gi)) {
-    tables.add(match[1])
+  for (const match of text.matchAll(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`(\w+)`|(\w+))\s*\(/gi)) {
+    tables.add(match[1] || match[2])
   }
   return tables
 }

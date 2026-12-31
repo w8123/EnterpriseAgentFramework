@@ -218,7 +218,6 @@ jobs:
           npm run check:workflow-layout
           npm run check:studio-canvas
           npm run check:sdk-access-workbench
-          npm run check:page-workbench
           npm run check:business-capability-workbench-ui
           npm run check:model-center-v2-ui
           node scripts/check-workflow-empty-state-ui.mjs
@@ -226,8 +225,9 @@ jobs:
           node scripts/check-vite-model-proxy.test.mjs
       - name: 单元测试
         run: |
+          node scripts/check-vitest-coverage.mjs
           for suite in conversation sdk ai-coding workflow api-market skill model auth liquid-glass \
-            knowledge dashboard runops mcp capability bmapi-retirement; do
+            knowledge dashboard runops mcp a2a capability documents sandbox; do
             echo "::group::test:$suite"
             # Real Element Plus dialogs share runner CPU. Keep all assertions and bound each case.
             npm run -s "test:$suite" -- --maxWorkers=2 --testTimeout=15000
@@ -273,7 +273,9 @@ jobs:
       - name: 架构、接口、文档与 SQL 检查
         run: |
           node scripts/verify-architecture.mjs
-          node scripts/database/check-consolidated-upgrade-sql.mjs
+          python scripts/database/test_role_seeds.py
+          python scripts/database/test_migration_receipts.py
+          node scripts/database/check-baseline-sql.mjs
           node scripts/database/check-mcp-hub-sql.mjs
           node scripts/database/check-model-center-v2-sql.mjs
       - name: 安装管理端依赖
@@ -281,7 +283,12 @@ jobs:
         working-directory: ai-admin-front
         run: npm ci --no-audit --no-fund
       - name: 检查脚本自身的测试
-        run: node --test scripts/*.test.mjs
+        run: |
+          node --test scripts/*.test.mjs
+          python scripts/evaluation/test_business_eval.py
+          command -v bash
+          command -v pwsh
+          python scripts/test_deploy_operations.py
       - name: Managed Executor Worker
         working-directory: workers/managed-executor-worker
         run: |

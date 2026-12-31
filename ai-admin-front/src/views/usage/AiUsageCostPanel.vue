@@ -13,13 +13,12 @@ import { getAiCostReport, getAiDecisionRoutes, type AiDecisionRouteRow } from '@
 import type { AiCostLine } from '@/types/mcp'
 import { costDimensions, formatCost, formatCount, formatTokens, type CostDimension } from './aiUsageView'
 import { useMobileShell } from '@/utils/mobileShell'
-import { usePlatformCan } from '@/auth/usePlatformCan'
+import { canUseProjectPermission } from './usageAccess'
 import { PLATFORM_PERMISSION_MODEL_MANAGE, PLATFORM_PERMISSION_MODEL_READ } from '@/auth/platformAccess'
 import { useUsageReport } from './useUsageReport'
 
-const props = defineProps<{ days: number; projectCode?: string; refreshVersion?: number; asOf?: number }>()
+const props = defineProps<{ canReadPeople: boolean; days: number; projectCode?: string; refreshVersion?: number; asOf?: number }>()
 const emit = defineEmits<{ systems: [codes: string[]] }>()
-const { can } = usePlatformCan()
 const { report, loading, loadError, load } = useUsageReport(props, (range, signal) =>
   getAiCostReport({ ...range, asOf: props.asOf }, signal),
 )
@@ -32,7 +31,14 @@ watch(report, (result) => {
 
 const router = useRouter()
 const isMobile = useMobileShell()
-const dimension = ref<CostDimension>('people')
+const canEditPrices = computed(() => !isMobile.value &&
+  canUseProjectPermission(PLATFORM_PERMISSION_MODEL_READ, props.projectCode) &&
+  canUseProjectPermission(PLATFORM_PERMISSION_MODEL_MANAGE, props.projectCode))
+const visibleDimensions = computed(() => costDimensions.filter(option => props.canReadPeople || option.value !== 'people'))
+const dimension = ref<CostDimension>(props.canReadPeople ? 'people' : 'systems')
+watch(() => props.canReadPeople, (allowed) => {
+  if (!allowed && dimension.value === 'people') dimension.value = 'systems'
+}, { flush: 'sync' })
 const rows = computed<AiCostLine[]>(() => {
   const value = report.value
   if (!value) return []
@@ -40,16 +46,18 @@ const rows = computed<AiCostLine[]>(() => {
   return value[dimension.value]
 })
 const total = computed(() => report.value?.total)
-const currency = computed(() => report.value?.currency ?? 'CNY')
+const currency = computed(() => report.value?.currency)
 const dimensionHint = computed(() => costDimensions.find((option) => option.value === dimension.value)?.hint ?? '')
 const hasUsage = computed(() => Boolean(total.value?.calls))
 
 function amountLabel(line?: AiCostLine) {
   if (!line) return '—'
-  const parts = Object.entries(line.amounts || {}).map(([code, amount]) => formatCost(amount, code))
-  if (parts.length) return parts.join(' · ') + (line.partialCost ? '（部分）' : '')
-  if (currency.value === 'MIXED') return line.cost == null ? '未填价格' : '多币种，未折算'
-  return formatCost(line.cost, currency.value) + (line.partialCost && line.cost != null ? '（部分）' : '')
+  if (!line.amounts || typeof line.amounts !== 'object' || Array.isArray(line.amounts)) return '金额待核对'
+  const entries = Object.entries(line.amounts)
+  if (entries.some(([code, amount]) => !/^[A-Z]{3}$/.test(code) || !Number.isFinite(amount))) return '金额待核对'
+  if (!entries.length) return '未填价格'
+  const parts = entries.map(([code, amount]) => formatCost(amount, code))
+  return parts.join(' · ') + (line.partialCost ? '（部分）' : '')
 }
 
 const routeLabels: Record<string, { label: string; hint: string }> = {
@@ -91,10 +99,10 @@ function formatLatency(ms: number) {
       v-if="report?.unpricedModels.length"
       type="warning"
       title="部分模型价格不完整"
-      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 存在未定价用量，${formatCount(report.unpricedTokens)} 个 Token 未纳入估算。${isMobile ? '' : '到模型中心打开模型，在「价格」里填写每百万 Token 的价格。'}`"
+      :description="`${report.unpricedModels.map((model) => model.name).join('、')} 存在未定价用量，${formatCount(report.unpricedTokens)} 个 Token 未纳入估算。${canEditPrices ? '到模型中心打开模型，在「价格」里填写每百万 Token 的价格。' : ''}`"
     >
       <template
-        v-if="!isMobile && can(PLATFORM_PERMISSION_MODEL_READ) && can(PLATFORM_PERMISSION_MODEL_MANAGE)"
+        v-if="canEditPrices"
         #actions
       >
         <LiquidGlassButton @click="router.push('/model/instances')">去填价格</LiquidGlassButton>
@@ -130,7 +138,7 @@ function formatLatency(ms: number) {
       aria-label="费用统计维度"
     >
       <el-tab-pane
-        v-for="option in costDimensions"
+        v-for="option in visibleDimensions"
         :key="option.value"
         :name="option.value"
         :label="option.label"
@@ -153,7 +161,7 @@ function formatLatency(ms: number) {
       :title="report.available ? '当前范围还没有模型用量' : '暂时看不到费用'"
       :description="
         report.available
-          ? '员工在业务系统里对话、自动化任务运行或调用工作流后，这里会按人、系统和模型统计 Token 与费用。'
+          ? '员工在业务系统里对话、自动化任务运行或调用工作流后，这里会显示 Token 与费用统计。'
           : report.notice || ''
       "
     />
@@ -178,7 +186,7 @@ function formatLatency(ms: number) {
         </el-table-column>
         <el-table-column label="估算费用" min-width="130" align="right">
           <template #default="{ row }">
-            <span :class="{ muted: row.cost == null && !Object.keys(row.amounts || {}).length }">
+            <span :class="{ muted: !Object.keys(row.amounts || {}).length }">
               {{ amountLabel(row) }}
             </span>
           </template>

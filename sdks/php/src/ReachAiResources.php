@@ -15,14 +15,10 @@ final class ReachAiResources
     private const STORE_SEGMENT_PATTERN = '/^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/';
     private const STORE_KEY_PATTERN = '/^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}$/';
 
-    /** @var Options */
-    private $options;
-    /** @var Credentials|null */
-    private $credentials;
+    use ResolvesProjectCredentials;
+
     /** @var Transport */
     private $transport;
-    /** @var RegistryClient|null */
-    private $registry;
 
     public function __construct(
         Options $options,
@@ -450,31 +446,13 @@ final class ReachAiResources
         if (!is_array($envelope) || ($envelope !== [] && Protocol::isList($envelope))) {
             throw new ReachAIException('invalid ReachAI response');
         }
-        if (!array_key_exists('code', $envelope) || (string) $envelope['code'] !== '200') {
+        if (($envelope['code'] ?? null) !== 200) {
             throw new ReachAIException('ReachAI application request rejected');
         }
         if (!array_key_exists('data', $envelope)) {
             throw new ReachAIException('missing ReachAI response data');
         }
         return $envelope['data'];
-    }
-
-    private function resolveCredentials(): Credentials
-    {
-        if ($this->credentials !== null) {
-            return $this->credentials;
-        }
-        if ($this->registry !== null) {
-            $loaded = $this->registry->credentials();
-            if ($loaded !== null) {
-                return $loaded;
-            }
-        }
-        if ($this->options->appKey !== '' && $this->options->appSecret !== '') {
-            $this->credentials = new Credentials($this->options->appKey, $this->options->appSecret);
-            return $this->credentials;
-        }
-        throw new ReachAIException('project credentials unavailable; run the register command first');
     }
 
     private static function requireAlias(string $alias): string

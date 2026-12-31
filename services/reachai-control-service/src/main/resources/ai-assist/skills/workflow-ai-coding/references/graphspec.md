@@ -16,7 +16,7 @@ Use these fields:
 
 - `nodeTypes` identifies node types, canvas mappings, families and retry defaults.
 - `availableModels`: pick `modelInstanceId` for LLM nodes and workflow default model
-- `availableTools`: pick `toolName` / `qualifiedName` for TOOL nodes
+- `availableTools` supplies the exact TOOL `ref.qualifiedName` or project method `ref.name`.
 - `validation`: current draft errors
 - `workflow.updatedAt`: patch `baseRevision`
 
@@ -122,8 +122,10 @@ Use a real model instance from `context.availableModels`:
     "name": "Answer",
     "config": {
       "modelInstanceId": "<availableModels[0].id>",
-      "prompt": "You are a helpful assistant. Answer the user clearly.",
-      "userPrompt": "{{ input }}"
+      "messages": [
+        {"role": "system", "content": "请清晰回答用户的问题。"},
+        {"role": "user", "content": "{{ input }}"}
+      ]
     }
   }
 }
@@ -132,7 +134,8 @@ Use a real model instance from `context.availableModels`:
 Notes:
 
 - `modelInstanceId` is required unless workflow `defaultModelInstanceId` is already set.
-- `prompt` acts as system prompt; `userPrompt` renders templates from runtime state (`input`, `message`, `lastOutput`, etc.).
+- Use the ordered `messages` list for all chat instructions and input templates. Preserve intentionally distinct system messages. Edit the content of the relevant message in place. Do not mirror it in `prompt`, `userPrompt` or `systemPrompt`.
+- Put sampling options such as `temperature`, `topP` and `maxTokens` under `modelParams`. Do not use a second `options` object.
 
 ### IF_ELSE
 
@@ -172,16 +175,16 @@ Matching edges:
 { "op": "ADD_EDGE", "edge": { "from": "judge", "to": "reject", "condition": "reject" } }
 ```
 
-Supported operators include: `contains`, `not_contains`, `eq`, `neq`, `empty`, `not_empty`, `gt`, `gte`, `lt`, `lte`.
+Supported operators include: `contains`, `not_contains`, `equals`, `not_equals`, `empty`, `not_empty`, `gt`, `gte`, `lt`, `lte`.
 
 Condition operands use runtime expressions such as `input`, `params.message`, `lastOutput`, or `nodeOutput.answer`.
-Do not wrap condition operands in `{{ }}`; template rendering is for fields such as LLM `userPrompt` or ANSWER `template`.
+Use unwrapped paths for condition operands. Template fields include LLM message `content` and ANSWER `template`.
 
 ### INTENT_CLASSIFIER
 
 - `KEYWORD` uses class keywords and does not require a model.
 - `LLM` always classifies with the node model or Workflow default model.
-- `HYBRID` uses a keyword match first and falls back to the model.
+- `HYBRID` uses a keyword match first and falls back to the model. For model classification, use `llmPrompt` with `{{ classifierInput }}` to customize the instruction.
 - Every class id and `defaultRoute` should have a matching outgoing edge such as `route:query` and `route:else`.
 - Classification writes `route` / `lastRoute` without replacing the preceding business `lastOutput`.
 
@@ -213,16 +216,21 @@ Use a real tool from `context.availableTools`:
   "node": {
     "id": "lookup",
     "type": "TOOL",
-    "name": "Lookup Tool",
+    "name": "查询记录",
+    "ref": {
+      "kind": "TOOL",
+      "qualifiedName": "<availableTools[0].qualifiedName>"
+    },
     "config": {
-      "toolName": "<availableTools[0].name>",
-      "args": {}
+      "inputMapping": {}
     }
   }
 }
 ```
 
-Prefer `toolName` or `qualifiedName` that exists in `availableTools`.
+Copy the exact reference from the selected tool. If the catalog supplies only a project method name, set `ref.name` and omit `ref.qualifiedName`. Never invent a reference or copy it into `config`. Runtime resolves the full name first and will not switch to a short name after a failed lookup. Keep version pins under platform control.
+
+Use `config.inputMapping` to supply declared tool inputs. For example, `{"inputMapping":{"id":"params.id"}}` supplies an id. To pass the previous output explicitly use `{"inputMapping":{"input":"{{ lastOutput }}"}}`. A nonempty `inputMapping` takes precedence over `args`. Keep numbers, booleans, lists and objects in their original JSON types. Omitted inputs produce an empty object.
 
 ### PARAMETER_EXTRACT
 
@@ -237,11 +245,20 @@ When a detail Tool requires an opaque id but the user only knows a business name
 
 This is the canonical Tool-output-to-Tool-input pattern for “按名称查详情”. It keeps the list call and detail call independently visible in Run/Trace evidence.
 
-### PAGE_ACTION args binding
+### PAGE_ACTION inputs and confirmation
 
-`PAGE_ACTION` `config.args` values are resolved by `resolveConfiguredMap` / `resolveExpression`, not only Mustache templates.
+Set `config.routePattern` to the declared route string when needed. Set `config.confirm` to a boolean when specifying a node confirmation policy. The catalog may still require confirmation. Never put catalog fields such as `confirmRequired` into a node config.
+
+For both `TOOL` and `PAGE_ACTION`, a nonempty `inputMapping` object supplies all inputs. Otherwise `args` supplies them. These objects are never merged. Keep trusted page draft mappings exactly aligned with the approved schema, using `params.<field>` per key and no extra arguments. Trusted drafts always require confirmation.
 
 ### INTERACTION / PRESENT_OUTPUT
+
+Specify the interaction variant in `config.interactionType`. Omitted or blank values select `COLLECT_INPUT`, which needs fields and pauses for input. Set `PRESENT_OUTPUT` explicitly for a non-blocking card. Keep presentation preferences inside `config.presentation`.
+
+For a bounded result with 1–12 rows and up to six scalar columns, use `component: "TABLE"`. Specify the visible keys in order in `renderSchema.columns`. For example, to compare durations, set `renderSchema` to `{"columns":["team","duration"],"resultView":{"type":"bar","labelIndex":0,"valueIndex":1}}`. Both indices are zero-based. Use distinct columns, comparable numeric values in a single unit, and `line` only for an ordered series. Omit `resultView` for a plain table. A host-specific view needs a key explicitly supplied by the integrator, such as `{"type":"component","key":"team.capacity"}`. Never put executable code or URLs in the graph. Keep the table usable when the host component is absent. These settings affect presentation only.
+
+Keep existing Workflow input keys, actions, validation and routing intact. The platform supplies a compatible A2UI representation for supported forms, single choices, tables and details. Never synthesize surface messages or submit Agent input actions from a workflow.
+
 
 `PRESENT_OUTPUT` is a non-blocking display node. It does not pause a Workflow and does not accept a user submission. Use it after a structured `PAGE_ACTION` or `TOOL` result so Embed clients receive a formal `ui.requested` event instead of relying on an LLM to turn data into Markdown.
 
@@ -384,7 +401,13 @@ Rules:
 }
 ```
 
-Route outgoing edges with `route:approved` and `route:rejected`. Put it before write steps when the requirement asks for confirmation. v1 asks the person running the workflow; named approvers are not supported yet.
+Route outgoing edges with `route:approved` and `route:rejected`. Place the approval before the action it protects. To require named approvers on a supported channel, set `approverMode` to `ASSIGNED` and provide `approverUsers` or `approverRoles`. Preserve the authorized approver list and the absence of `timeoutSeconds` when editing. An omitted timeout allows 24 hours for named approval and one hour for runner confirmation. The example explicitly sets one hour.
+
+`onTimeout` accepts only `fail` (default) or `route_timeout`. The latter requires a `route:timeout` edge. A timeout cannot grant approval.
+
+### KNOWLEDGE_RETRIEVAL
+
+Use an authorized `knowledgeBaseCodes` list and a `query` expression. Always write `evidencePolicy`. Use `REQUIRED` by default and connect both `route:evidence` and `route:no_evidence`. The second branch must lead to a deterministic `ANSWER` explaining that no usable evidence was found. Use `OPTIONAL` only when the workflow is explicitly allowed to continue without evidence.
 
 ### KNOWLEDGE_WRITE
 
@@ -523,8 +546,10 @@ Patch preview example:
         "name": "Metro Answer",
         "config": {
           "modelInstanceId": "<availableModels[0].id>",
-          "systemPrompt": "你是地铁问答助手，只回答与中国城市地铁相关的问题。",
-          "userPrompt": "{{ input }}"
+          "messages": [
+            {"role": "system", "content": "你是地铁问答助手，只回答与中国城市地铁相关的问题。"},
+            {"role": "user", "content": "{{ input }}"}
+          ]
         }
       }
     },

@@ -115,15 +115,6 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
                            LocalDateTime startedAt,
                            AgentTarget agent,
                            RuntimeRunSnapshots.AgentConfiguration config,
-                           Map<String, Object> input) {
-        beginAgent(traceId, rootSpanId, startedAt, agent, config, input, null);
-    }
-
-    public void beginAgent(String traceId,
-                           String rootSpanId,
-                           LocalDateTime startedAt,
-                           AgentTarget agent,
-                           RuntimeRunSnapshots.AgentConfiguration config,
                            Map<String, Object> input,
                            WorkflowExecutionIdentity identity) {
         RuntimeRunEntity run = baseRun(traceId, input, startedAt, identity);
@@ -225,15 +216,6 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
                     .set(RuntimeRunEntity::getSnapshotJson, json(snapshot))
                     .set(RuntimeRunEntity::getUpdatedAt, LocalDateTime.now()));
         }, "record Agent Skill binding snapshot");
-    }
-
-    public void finishAgent(String traceId,
-                            boolean success,
-                            String code,
-                            String answer,
-                            Map<String, Object> metadata,
-                            LocalDateTime endedAt) {
-        finishAgent(traceId, success, code, answer, metadata, endedAt, null, null, null);
     }
 
     public void finishAgent(String traceId,
@@ -409,12 +391,12 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
             return null;
         }
         try {
-            Object total = readBeanNumber(usage, "getTotalTokens", "totalTokens");
+            Object total = readBeanNumber(usage, "getTotalTokens");
             if (total instanceof Number number) {
                 return Math.max(0, (int) Math.min(Integer.MAX_VALUE, number.longValue()));
             }
-            Object input = readBeanNumber(usage, "getInputTokens", "getPromptTokens", "inputTokens", "promptTokens");
-            Object output = readBeanNumber(usage, "getOutputTokens", "getCompletionTokens", "outputTokens", "completionTokens");
+            Object input = readBeanNumber(usage, "getInputTokens", "getPromptTokens");
+            Object output = readBeanNumber(usage, "getOutputTokens", "getCompletionTokens");
             if (input instanceof Number || output instanceof Number) {
                 long sum = 0L;
                 if (input instanceof Number number) {
@@ -434,13 +416,8 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
     private static Object readBeanNumber(Object bean, String... accessors) {
         for (String accessor : accessors) {
             try {
-                if (accessor.startsWith("get")) {
-                    var method = bean.getClass().getMethod(accessor);
-                    Object value = method.invoke(bean);
-                    if (value instanceof Number) {
-                        return value;
-                    }
-                }
+                Object value = bean.getClass().getMethod(accessor).invoke(bean);
+                if (value instanceof Number) return value;
             } catch (ReflectiveOperationException ignored) {
                 // try next
             }
@@ -594,7 +571,8 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
         run.setProjectId(identity == null ? null : identity.projectId());
         run.setProjectCode(identity == null ? null : identity.projectCode());
         run.setTenantId(identity == null ? null : identity.tenantId());
-        run.setRuntimeType("WORKFLOW".equalsIgnoreCase(sourceKind) ? "GRAPH_SPEC" : "CAPABILITY");
+        run.setRuntimeType("WORKFLOW".equalsIgnoreCase(sourceKind) ? "GRAPH_SPEC"
+                : "HTTP_API".equalsIgnoreCase(sourceKind) ? "HTTP_API" : "CAPABILITY");
         run.setRootSpanId(rootSpanId);
         run.setToolCallCount(1);
         if ("WORKFLOW".equalsIgnoreCase(sourceKind)) {
@@ -618,6 +596,35 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
         return inserted == null ? null : inserted.getId();
     }
 
+    /** A dispatch claim must be durable before the first external write. Never reuse an existing trace. */
+    public Long claimBusinessWrite(String traceId, String executionId, String agentId, Long agentVersion,
+                                   String sourceKind, String sourceRef, WorkflowExecutionIdentity employee) {
+        RuntimeRunEntity run = baseRun(traceId, Map.of("entryType", "PERSONAL_APP"), LocalDateTime.now(), employee);
+        run.setRunType("BUSINESS_WRITE");
+        run.setStatus(RuntimeRunStatus.RUNNING.name());
+        run.setProjectId(employee.projectId());
+        run.setProjectCode(employee.projectCode());
+        run.setRuntimeType(sourceKind);
+        run.setToolCallCount(1);
+        run.setApprovalCount(1);
+        run.setSnapshotJson(json(Map.of("executionId", executionId, "agentId", agentId, "agentVersion", agentVersion,
+                "sourceKind", sourceKind, "sourceRef", sourceRef)));
+        // The unique runtime_run.trace_id also serializes retries using the same stable execution ID.
+        if (runMapper.insert(run) != 1 || run.getId() == null) throw new IllegalStateException("Cannot claim dispatch");
+        return run.getId();
+    }
+
+    public void finishBusinessWrite(String traceId, Long runId, boolean success) {
+        var run = find(traceId);
+        if (run == null || !runId.equals(run.getId()) || !"BUSINESS_WRITE".equals(run.getRunType())) return;
+        var ended = LocalDateTime.now();
+        String code = success ? "OK" : "BUSINESS_RESULT_UNCONFIRMED";
+        runMapper.update(null, completionUpdate(traceId, status(success, code), code, "", "", ended, elapsed(run, ended))
+                .eq(RuntimeRunEntity::getId, runId)
+                .eq(RuntimeRunEntity::getRunType, "BUSINESS_WRITE")
+                .eq(RuntimeRunEntity::getStatus, RuntimeRunStatus.RUNNING.name()));
+    }
+
     /** Completes the MCP root without persisting tool arguments or response payloads. */
     public void finishMcp(String traceId, boolean success, String code,
                           boolean hasOutput, Map<String, Object> metadata) {
@@ -632,6 +639,8 @@ public class RuntimeRunLifecycleService implements RuntimeAgentRunLifecyclePort 
             copyScalar(safeMetadata, metadata, "revisionNo");
             copyScalar(safeMetadata, metadata, "environment");
             copyScalar(safeMetadata, metadata, "nodeCount");
+            copyScalar(safeMetadata, metadata, "outcomeClass");
+            copyScalar(safeMetadata, metadata, "businessOutcome");
             runMapper.update(null, completionUpdate(traceId, status(success, code), trim(code),
                     hasOutput ? "[omitted]" : "", WorkflowTraceSanitizer.sanitizeRejectionSummary(code),
                     ended, elapsed(run, ended))

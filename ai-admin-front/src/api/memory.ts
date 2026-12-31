@@ -1,4 +1,6 @@
+import { memoryControls } from '@/components/memory/memoryControls'
 import { controlRequest } from './request'
+import { readEmployeePortalResult } from './employeePortal'
 import type {
   PersonalMemory,
   PersonalMemoryApi,
@@ -13,17 +15,33 @@ import type {
 
 const ROOT = '/api/me/memories'
 
+function requireRevision(revision: string | undefined): string {
+  if (typeof revision !== 'string' || !revision.trim()) throw new Error('缺少记忆修订号，请刷新后重试')
+  return revision
+}
+
+function revisioned<T extends { expectedRevision: string }>(data: T) {
+  requireRevision(data.expectedRevision)
+  return data
+}
+
+function revisionQuery(revision: string) {
+  return '?expectedRevision=' + encodeURIComponent(requireRevision(revision))
+}
+
 /** 我的 · 我的记忆, for the signed-in console user. */
 export const myMemoryApi: PersonalMemoryApi = {
+  controls: memoryControls(async <T>(path: string, method: string, body?: unknown) =>
+    (await controlRequest.request<T>({ url: ROOT + path, method, data: body })).data),
   tree: async () => (await controlRequest.get<PersonalMemoryTree>(`${ROOT}/tree`)).data,
   list: async params => (await controlRequest.get<PersonalMemoryPage>(ROOT, { params })).data,
   remember: async data => (await controlRequest.post<PersonalMemoryRememberResult>(ROOT, data)).data,
-  update: async (id, data) => (await controlRequest.put<PersonalMemory>(`${ROOT}/${id}`, data)).data,
-  forget: async id => (await controlRequest.delete(`${ROOT}/${id}`)).data,
+  update: async (id, data) => (await controlRequest.put<PersonalMemory>(`${ROOT}/${id}`, revisioned(data))).data,
+  forget: async (id, expectedRevision) => (await controlRequest.delete(`${ROOT}/${id}`, { params: { expectedRevision: requireRevision(expectedRevision) } })).data,
   eraseAll: async data => (await controlRequest.post<PersonalMemoryEraseAllResult>(`${ROOT}/erase-all`, data)).data,
   createGroup: async data => (await controlRequest.post<PersonalMemoryGroup>(`${ROOT}/groups`, data)).data,
-  updateGroup: async (id, data) => (await controlRequest.put<PersonalMemoryGroup>(`${ROOT}/groups/${id}`, data)).data,
-  deleteGroup: async id => (await controlRequest.delete(`${ROOT}/groups/${id}`)).data,
+  updateGroup: async (id, data) => (await controlRequest.put<PersonalMemoryGroup>(`${ROOT}/groups/${id}`, revisioned(data))).data,
+  deleteGroup: async (id, expectedRevision) => (await controlRequest.delete(`${ROOT}/groups/${id}`, { params: { expectedRevision: requireRevision(expectedRevision) } })).data,
   addProject: async projectCode =>
     (await controlRequest.post<PersonalMemoryLayerView>(`${ROOT}/projects`, { projectCode })).data,
   exportJson: async () => (await controlRequest.get(`${ROOT}/export`, { responseType: 'blob' })).data as Blob,
@@ -41,12 +59,8 @@ function portalMemoryTransport(getToken: () => Promise<string> | string, apiBase
       Authorization: `Bearer ${token}`,
     }
   }
-  async function readEnvelope<T>(response: Response): Promise<T> {
-    const payload = await response.json().catch(() => ({}))
-    if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-      throw new Error(payload.message || '操作失败，请稍后重试')
-    }
-    return payload.data as T
+  function readEnvelope<T>(response: Response) {
+    return readEmployeePortalResult<T>(response, '操作失败，请稍后重试')
   }
   return {
     get: async <T>(path: string): Promise<T> => readEnvelope(await fetch(`${apiBase}${resource}${path}`, {
@@ -91,6 +105,9 @@ export function portalMemoryIdentityApi(getToken: () => Promise<string> | string
 export function portalMemoryApi(getToken: () => Promise<string> | string, apiBase = '/api/employee-portal'): PersonalMemoryApi {
   const transport = portalMemoryTransport(getToken, apiBase)
   return {
+    controls: memoryControls((path, method, data) => method === 'GET' ? transport.get(path)
+      : method === 'POST' ? transport.post(path, data)
+        : method === 'PUT' ? transport.put(path, data) : transport.del(path)),
     tree: () => transport.get('/tree'),
     list: (params) => {
       const query = new URLSearchParams()
@@ -100,12 +117,12 @@ export function portalMemoryApi(getToken: () => Promise<string> | string, apiBas
       return transport.get(`?${query}`)
     },
     remember: data => transport.post('', data),
-    update: (id, data) => transport.put(`/${id}`, data),
-    forget: id => transport.del(`/${id}`),
+    update: async (id, data) => transport.put(`/${id}`, revisioned(data)),
+    forget: async (id, expectedRevision) => transport.del(`/${id}${revisionQuery(expectedRevision)}`),
     eraseAll: data => transport.post('/erase-all', data),
     createGroup: data => transport.post('/groups', data),
-    updateGroup: (id, data) => transport.put(`/groups/${id}`, data),
-    deleteGroup: id => transport.del(`/groups/${id}`),
+    updateGroup: async (id, data) => transport.put(`/groups/${id}`, revisioned(data)),
+    deleteGroup: async (id, expectedRevision) => transport.del(`/groups/${id}${revisionQuery(expectedRevision)}`),
     addProject: projectCode => transport.post('/projects', { projectCode }),
   }
 }
@@ -121,7 +138,7 @@ export function portalSharedMemoryApi(getToken: () => Promise<string> | string, 
       })
       return transport.get(`/shared-links/${linkId}?${query}`)
     },
-    update: (linkId, id, data) => transport.put(`/shared-links/${linkId}/${id}`, data),
-    forget: (linkId, id) => transport.del(`/shared-links/${linkId}/${id}`),
+    update: async (linkId, id, data) => transport.put(`/shared-links/${linkId}/${id}`, revisioned(data)),
+    forget: async (linkId, id, expectedRevision) => transport.del(`/shared-links/${linkId}/${id}${revisionQuery(expectedRevision)}`),
   }
 }

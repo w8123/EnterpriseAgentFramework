@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.internal;
 
 import com.enterprise.ai.common.bootstrap.ReachAiBootstrapEnvironmentPostProcessor;
-import com.enterprise.ai.common.config.ReachAiLocalDevelopmentDefaultsEnvironmentPostProcessor;
 import com.enterprise.ai.control.client.knowledge.KnowledgeHealthClient;
 import com.enterprise.ai.control.identity.PlatformAuthProperties;
 import com.enterprise.ai.control.identity.PlatformDefaultAdminPasswordCheck;
@@ -41,11 +40,12 @@ class PlatformSystemCheckControllerTest {
             .withProperty("spring.datasource.url", "jdbc:mysql://db.internal:3306/reach_ai?useSSL=false");
 
     @Test
-    void healthyGeneratedInstallationOnlyWarnsAboutTheDefaultAdminPassword() {
+    void generatedInstallationWarnsAboutMissingSchemaCheckAndDefaultAdminPassword() {
         allServices("UP");
         environment.getPropertySources().addLast(new MapPropertySource(
                 ReachAiBootstrapEnvironmentPostProcessor.GENERATED_SECRETS_SOURCE,
-                Map.of(ReachAiBootstrapEnvironmentPostProcessor.SECRETS_FILE_PROPERTY, "/srv/reachai/.reachai/secrets.properties")));
+                Map.of("reachai.internal.service-secret", "g".repeat(32),
+                        ReachAiBootstrapEnvironmentPostProcessor.SECRETS_FILE_PROPERTY, "/srv/reachai/.reachai/secrets.properties")));
         admin("admin123");
         when(knowledge.info()).thenReturn(Map.of("dependencies", Map.of(
                 "milvus", Map.of("enabled", true, "address", "localhost:19530", "reachable", false),
@@ -66,11 +66,9 @@ class PlatformSystemCheckControllerTest {
     }
 
     @Test
-    void downServiceAndPublicDevelopmentSecretsAreReportedWithFixes() {
+    void downServiceAndShortSigningSecretAreReportedWithFixes() {
         allServices("DOWN");
-        environment.getPropertySources().addFirst(new MapPropertySource(
-                ReachAiLocalDevelopmentDefaultsEnvironmentPostProcessor.PROPERTY_SOURCE_NAME,
-                Map.of("reachai.internal.service-secret", "public")));
+        environment.setProperty("reachai.internal.service-secret", "too-short-for-production");
         admin("a-much-better-password");
 
         Map<String, Object> report = controller().systemCheck();
@@ -78,10 +76,23 @@ class PlatformSystemCheckControllerTest {
         assertEquals("ERROR", item(report, "knowledge").get("status"));
         assertTrue(String.valueOf(item(report, "knowledge").get("fix")).contains("./dev.sh status"));
         assertEquals("WARN", item(report, "secrets").get("status"));
+        org.junit.jupiter.api.Assertions.assertFalse(report.toString().contains("too-short-for-production"));
         assertEquals("OK", item(report, "admin-password").get("status"));
         // Knowledge is down, so its dependencies are not probed.
         verify(knowledge, never()).info();
         assertEquals("WARN", item(report, "milvus").get("status"));
+    }
+
+    @Test
+    void missingAndExplicitSigningSecretsHaveDistinctChecksWithoutDisclosingValues() {
+        allServices("DOWN");
+        admin("a-much-better-password");
+        assertEquals("ERROR", item(controller().systemCheck(), "secrets").get("status"));
+        String explicit = "e".repeat(32);
+        environment.setProperty("reachai.internal.service-secret", explicit);
+        var report = controller().systemCheck();
+        assertEquals("OK", item(report, "secrets").get("status"));
+        org.junit.jupiter.api.Assertions.assertFalse(report.toString().contains(explicit));
     }
 
     @Test
@@ -95,9 +106,9 @@ class PlatformSystemCheckControllerTest {
                 Map.of("control_platform_user", List.of("id", "wecom_user_id", "feishu_user_id")));
         PlatformDatabaseSchemaCheck schemaCheck = new PlatformDatabaseSchemaCheck(ds, List.of(
                 new PlatformDatabaseSchemaCheck.SchemaRequirement(
-                        "runtime_project_workflow_execution", List.of(), "sql/upgrade-20261206-project-workflow-executions.sql"),
+                        "runtime_project_workflow_execution", List.of()),
                 new PlatformDatabaseSchemaCheck.SchemaRequirement(
-                        "control_platform_user", List.of("wecom_user_id", "feishu_user_id"), "sql/upgrade-20261208-im-mobile-sso.sql")));
+                        "control_platform_user", List.of("wecom_user_id", "feishu_user_id"))));
 
         Map<String, Object> report = controllerWithSchema(schemaCheck).systemCheck();
         Map<String, Object> schemaItem = item(report, "database-schema");
@@ -107,7 +118,7 @@ class PlatformSystemCheckControllerTest {
     }
 
     @Test
-    void databaseSchemaCheckWarnsWithExactUpgradeScriptsWhenTableOrColumnMissing() throws Exception {
+    void databaseSchemaCheckDirectsUsersToPlanWhenTableOrColumnMissing() throws Exception {
         allServices("UP");
         admin("a-much-better-password");
         when(knowledge.info()).thenReturn(Map.of("dependencies", Map.of()));
@@ -117,17 +128,17 @@ class PlatformSystemCheckControllerTest {
                 Map.of("CONTROL_PLATFORM_USER", List.of("ID", "USERNAME")));
         PlatformDatabaseSchemaCheck schemaCheck = new PlatformDatabaseSchemaCheck(ds, List.of(
                 new PlatformDatabaseSchemaCheck.SchemaRequirement(
-                        "runtime_project_workflow_execution", List.of(), "sql/upgrade-20261206-project-workflow-executions.sql"),
+                        "runtime_project_workflow_execution", List.of()),
                 new PlatformDatabaseSchemaCheck.SchemaRequirement(
-                        "control_platform_user", List.of("wecom_user_id"), "sql/upgrade-20261208-im-mobile-sso.sql")));
+                        "control_platform_user", List.of("wecom_user_id"))));
 
         Map<String, Object> report = controllerWithSchema(schemaCheck).systemCheck();
         Map<String, Object> schemaItem = item(report, "database-schema");
         assertEquals("WARN", schemaItem.get("status"));
         assertTrue(String.valueOf(schemaItem.get("detail")).contains("runtime_project_workflow_execution"));
         assertTrue(String.valueOf(schemaItem.get("detail")).contains("control_platform_user.wecom_user_id"));
-        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/upgrade-20261206-project-workflow-executions.sql"));
-        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/upgrade-20261208-im-mobile-sso.sql"));
+        assertTrue(String.valueOf(schemaItem.get("fix")).contains("sql/README.md"));
+        assertTrue(String.valueOf(schemaItem.get("fix")).contains("reachai db plan"));
     }
 
     @Test
@@ -149,8 +160,7 @@ class PlatformSystemCheckControllerTest {
     }
 
     private PlatformSystemCheckController controller() {
-        return new PlatformSystemCheckController(services, knowledge, environment,
-                new PlatformDefaultAdminPasswordCheck(new PlatformAuthProperties(), users, encoder));
+        return controllerWithSchema(null);
     }
 
     private PlatformSystemCheckController controllerWithSchema(PlatformDatabaseSchemaCheck schemaCheck) {

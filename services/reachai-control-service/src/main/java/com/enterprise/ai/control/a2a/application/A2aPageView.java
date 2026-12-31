@@ -9,6 +9,14 @@ public record A2aPageView<T>(
         int limit,
         int offset) {
 
+    public static int limit(Integer requested) {
+        return requested == null ? 20 : Math.max(1, Math.min(requested, 200));
+    }
+
+    public static int offset(Integer requested) {
+        return requested == null ? 0 : Math.max(0, requested);
+    }
+
     public A2aPageView {
         items = items == null ? List.of() : List.copyOf(items);
     }

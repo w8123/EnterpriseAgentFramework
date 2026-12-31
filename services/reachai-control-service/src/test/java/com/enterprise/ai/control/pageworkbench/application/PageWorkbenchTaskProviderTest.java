@@ -118,7 +118,7 @@ class PageWorkbenchTaskProviderTest {
                         "只读订单详情",
                         List.of("getPageState"),
                         List.of("src/views/orders/Detail.vue"),
-                        List.of("只读取当前页面"),
+                        List.of("只读取当前页面"), null,
                         List.of(),
                         new WorkflowDraftView(
                                 "wf-orders-detail",
@@ -171,7 +171,7 @@ class PageWorkbenchTaskProviderTest {
                 fault.equals("WRONG_SCHEMA") ? "another-schema" : "reachai.page-workbench.workflow-engineering-draft.v1",
                 fault.equals("WRONG_TASK") ? "another-task" : "ait_page_test",
                 fault.equals("WRONG_PAGE") ? "another-page" : "orders.detail", "Draft",
-                List.of("getPageState"), List.of("src/views/orders/Detail.vue"), List.of("Read only"), List.of(),
+                List.of("getPageState"), List.of("src/views/orders/Detail.vue"), List.of("Read only"), null, List.of(),
                 fault.equals("MISSING_WORKFLOW") ? null : new WorkflowDraftView(
                         fault.equals("MISSING_ID") ? null : "wf-orders-detail", "orders-assistant", "Draft", "DRAFT",
                         fault.equals("MISSING_REVISION") ? null : LocalDateTime.of(2026, 9, 9, 10, 0)), null);
@@ -611,8 +611,8 @@ class PageWorkbenchTaskProviderTest {
             String resourcePrefix) {
         return new PageWorkbenchTaskProvider(
                 taskKind,
-                "READ_WRITE",
-                "reachai." + resourcePrefix,
+                accessMode(taskKind),
+                "reachai." + resourcePrefix.replaceFirst("-v1$", ""),
                 resources.load(resourcePrefix + ".schema.json"),
                 resources.load(resourcePrefix + ".example.json"),
                 pageCatalog,
@@ -627,18 +627,23 @@ class PageWorkbenchTaskProviderTest {
                 objectMapper);
     }
 
+    private static String accessMode(String kind) {
+        return PageWorkbenchTaskProvider.CODE_IMPLEMENTATION.equals(kind)
+                || PageWorkbenchTaskProvider.BROWSER_ACCEPTANCE.equals(kind) ? "READ_WRITE" : "READ_ONLY";
+    }
+
     private TaskDescriptor task(String taskKind) {
         return new TaskDescriptor(
                 "ait_page_test",
                 7L,
                 "orders",
-                taskKind,
+                "BUSINESS_PAGE_WORKBENCH",
                 taskKind,
                 "v1",
                 "TRAE",
                 "页面任务",
                 "完成当前页面目标",
-                "READ_WRITE",
+                accessMode(taskKind),
                 "RUNNING",
                 objectMapper.createObjectNode(),
                 List.of(new TaskTargetView(
@@ -662,7 +667,7 @@ class PageWorkbenchTaskProviderTest {
                 "ait_page_workflow_test",
                 7L,
                 "orders",
-                PageWorkbenchTaskProvider.BROWSER_ACCEPTANCE,
+                "BUSINESS_PAGE_WORKBENCH",
                 PageWorkbenchTaskProvider.BROWSER_ACCEPTANCE,
                 "v1",
                 "TRAE",
@@ -703,7 +708,7 @@ class PageWorkbenchTaskProviderTest {
                 "/orders/:id",
                 "http://localhost:5173/orders/1",
                 "src/views/orders/Detail.vue",
-                "AI_CODING",
+                "AI_SCAN",
                 "ACTIVE",
                 null,
                 null,
@@ -722,7 +727,7 @@ class PageWorkbenchTaskProviderTest {
                 "读取页面状态",
                 "读取当前页面状态",
                 "QUERY",
-                "LOW",
+                "READ",
                 false,
                 null,
                 objectMapper.createObjectNode(),
@@ -733,7 +738,7 @@ class PageWorkbenchTaskProviderTest {
                 "MANUAL",
                 "ACTIVE",
                 objectMapper.createObjectNode(),
-                null);
+                null, null);
     }
 
     private PublishedWorkflowView publishedWorkflow() {
@@ -770,8 +775,7 @@ class PageWorkbenchTaskProviderTest {
                 "event-" + System.nanoTime(),
                 "artifact-" + System.nanoTime(),
                 new ArtifactContractRef(contractKey, "v1"),
-                content,
-                null);
+                content);
     }
 
     private ObjectNode example(String resourcePrefix) {

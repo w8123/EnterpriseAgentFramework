@@ -111,13 +111,14 @@ public class TrustedMcpRuntimeExecutionGateway implements McpRuntimeExecutionGat
         metadata.put("connectionId", command.connectionId());
         putIfPresent(metadata, "aiToolKind", command.aiToolKind());
         metadata.put("externalUserId", command.externalUserId());
-        metadata.put("publicationId", command.publicationId());
+        if (!"ASSISTANT".equals(command.aiToolKind())) metadata.put("publicationId", command.publicationId());
         metadata.put("revisionNo", command.revisionNo());
         putIfPresent(metadata, "projectId", command.projectId());
         metadata.put("projectCode", command.projectCode());
         metadata.put("tenantId", command.tenantId());
         // Account roles are resolved from the employee directory by Control, not tool arguments.
         metadata.put("employeeRoles", command.employeeRoles() == null ? java.util.List.of() : command.employeeRoles());
+        if (command.personalApplicationRead()) metadata.put("personalApplicationRead", true);
         requestBody.put("metadata", metadata);
         return send(requestBody, IDENTITY_SOURCE_MCP_EMPLOYEE, command.tenantId(), command.externalUserId());
     }
@@ -127,7 +128,7 @@ public class TrustedMcpRuntimeExecutionGateway implements McpRuntimeExecutionGat
         byte[] payload = write(requestBody);
         Map<String, String> headers = signer.sign(
                 "POST", EXECUTE_PATH, identitySource, tenantId, principalKey, payload);
-        Map<String, Object> result = postJson(EXECUTE_PATH, payload, headers, principalKey);
+        Map<String, Object> result = postJson(EXECUTE_PATH, payload, headers);
 
         boolean success = Boolean.TRUE.equals(result.get("success"));
         return new ExecutionOutcome(
@@ -140,7 +141,7 @@ public class TrustedMcpRuntimeExecutionGateway implements McpRuntimeExecutionGat
     }
 
     private Map<String, Object> postJson(
-            String path, byte[] payload, Map<String, String> signedHeaders, String principalKey) {
+            String path, byte[] payload, Map<String, String> signedHeaders) {
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder()
                     .uri(URI.create(runtimeServiceUrl + path))
@@ -169,18 +170,14 @@ public class TrustedMcpRuntimeExecutionGateway implements McpRuntimeExecutionGat
             failure.put("code", safeCode);
             return failure;
         } catch (HttpTimeoutException timeoutFailure) {
-            return failure("MCP_RUNTIME_TIMEOUT",
-                    "Runtime tool execution timed out after dispatch may have started");
+            return failure("MCP_RUNTIME_TIMEOUT");
         } catch (ConnectException notSent) {
-            return failure("MCP_RUNTIME_UNAVAILABLE",
-                    "Runtime could not be reached before the request was sent");
+            return failure("MCP_RUNTIME_UNAVAILABLE");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            return failure("MCP_RUNTIME_INTERRUPTED",
-                    "Runtime tool execution was interrupted after dispatch may have started");
+            return failure("MCP_RUNTIME_INTERRUPTED");
         } catch (IOException transport) {
-            return failure("MCP_RUNTIME_IO_FAILURE",
-                    "Runtime connection failed after dispatch may have started");
+            return failure("MCP_RUNTIME_IO_FAILURE");
         }
     }
 
@@ -240,8 +237,7 @@ public class TrustedMcpRuntimeExecutionGateway implements McpRuntimeExecutionGat
         }
     }
 
-    private Map<String, Object> failure(String code, String message) {
-        // The message stays out of the JSON-RPC surface; the code is the stable contract.
+    private Map<String, Object> failure(String code) {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("success", false);
         result.put("code", code);

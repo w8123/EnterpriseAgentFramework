@@ -1,4 +1,4 @@
-import type { ToolParameter } from './tool'
+import type { AssetParameter } from './assetParameter'
 
 /**
  * Console-only invocation snapshot. The target and credential details are
@@ -19,7 +19,7 @@ export interface BusinessMethodInvocationContext {
   sourceAvailability?: string | null
   enabled: boolean
   sideEffect?: string | null
-  parameters: ToolParameter[]
+  parameters: AssetParameter[]
   requestBodyType?: string | null
   responseType?: string | null
   /** Safe owner-provided label, never a URL or credential. */

@@ -72,8 +72,9 @@ class RuntimeTraceRootLifecyclePersistenceTest {
     @ValueSource(strings = {"SUCCESS", "FAILED", "ERROR", "CANCELLED", "TIMEOUT"})
     void lateCompletionPreservesTheExistingTerminalEvidence(String status) {
         seed(status);
-        supervisor.finish(new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", 1L, START),
-                true, "OK", "late response", Map.of());
+        supervisor.finish(new SupervisorExecutionTraceService.TraceHandle("trace-1", "root-1", 1L, START,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope(null, null, null, "AGENTSCOPE")),
+                true, "OK", "late response", Map.of(), null);
         var stored = spans.selectById(1L);
         assertEquals(status, stored.getStatus());
         assertEquals("original terminal evidence", stored.getErrorMessage());
@@ -84,8 +85,9 @@ class RuntimeTraceRootLifecyclePersistenceTest {
     @Test
     void completionCannotWriteAnotherTraceThroughAValidDatabaseId() {
         seed("RUNNING");
-        supervisor.finish(new SupervisorExecutionTraceService.TraceHandle("other-trace", "other-root", 1L, START),
-                true, "OK", "foreign response", Map.of());
+        supervisor.finish(new SupervisorExecutionTraceService.TraceHandle("other-trace", "other-root", 1L, START,
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope(null, null, null, "AGENTSCOPE")),
+                true, "OK", "foreign response", Map.of(), null);
         assertEquals("RUNNING", spans.selectById(1L).getStatus());
         verifyNoInteractions(runs);
     }

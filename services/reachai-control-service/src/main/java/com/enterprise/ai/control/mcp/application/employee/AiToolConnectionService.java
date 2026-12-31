@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.mcp.application.employee;
 
+import com.enterprise.ai.control.governance.ControlToolAclDecisionService;
 import com.enterprise.ai.control.identity.BusinessUserSyncService;
 import com.enterprise.ai.control.mcp.application.port.AiToolConnectionRepository;
 import com.enterprise.ai.control.mcp.application.port.McpEmployeeAccessRepository;
@@ -49,6 +50,7 @@ public class AiToolConnectionService {
     private final McpEmployeeAccessRepository accessRepository;
     private final McpPublicationRepository publicationRepository;
     private final BusinessUserSyncService businessUserSyncService;
+    private final ControlToolAclDecisionService acl;
     private final McpHubProperties properties;
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -56,31 +58,21 @@ public class AiToolConnectionService {
                                    McpEmployeeAccessRepository accessRepository,
                                    McpPublicationRepository publicationRepository,
                                    BusinessUserSyncService businessUserSyncService,
-                                   McpHubProperties properties) {
+                                   McpHubProperties properties,
+                                   ControlToolAclDecisionService acl) {
         this.connectionRepository = connectionRepository;
         this.accessRepository = accessRepository;
         this.publicationRepository = publicationRepository;
         this.businessUserSyncService = businessUserSyncService;
         this.properties = properties;
+        this.acl = acl;
     }
 
     /** Systems the employee may tick: the current one plus systems they also have an account in. */
     public List<SystemOption> options(EmployeeOwner owner) {
-        Set<String> linked = linkedSystems(owner);
-        List<SystemOption> options = new ArrayList<>();
-        for (McpEmployeeAccess access : accessRepository.findEnabled()) {
-            if (!linked.contains(access.projectCode())) {
-                continue;
-            }
-            liveRevision(access).ifPresent(revision -> options.add(new SystemOption(
-                    access.projectCode(),
-                    access.label(),
-                    (int) revision.tools().stream().filter(McpToolProjection::hasTrustedRiskContract)
-                            .filter(tool -> !"IRREVERSIBLE".equalsIgnoreCase(tool.riskLevel())).count(),
-                    access.projectCode().equals(owner.projectCode()))));
-        }
-        options.sort((a, b) -> Boolean.compare(b.current(), a.current()));
-        return options;
+        return capabilities(owner).stream()
+                .map(system -> new SystemOption(system.projectCode(), system.name(), system.tools().size(), system.current()))
+                .toList();
     }
 
     /**
@@ -95,19 +87,20 @@ public class AiToolConnectionService {
             if (!linked.contains(access.projectCode())) {
                 continue;
             }
+            var account = businessUserSyncService.activeAccount(owner.tenantId(), owner.businessUserId(), access.projectCode());
+            if (account.isEmpty() || !access.projectCode().equals(account.get().appId())) continue;
             liveRevision(access).ifPresent(revision -> {
-                List<CapabilityView> tools = new ArrayList<>();
-                for (McpToolProjection tool : revision.tools()) {
-                    if (!tool.hasTrustedRiskContract()) continue;
-                    String risk = tool.riskLevel() == null || tool.riskLevel().isBlank()
-                            ? "WRITE" : tool.riskLevel().trim().toUpperCase(Locale.ROOT);
-                    if ("IRREVERSIBLE".equals(risk)) {
-                        continue;
-                    }
-                    boolean read = "READ".equals(risk);
-                    tools.add(new CapabilityView(tool.name(), tool.description(), read,
-                            !read && access.writeApprovalRequired()));
-                }
+                var candidates = revision.tools().stream().filter(McpToolProjection::hasTrustedRiskContract)
+                        .filter(tool -> !"IRREVERSIBLE".equalsIgnoreCase(tool.riskLevel())).toList();
+                var targets = candidates.stream().map(tool -> new ControlToolAclDecisionService.Target("TOOL", tool.sourceRef()))
+                        .distinct().toList();
+                var decisions = acl.decideAll(account.get().roles(), access.projectId(), access.projectCode(), targets);
+                var tools = candidates.stream()
+                        .filter(tool -> ControlToolAclDecisionService.DECISION_ALLOW.equals(decisions.get(tool.sourceRef())))
+                        .map(tool -> {
+                            boolean read = "READ".equalsIgnoreCase(tool.riskLevel());
+                            return new CapabilityView(tool.name(), tool.description(), read, !read && access.writeApprovalRequired());
+                        }).toList();
                 systems.add(new SystemCapabilities(access.projectCode(), access.label(),
                         access.projectCode().equals(owner.projectCode()), tools));
             });
@@ -192,7 +185,9 @@ public class AiToolConnectionService {
                 || publication.get().currentRevisionId() == null) {
             return Optional.empty();
         }
-        return publicationRepository.findRevision(access.publicationId(), publication.get().currentRevisionId());
+        return publicationRepository.findRevision(access.publicationId(), publication.get().currentRevisionId())
+                .filter(revision -> revision.publicationId() == access.publicationId()
+                        && publication.get().currentRevisionId().equals(revision.id()));
     }
 
     private Map<String, String> systemLabels() {

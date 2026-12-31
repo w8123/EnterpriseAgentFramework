@@ -42,13 +42,13 @@ public class McpReferenceMetadataPersistenceTest {
             assertEquals(McpPublishedReferenceReader.fingerprint(snapshot), metadata.getSnapshotFingerprint());
             assertNotNull(metadata.getPublishedAt());
             var reader = new McpPublishedReferenceReader(publications, revisions, new ObjectMapper());
-            assertTrue(reader.inspect().complete()); assertTrue(reader.inspect().complete());
+            assertTrue(reader.inspect(java.util.Set.of("orders:读取"), java.util.Map.of()).complete()); assertTrue(reader.inspect(java.util.Set.of("orders:读取"), java.util.Map.of()).complete());
             verify(revisions, times(1)).referenceBodies(any());
             assertNull(revisions.referenceBodies(List.of(12L)).get(0).getRiskSummaryJson());
             jdbc.update("UPDATE control_mcp_publication_revision SET tools_snapshot_json='null' WHERE id=12");
-            assertFalse(reader.inspect().complete()); verify(revisions, times(3)).referenceBodies(any());
+            assertFalse(reader.inspect(java.util.Set.of("orders:读取"), java.util.Map.of()).complete()); verify(revisions, times(3)).referenceBodies(any());
             jdbc.update("UPDATE control_mcp_publication SET state='DRAFT' WHERE id=1");
-            assertEquals(List.of(), reader.inspect().bindings());
+            assertEquals(List.of(), reader.inspect(java.util.Set.of("orders:读取"), java.util.Map.of()).bindings());
         } finally { jdbc.execute("SHUTDOWN"); }
     }
 }

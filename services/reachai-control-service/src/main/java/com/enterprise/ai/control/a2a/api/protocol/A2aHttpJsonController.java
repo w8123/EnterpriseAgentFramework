@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.api.protocol;
 
+import com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision;
 import com.enterprise.ai.control.a2a.application.identity.A2aInboundCallContext;
 import com.enterprise.ai.control.a2a.application.task.A2aTaskApplicationService;
 import com.enterprise.ai.control.a2a.application.task.A2aTaskCompletionWaiter;
@@ -94,7 +95,7 @@ public class A2aHttpJsonController {
         }
         ListResult result = service.list(call, new ListQuery(
                 tenant, contextId, parsedState, requestedPageSize, mapper.decodeOffset(pageToken),
-                mapper.historyLength(historyLength),
+                historyLength,
                 statusTimestampAfter == null ? null
                         : statusTimestampAfter.withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime(),
                 includeArtifacts));
@@ -146,7 +147,7 @@ public class A2aHttpJsonController {
     private <T> ResponseEntity<T> ok(HttpServletRequest request, T body) {
         return ResponseEntity.ok()
                 .contentType(A2aResponseMediaTypes.negotiate(request))
-                .header(A2aProtocolRequestGuard.VERSION_HEADER, "1.0")
+                .header(A2aProtocolRequestGuard.VERSION_HEADER, A2aPublicationRevision.PROTOCOL_VERSION)
                 .body(body);
     }
 

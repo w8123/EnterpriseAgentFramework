@@ -16,6 +16,7 @@ enum McpProtocolError {
     PROTOCOL(400, -32600, Map.of(
             "MCP_REQUEST_INVALID", -32600,
             "MCP_METHOD_NOT_FOUND", -32601,
+            "MCP_RESOURCE_NOT_FOUND", -32002,
             "MCP_PARAMS_INVALID", -32602,
             "MCP_TOOL_NAME_REQUIRED", -32602,
             "MCP_PROTOCOL_HEADER_MISMATCH", -32020,

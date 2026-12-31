@@ -42,7 +42,7 @@ class RuntimeMcpPlatformWorkflowAuthoringAdapterTest {
         var authorization = new PlatformAuthorizationService(null, null, null, null);
         var access = new RuntimeManagementAccess(new PlatformRequestAuthorization(authorization),
                 mock(CapabilityProjectOnboardingClient.class));
-        var adapter = new RuntimeMcpPlatformWorkflowAuthoringAdapter(runtime, access, new RuntimeMcpActorScope());
+        var adapter = new RuntimeMcpPlatformWorkflowAuthoringAdapter(runtime, access, new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         when(runtime.getWorkflow("orders-wf")).thenReturn(ResponseEntity.ok(Map.of("projectCode", "orders")));
         when(runtime.getWorkflow("billing-wf")).thenReturn(ResponseEntity.ok(Map.of("projectCode", "billing")));
@@ -64,7 +64,7 @@ class RuntimeMcpPlatformWorkflowAuthoringAdapterTest {
         var authorization = new PlatformAuthorizationService(null, null, null, null);
         var adapter = new RuntimeMcpPlatformWorkflowAuthoringAdapter(runtime,
                 new RuntimeManagementAccess(new PlatformRequestAuthorization(authorization),
-                        mock(CapabilityProjectOnboardingClient.class)), new RuntimeMcpActorScope());
+                        mock(CapabilityProjectOnboardingClient.class)), new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
         when(runtime.getWorkflow("wf")).thenReturn(ResponseEntity.ok(Map.of("projectCode", "orders")));
         when(runtime.patchWorkflowAiCoding(eq("wf"), any())).thenReturn(ResponseEntity.ok(Map.of("saved", false)));
@@ -81,10 +81,10 @@ class RuntimeMcpPlatformWorkflowAuthoringAdapterTest {
         var projects = mock(CapabilityProjectOnboardingClient.class);
         var adapter = new RuntimeMcpPlatformWorkflowAuthoringAdapter(runtime,
                 new RuntimeManagementAccess(new PlatformRequestAuthorization(authorization), projects),
-                new RuntimeMcpActorScope());
+                new RuntimeMcpActorScope(new com.enterprise.ai.control.identity.PlatformDelegatedRequestScope()));
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
-        when(projects.getProjectById(12L)).thenReturn(Map.of("id", 12, "projectCode", "orders"));
-        when(projects.getProjectById(13L)).thenReturn(Map.of("id", 13, "projectCode", "billing"));
+        when(projects.getProjectById(12L)).thenReturn(Map.of("projectId", 12, "projectCode", "orders"));
+        when(projects.getProjectById(13L)).thenReturn(Map.of("projectId", 13, "projectCode", "billing"));
         Map<String, Object> own = Map.of("projectId", 12L, "projectCode", "orders");
         Map<String, Object> other = Map.of("projectId", 13L, "projectCode", "billing");
         when(runtime.createWorkflow(own)).thenReturn(ResponseEntity.ok(Map.of("id", "wf")));

@@ -48,7 +48,7 @@ class ProviderErrorPrivacyTest {
                     .connectionConfig(Map.of("baseUrl", "http://127.0.0.1:" + server.getAddress().getPort())).build();
             ChatRequest request = ChatRequest.builder().messages(List.of(
                     ChatRequest.ChatMessage.builder().role("user").content("synthetic input").build())).build();
-            OpenAiCompatibleRuntimeClient client = new OpenAiCompatibleRuntimeClient(new ObjectMapper());
+            OpenAiCompatibleRuntimeClient client = ModelRuntimeTestSupport.client(new ObjectMapper());
             BizException sync = assertThrows(BizException.class, () -> client.chat(runtime, request));
             assertTrue(sync.getMessage().contains("上下文长度"));
             assertFalse(sync.getMessage().contains(secret));

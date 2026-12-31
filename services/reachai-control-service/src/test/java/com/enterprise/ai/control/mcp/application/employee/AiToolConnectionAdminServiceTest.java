@@ -23,7 +23,7 @@ class AiToolConnectionAdminServiceTest {
 
     @BeforeEach
     void setUp() {
-        access.save(new McpEmployeeAccess(null, 11L, "yudao-erp", "芋道 ERP", true));
+        access.save(new McpEmployeeAccess(null, 11L, 1L, "yudao-erp", "芋道 ERP", true, true));
     }
 
     @Test

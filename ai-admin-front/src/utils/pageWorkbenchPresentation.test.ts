@@ -2,13 +2,9 @@ import { describe, expect, it } from 'vitest'
 import type { ProjectPage } from '@/types/pageWorkbench'
 import {
   pageWorkbenchHumanText,
-  pageWorkbenchModuleName,
-  pageWorkbenchPageDescription,
   pageWorkbenchPageName,
+  pageWorkbenchReadinessStatusLabel,
   pageWorkbenchRiskLabel,
-  pageWorkbenchSourceLabel,
-  pageWorkbenchTaskSummary,
-  pageWorkbenchTaskTitle,
 } from './pageWorkbenchPresentation'
 
 const page = {
@@ -41,24 +37,11 @@ describe('pageWorkbenchPresentation', () => {
 
   it('replaces English-only generated copy without hiding technical identity', () => {
     expect(pageWorkbenchPageName(page)).toBe('页面 · /assessment-scenarios')
-    expect(pageWorkbenchPageDescription(page)).toBe('尚未提供中文页面说明。')
-    expect(pageWorkbenchModuleName(page.moduleName, page.moduleKey)).toBe(
-      '业务模块 · assessment',
-    )
   })
 
-  it('localizes enum values and weak task output', () => {
-    expect(pageWorkbenchSourceLabel('AI_SCAN')).toBe('AI 扫描')
+  it('localizes action risks and diagnostic statuses', () => {
     expect(pageWorkbenchRiskLabel('IRREVERSIBLE')).toBe('不可逆')
-    expect(pageWorkbenchTaskTitle('Connect QMSSMP to ReachAI', '项目接入')).toBe(
-      '项目接入任务',
-    )
-    expect(
-      pageWorkbenchTaskSummary(
-        'Integration finished.',
-        'Connect system.',
-        '待平台验证',
-      ),
-    ).toBe('当前进度：待平台验证')
+    expect(pageWorkbenchReadinessStatusLabel('WARN')).toBe('需注意')
+    expect(pageWorkbenchReadinessStatusLabel('NOT_REQUIRED')).toBe('无需验收')
   })
 })

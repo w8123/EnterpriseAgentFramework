@@ -12,6 +12,7 @@
       <el-table v-loading="loading" :data="versions" class="config-version-table agent-version-table">
         <el-table-column label="版本" width="90"><template #default="{ row }"><strong>v{{ row.versionNo }}</strong></template></el-table-column>
         <el-table-column label="状态" width="110"><template #default="{ row }"><el-tag :type="versionStatusType(row.status)">{{ configVersionStatusLabel(row.status) }}</el-tag></template></el-table-column>
+        <el-table-column label="员工选模" min-width="140"><template #default="{ row }">{{ modelSelectionSummary(versionModelSelection(row.configJson)) }}</template></el-table-column>
         <el-table-column label="Workflow" width="100"><template #default="{ row }">{{ row.tools?.length || 0 }} 个</template></el-table-column>
         <el-table-column label="Skill" width="100"><template #default="{ row }">{{ row.skills?.length || 0 }} 个</template></el-table-column>
         <el-table-column prop="publishedBy" label="发布人" min-width="140" />
@@ -32,7 +33,11 @@
       <el-descriptions :column="1" border>
         <el-descriptions-item label="发布人">{{ preview.publishedBy || '尚未发布' }}</el-descriptions-item>
         <el-descriptions-item label="发布时间">{{ preview.publishedAt ? formatDateTime(preview.publishedAt) : '—' }}</el-descriptions-item>
-        <el-descriptions-item label="模型">{{ preview.modelInstanceId || '未配置' }}</el-descriptions-item>
+        <el-descriptions-item label="员工选模范围">{{ modelSelectionSummary(previewSelection) }}</el-descriptions-item>
+        <el-descriptions-item :label="previewSelection.mode === 'FIXED' ? '固定模型' : '默认模型'">{{ modelName(preview.modelInstanceId) }}</el-descriptions-item>
+        <el-descriptions-item v-if="previewSelection.mode === 'LIMITED'" label="可选模型">
+          <div v-for="id in previewSelection.modelInstanceIds" :key="id">{{ modelName(id) }}</div>
+        </el-descriptions-item>
         <el-descriptions-item label="策略">{{ preview.policyProfile === 'DEV_ALLOW_ALL' ? '研发模式' : '标准策略' }}</el-descriptions-item>
         <el-descriptions-item label="总超时">{{ preview.totalTimeoutMs / 1000 }} 秒</el-descriptions-item>
         <el-descriptions-item label="Workflow">
@@ -65,17 +70,18 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, ref, shallowRef } from 'vue'
 import { getAgentVersionHistory } from '@/api/workflow'
 import type { AgentConfigVersion } from '@/types/agent'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import WorkbenchPanel from '@/components/common/WorkbenchPanel.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { useAgentEditorContext } from './useAgentEditor'
+import { modelSelectionSummary, versionModelSelection } from './agentModelSelection'
 
 defineProps<{ busy?: boolean }>()
 
-const { agentId, hasChanges, canWriteAgent, activeConfig, draftConfig, handleCopyVersion } = useAgentEditorContext()
+const { agentId, hasChanges, canWriteAgent, activeConfig, draftConfig, handleCopyVersion, llmModelInstances } = useAgentEditorContext()
 const pageSize = 10
 const page = ref(1)
 const total = ref(0)
@@ -83,6 +89,13 @@ const versions = shallowRef<AgentConfigVersion[]>([])
 const loading = ref(false)
 const failed = ref(false)
 const preview = shallowRef<AgentConfigVersion | null>(null)
+const previewSelection = computed(() => versionModelSelection(preview.value?.configJson))
+
+function modelName(id?: string | null) {
+  if (!id) return '未配置'
+  const model = llmModelInstances.value.find(item => item.id === id)
+  return model?.name ? model.name + ' · ' + id : id
+}
 
 function versionStatusType(status?: string) {
   if (status === 'ACTIVE') return 'success'

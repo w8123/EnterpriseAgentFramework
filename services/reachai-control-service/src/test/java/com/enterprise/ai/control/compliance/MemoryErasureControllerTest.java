@@ -65,7 +65,7 @@ class MemoryErasureControllerTest {
         PlatformAuthorizationService authorization = mock(PlatformAuthorizationService.class);
         PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
         MemoryErasureController controller =
-                new MemoryErasureController(service, authorization, audit);
+                new MemoryErasureController(service, new com.enterprise.ai.control.identity.PlatformRequestAuthorization(authorization), audit);
         PlatformAuthenticatedSession actor = actor();
         var command = new MemoryErasureOrchestrationService.CreateCommand(
                 MemoryErasureOrchestrationService.CONFIRMATION,
@@ -82,7 +82,7 @@ class MemoryErasureControllerTest {
 
         assertEquals(202, response.getStatusCode().value());
         verify(authorization).requireGlobalPermission(
-                actor, MemoryErasureController.MANAGE_PERMISSION);
+                actor, "context:memory:erasure:manage");
         ArgumentCaptor<Map> details = ArgumentCaptor.forClass(Map.class);
         verify(audit).record(eq(actor), eq("MEMORY_ERASURE_REQUEST_CREATED"),
                 eq("MEMORY_ERASURE_REQUEST"), eq("request-42"), details.capture());
@@ -96,7 +96,7 @@ class MemoryErasureControllerTest {
         PlatformAuthorizationService authorization = mock(PlatformAuthorizationService.class);
         PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
         MemoryErasureController controller =
-                new MemoryErasureController(service, authorization, audit);
+                new MemoryErasureController(service, new com.enterprise.ai.control.identity.PlatformRequestAuthorization(authorization), audit);
 
         ResponseStatusException failure = assertThrows(ResponseStatusException.class,
                 () -> controller.get(new MockHttpServletRequest(), "request-42"));

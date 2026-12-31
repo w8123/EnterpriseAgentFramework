@@ -83,7 +83,7 @@ public class RegistryOperationsCompatibilityController {
         byte[] payload = body == null ? new byte[0] : body;
         var verified = verifyProjectRequest(projectRequestVerifier, servletRequest, projectCode, appKey, timestamp,
                 nonce, bodySha256, signature, payload);
-        String runtimePath = "/api/registry/projects/" + verified.projectCode() + "/agent-graphs/sync";
+        String runtimePath = "/internal/runtime/registry/projects/" + verified.projectCode() + "/agent-graphs/sync";
         byte[] resolved = workflowResources.resolve(verified, payload);
         return runtimeProxyClient.syncAgentGraphs(
                 verified.projectCode(),
@@ -101,7 +101,7 @@ public class RegistryOperationsCompatibilityController {
                 request.getHeader(ProjectRequestAuthHeaders.APP_KEY), request.getHeader(ProjectRequestAuthHeaders.TIMESTAMP),
                 request.getHeader(ProjectRequestAuthHeaders.NONCE), request.getHeader(ProjectRequestAuthHeaders.BODY_SHA256),
                 request.getHeader(ProjectRequestAuthHeaders.SIGNATURE), payload);
-        String path = "/api/registry/projects/" + project.projectCode() + "/workflow-run-events";
+        String path = "/internal/runtime/registry/projects/" + project.projectCode() + "/workflow-run-events";
         return runtimeProxyClient.recordSdkWorkflowEvent(project.projectCode(),
                 internalSigner.sign("POST", path, InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL,
                         project.projectCode(), project.internalActorId(), payload), payload);

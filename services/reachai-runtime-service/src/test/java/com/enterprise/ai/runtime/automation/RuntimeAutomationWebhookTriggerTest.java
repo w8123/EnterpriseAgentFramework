@@ -144,7 +144,29 @@ class RuntimeAutomationWebhookTriggerTest {
         when(engineProvider.getIfAvailable()).thenReturn(mock(RuntimeAutomationEnginePort.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "enabled", true);
         service.setClock(Clock.fixed(fixedNow, ZoneOffset.UTC));
-        actor = new RuntimeAutomationService.Actor("default", "platform-user-1");
+        actor = new RuntimeAutomationService.Actor("default", "platform-user:1");
+        authorize(service);
+    }
+
+    private static void authorize(RuntimeAutomationService service) {
+        var cc = mock(com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.class);
+        when(cc.resolveAutomationRunAs(any())).thenReturn(
+                new com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient.AutomationRunAsResolution(
+                        "SERVICE_AUTHORIZED", "default", null, List.of()));
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "runAs", new RuntimeAutomationRunAs(cc));
+    }
+
+    @Test
+    void damagedStoredMappingOrMissingAuthModeCannotTurnIntoADefaultWebhook() {
+        assertTrue(RuntimeAutomationWebhookSupport.readPayloadMapping(null, objectMapper).isEmpty());
+        for (String corrupt : java.util.List.of("{bad", "null", "[]")) {
+            assertThrows(IllegalStateException.class,
+                    () -> RuntimeAutomationWebhookSupport.readPayloadMapping(corrupt, objectMapper));
+        }
+        var version = new RuntimeAutomationVersionEntity();
+        version.setWebhookSecretHash(RuntimeAutomationWebhookSupport.sha256Hex("fixture"));
+        assertThrows(RuntimeAutomationException.class, () -> RuntimeAutomationWebhookSupport.verifyAuthentication(
+                version, "", "delivery-1", Map.of("X-Webhook-Secret", "fixture"), null, Clock.systemUTC()));
     }
 
     @Test
@@ -153,12 +175,12 @@ class RuntimeAutomationWebhookTriggerTest {
                 "订单 Webhook", "外部订单事件触发", "default", 1L, "erp", null, true,
                 new RuntimeAutomationViews.TargetCommand("WORKFLOW", "wf_order_1", 10L),
                 new RuntimeAutomationViews.ScheduleCommand("WEBHOOK", null, null, "Asia/Shanghai", null, null, null),
-                null,
+                new RuntimeAutomationViews.ExecutionPolicyCommand(null, null, null, null, null, null, false),
                 Map.of("channel", "default-channel"),
                 new RuntimeAutomationViews.WebhookConfigCommand(
                         "BEARER",
                         Map.of("orderId", "body.order.id", "firstSku", "body.items.0.sku", "eventSource", "headers.x-source"),
-                        false)), actor);
+                        false), false, null), actor);
 
         String key = created.automation().automationKey();
         String secret = created.issuedWebhookSecret();
@@ -196,6 +218,12 @@ class RuntimeAutomationWebhookTriggerTest {
         Map<String, Object> metaHeaders = (Map<String, Object>) meta.get("headers");
         assertFalse(metaHeaders.containsKey("authorization"), "secret header must never be persisted in snapshot");
 
+        assertEquals("AUTOMATION_WEBHOOK_DELIVERY_ID_REQUIRED", assertThrows(RuntimeAutomationException.class,
+                () -> service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
+                        body, Map.of("X-Webhook-Secret", secret), null))).code());
+        assertEquals("AUTOMATION_WEBHOOK_DELIVERY_CONFLICT", assertThrows(RuntimeAutomationException.class,
+                () -> service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
+                        "{}", Map.of("X-Webhook-Secret", secret), "deliv-100"))).code());
         // Duplicate deliveryId returns the same occurrence idempotently
         var deduped = service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
                 body, Map.of("X-Webhook-Secret", secret), "deliv-100"));
@@ -226,26 +254,30 @@ class RuntimeAutomationWebhookTriggerTest {
                 "签名 Webhook", null, "default", 1L, "erp", null, true,
                 new RuntimeAutomationViews.TargetCommand("WORKFLOW", "wf_order_1", 10L),
                 new RuntimeAutomationViews.ScheduleCommand("WEBHOOK", null, null, "UTC", null, null, null),
-                null,
+                new RuntimeAutomationViews.ExecutionPolicyCommand(null, null, null, null, null, null, false),
                 Map.of(),
-                new RuntimeAutomationViews.WebhookConfigCommand("HMAC_SHA256", Map.of("event", "body.event"), false)), actor);
+                new RuntimeAutomationViews.WebhookConfigCommand("HMAC_SHA256", Map.of("event", "body.event"), false), false, null), actor);
 
         String key = created.automation().automationKey();
         String secret = created.issuedWebhookSecret();
         String body = "{\"event\":\"payment.succeeded\"}";
         String ts = String.valueOf(fixedNow.getEpochSecond());
-        String sig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(secret, ts + "." + body);
+        String sig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(secret, ts + ".paid-1." + body);
 
         var ok = service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
-                body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", sig), null));
+                body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", sig), "paid-1"));
         assertEquals("WEBHOOK", ok.sourceType());
+
+        assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(RuntimeAutomationException.class,
+                () -> service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
+                        body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", sig), "changed-id"))).status());
 
         // Stale timestamp outside ±300s replay window is rejected
         String staleTs = String.valueOf(fixedNow.getEpochSecond() - 600);
-        String staleSig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(secret, staleTs + "." + body);
+        String staleSig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(secret, staleTs + ".paid-1." + body);
         RuntimeAutomationException staleEx = assertThrows(RuntimeAutomationException.class, () ->
                 service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
-                        body, Map.of("X-ReachAI-Timestamp", staleTs, "X-ReachAI-Signature", staleSig), null)));
+                        body, Map.of("X-ReachAI-Timestamp", staleTs, "X-ReachAI-Signature", staleSig), "paid-1")));
         assertEquals(HttpStatus.UNAUTHORIZED, staleEx.status());
         assertEquals("AUTOMATION_WEBHOOK_TIMESTAMP_EXPIRED", staleEx.code());
 
@@ -257,11 +289,11 @@ class RuntimeAutomationWebhookTriggerTest {
 
         assertThrows(RuntimeAutomationException.class, () ->
                 service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
-                        body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", sig), null)));
+                        body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", sig), "paid-1")));
 
-        String newSig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(newSecret, ts + "." + body);
+        String newSig = "sha256=" + RuntimeAutomationWebhookSupport.hmacSha256Hex(newSecret, ts + ".paid-1." + body);
         var okAfterRotate = service.triggerWebhook(key, new RuntimeAutomationViews.WebhookTriggerRequest(
-                body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", newSig), null));
+                body, Map.of("X-ReachAI-Timestamp", ts, "X-ReachAI-Signature", newSig), "paid-1"));
         assertEquals("PENDING", okAfterRotate.status());
     }
 
@@ -309,6 +341,14 @@ class RuntimeAutomationWebhookTriggerTest {
         ver.setMaxAttempts(3);
         ver.setInputJson("{}");
         ver.setPrincipalSnapshotJson("{}");
+        authorize(raceService);
+        ver.setTargetSnapshotJson("{\"fingerprintSha256\":\"fp\"}");
+        ver.setPrincipalId("automation:" + targetKey);
+        ver.setPrincipalType("SERVICE_ACCOUNT");
+        ver.setRequireEmployee(false);
+        ver.setRunAsUserId("platform-user:1");
+        when(targetValidator.validate(any(), any(), any())).thenReturn(new RuntimeAutomationTargetValidator.TargetSnapshot(
+                "WORKFLOW", "wf_order_1", 10L, 10L, "erp", Map.of(), "fp"));
         when(versionMapper.selectById(88L)).thenReturn(ver);
 
         RuntimeAutomationOccurrenceEntity winner = new RuntimeAutomationOccurrenceEntity();
@@ -320,6 +360,8 @@ class RuntimeAutomationWebhookTriggerTest {
         winner.setStatus("PENDING");
         winner.setAttemptCount(0);
         winner.setMaxAttempts(3);
+        winner.setInputSnapshotJson("{\"_webhook\":{\"bodyDigest\":\"" +
+                RuntimeAutomationWebhookSupport.sha256Hex("{\"event\":\"ping\"}") + "\"}}");
         when(occurrenceMapper.selectOne(any())).thenReturn(null, winner);
         when(occurrenceMapper.insert(any())).thenThrow(new DuplicateKeyException("uk_occurrence_key"));
 

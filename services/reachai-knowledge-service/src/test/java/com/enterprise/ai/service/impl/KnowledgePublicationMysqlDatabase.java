@@ -36,14 +36,6 @@ public final class KnowledgePublicationMysqlDatabase extends AbstractDataSource 
         this(lockWaitSeconds, null);
     }
 
-    static KnowledgePublicationMysqlDatabase withFileAssociations(int lockWaitSeconds) throws SQLException {
-        return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null, ORIGINALS);
-    }
-
-    static KnowledgePublicationMysqlDatabase withBaseCommands(int lockWaitSeconds) throws SQLException {
-        return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null, java.util.List.of("knowledge_base"));
-    }
-
     static KnowledgePublicationMysqlDatabase withContentManagement(int lockWaitSeconds) throws SQLException {
         return new KnowledgePublicationMysqlDatabase(lockWaitSeconds, null,
                 java.util.List.of("knowledge_base", "knowledge_file_info", "knowledge_chunk"));

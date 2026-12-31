@@ -8,7 +8,6 @@
     "build": "npm run build:sdk && npm run build:documents && vue-tsc && vite build && node scripts/copy-embed-chat-to-dist.mjs && node scripts/copy-documents-to-dist.mjs",
     "build:documents": "vite build --config vite.document.config.ts",
     "test:documents": "vitest run --config vitest.document.config.ts",
-    "build:admin": "npm run build",
     "check:glass-theme": "node scripts/check-glass-theme-contract.mjs",
     "check:glass-components": "node scripts/check-glass-components-contract.mjs",
     "check:dark-theme-compatibility": "node scripts/check-dark-theme-compatibility.mjs",
@@ -18,7 +17,6 @@
     "check:workflow-layout": "node scripts/check-workflow-layout.mjs",
     "check:studio-canvas": "node scripts/check-studio-canvas-node-data.mjs",
     "check:sdk-access-workbench": "node scripts/check-sdk-access-workbench-ui.mjs",
-    "check:page-workbench": "node scripts/check-page-workbench-ui.mjs",
     "check:business-capability-workbench-ui": "node scripts/check-business-capability-workbench-ui.mjs",
     "check:model-center-v2-ui": "node scripts/check-model-center-v2-ui.mjs",
     "build:sdk": "vite build --config vite.sdk.config.ts && node scripts/write-embed-chat-package.mjs",
@@ -29,7 +27,6 @@
     "test:sdk": "vitest run --config vitest.sdk.config.ts",
     "test:ai-coding": "vitest run --config vitest.ai-coding.config.ts",
     "test:workflow": "vitest run --config vitest.workflow.config.ts",
-    "test:api-market": "vitest run --config vitest.api-market.config.ts",
     "test:skill": "vitest run --config vitest.skill.config.ts",
     "test:model": "vitest run --config vitest.model.config.ts",
     "test:sandbox": "vitest run --config vitest.sandbox.config.ts",
@@ -41,7 +38,7 @@
     "test:mcp": "vitest run --config vitest.mcp.config.ts",
     "test:a2a": "vitest run --config vitest.a2a.config.ts",
     "test:capability": "vitest run --config vitest.capability.config.ts",
-    "test:bmapi-retirement": "vitest run --config vitest.bmapi-retirement.config.ts",
+    "test:api-market": "vitest run --config vitest.api-market.config.ts",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -73,7 +70,8 @@
     "vue-tsc": "^2.2.0"
   },
   "overrides": {
-    "glob": "14.0.6",
-    "minimatch": "11.0.13"
+    "glob": "15.0.20",
+    "ws": "8.23.4",
+    "minimatch": "11.0.31"
   }
 }

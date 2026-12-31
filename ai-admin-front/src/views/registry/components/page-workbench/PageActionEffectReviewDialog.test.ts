@@ -58,6 +58,7 @@ describe('页面动作效果审核', () => {
     await fillDeclaration()
     api.approvePageActionEffect.mockResolvedValue({})
     await button('确认审核').trigger('click'); await flushPromises()
+    expect(wrapper.emitted('reviewed')).toHaveLength(1)
     expect(api.approvePageActionEffect).toHaveBeenCalledWith('mall', 'profile', 'fill', {
       effect: 'PAGE_LOCAL_DRAFT', expectedCatalogHash: 'hash', expectedRevision: 3,
       implementationVersion: 'profile-v1', fieldLabels: { nickName: '昵称', introduceSign: '个性签名' },
@@ -76,6 +77,7 @@ describe('页面动作效果审核', () => {
     expect(wrapper.text()).toContain('页面动作或审核状态已变化')
     expect(wrapper.text()).not.toContain('确认审核')
     expect(api.approvePageActionEffect).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('reviewed')).toBeUndefined()
   })
   it('撤销须显式确认并固定当前审核', async () => {
     const approval = { approvalId: 9, revision: 3, effect: 'PERSISTENT', targetAlias: '更新资料', implementationVersion: 'v1', fieldLabels: { nickName: '昵称' }, catalogHash: 'hash', active: true }
@@ -85,6 +87,7 @@ describe('页面动作效果审核', () => {
     await wrapper.findAll('input[type="checkbox"]')[1]!.setValue(true)
     api.revokePageActionEffect.mockResolvedValue({})
     await button('撤销审核').trigger('click'); await flushPromises()
+    expect(wrapper.emitted('reviewed')).toHaveLength(1)
     expect(api.revokePageActionEffect).toHaveBeenCalledWith('mall', 'profile', 'fill', approval)
   })
   it('切换动作后忽略旧预览的迟到响应', async () => {

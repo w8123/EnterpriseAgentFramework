@@ -53,7 +53,8 @@ class AgentSkillUploadLimitGuardTest {
     private AgentSkillUploadLimitGuard guard(MultipartProperties multipart) {
         return new AgentSkillUploadLimitGuard(
                 new AgentSkillPackageInspector(PACKAGE_BYTES, 100L * 1024L * 1024L,
-                        PACKAGE_BYTES, 1024),
+                        PACKAGE_BYTES, 1024,
+                64L << 20, 256L << 20, 64L << 20, 8192),
                 multipart);
     }
 

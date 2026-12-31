@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.platform;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.control.runtime.A2uiNegotiation;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -16,22 +17,110 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class PlatformEmbedTurnLeaseService {
-    private static final String LEASE = "TURN_LEASE";
+    static final String LEASE = "TURN_LEASE";
     private static final String BINDING = "TURN_INTERACTION";
-    private static final String TRACKING = "TURN_TRACKING";
+    static final String TRACKING = "TURN_TRACKING";
+    static final String SDK_INSTANCE_BINDING = "sdkInstanceBinding";
     private final PlatformEmbedSessionMapper sessions;
     private final PlatformEmbedChatEventMapper events;
     private final PlatformEmbedChatEventService history;
     private final ObjectMapper json;
 
-    public record TurnAdmission(long epoch, long turnId, long attemptId) { }
+    public record TurnAdmission(long epoch, long turnId, long attemptId, boolean receiptOnly) {
+        public TurnAdmission(long epoch, long turnId, long attemptId) { this(epoch, turnId, attemptId, false); }
+    }
     public record IdleSnapshot(long epoch, long latestTurnId) { }
+    public record PendingInput(String interactionId, long turnId, long attemptId) { }
+
+    /** No remote lookup while the page-transfer transaction holds the session lock. */
+    static final class WaitingForAgentInput extends IllegalStateException {
+        final PlatformEmbedSessionEntity session;
+        final long epoch;
+        final PendingInput pending;
+
+        WaitingForAgentInput(PlatformEmbedSessionEntity session, long epoch, PendingInput pending) {
+            super("conversation is waiting for agent input");
+            this.session = session;
+            this.epoch = epoch;
+            this.pending = pending;
+        }
+    }
+
+    /** Only the latest turn in the current, still-owned page context may offer live input on reload. */
+    @Transactional
+    public PendingInput pendingAgentInput(PlatformEmbedSessionEntity session, long expectedEpoch) {
+        long epoch = history.currentEpochForTransfer(session);
+        if (epoch != expectedEpoch) throw new PlatformEmbedChatEventService.HistoryEpochChangedException();
+        PlatformEmbedChatEventEntity lease = events.selectOne(Wrappers.<PlatformEmbedChatEventEntity>lambdaQuery()
+                .eq(PlatformEmbedChatEventEntity::getSessionId, session.getSessionId())
+                .eq(PlatformEmbedChatEventEntity::getEventType, LEASE)
+                .gt(PlatformEmbedChatEventEntity::getId, epoch)
+                .orderByDesc(PlatformEmbedChatEventEntity::getId).last("LIMIT 1"));
+        return pendingInput(session, epoch, lease);
+    }
+
+    private PendingInput pendingInput(PlatformEmbedSessionEntity session, long epoch, PlatformEmbedChatEventEntity lease) {
+        if (lease == null || !"WAITING".equals(lease.getRole()) || !A2uiNegotiation.isInputId(lease.getContent())) return null;
+        long attempt = number(payload(lease).get("attempt"));
+        if (attempt <= 0 || !matches(session, lease, epoch, attempt)
+                || !history.interactionReady(session, lease.getContent())) return null;
+        return new PendingInput(lease.getContent(), lease.getId(), attempt);
+    }
+
+    /** Runtime has explicitly confirmed an unclaimed expiration. Never release a changed or resumed attempt. */
+    @Transactional
+    public boolean completeExpiredInput(PlatformEmbedSessionEntity session, long expectedEpoch, PendingInput pending) {
+        long epoch = history.currentEpochForTransfer(session);
+        if (epoch != expectedEpoch) throw new PlatformEmbedChatEventService.HistoryEpochChangedException();
+        PlatformEmbedChatEventEntity lease = events.selectById(pending.turnId());
+        if (!pending.equals(pendingInput(session, epoch, lease))) return false;
+        lease.setRole("COMPLETE");
+        update(lease);
+        return true;
+    }
+
+    static boolean isWaiting(String code, Map<String, Object> request) {
+        if ("AGENT_INPUT_REQUIRED".equals(code)) {
+            if (!A2uiNegotiation.isInputId(request.get("interactionId"))
+                    || !"a2ui".equals(request.get("component")) || !"AGENT_INPUT".equals(request.get("type"))
+                    || !(request.get("behavior") instanceof Map<?, ?> behavior) || !Boolean.TRUE.equals(behavior.get("blocking"))) {
+                throw new IllegalStateException("invalid pending agent input");
+            }
+            return true;
+        }
+        return "RUNTIME_GRAPH_INTERACTION_WAITING".equals(code) || "SUPERVISOR_CONFIRMATION_REQUIRED".equals(code);
+    }
+
+    /** Only an explicit pre-claim validation rejection may return the attempt to WAITING. */
+    @Transactional
+    public void agentInputRejected(PlatformEmbedSessionEntity session, TurnAdmission admission, String code) {
+        boolean failed = "AGENT_INPUT_QUERY_FAILED".equals(code) || "AGENT_INPUT_RESUME_FAILED".equals(code);
+        if (!failed && !"AGENT_INPUT_INVALID".equals(code) && !"AGENT_INPUT_EXPIRED".equals(code)) return;
+        lockSession(session, false);
+        PlatformEmbedChatEventEntity lease = events.selectById(admission.turnId());
+        if (!matches(session, lease, admission.epoch(), admission.attemptId())
+                || !"ACTIVE".equals(lease.getRole()) || !A2uiNegotiation.isInputId(lease.getContent())) return;
+        if (failed || "AGENT_INPUT_EXPIRED".equals(code)) {
+            if (failed) lease.setPayloadJson(write(Map.of("epoch", admission.epoch(), "attempt", admission.attemptId(), "receipt", true)));
+            lease.setRole("COMPLETE");
+            update(lease);
+        } else {
+            waiting(session, admission, lease.getContent());
+        }
+    }
 
     /** Called only for newly created sessions or after a confirmed Runtime context clear. */
     @Transactional
     public void startTracking(PlatformEmbedSessionEntity session) {
+        startTracking(session, null);
+    }
+
+    /** Only the session creation path has an attested broker binding. Never copy it from chat payloads. */
+    @Transactional
+    public void startTracking(PlatformEmbedSessionEntity session, String sdkInstanceBinding) {
         lockSession(session, true);
-        insert(session, TRACKING, "ACTIVE", null, Map.of());
+        insert(session, TRACKING, "ACTIVE", null, sdkInstanceBinding == null
+                ? Map.of() : Map.of(SDK_INSTANCE_BINDING, sdkInstanceBinding));
     }
 
     /** Caller keeps the session lock until the ticket operation commits. */
@@ -52,11 +141,13 @@ public class PlatformEmbedTurnLeaseService {
                 .gt(PlatformEmbedChatEventEntity::getId, epoch)
                 .orderByDesc(PlatformEmbedChatEventEntity::getId).last("LIMIT 10001"));
         if (leases.size() > 10000) throw new IllegalStateException("too many tracked turns");
-        if (leases.stream().anyMatch(event -> {
+        for (var event : leases) {
             long eventEpoch = number(payload(event).get("epoch"));
-            return !Objects.equals(event.getSessionId(), session.getSessionId()) || !LEASE.equals(event.getEventType())
-                    || eventEpoch <= 0 || (eventEpoch == epoch && !"COMPLETE".equals(event.getRole()));
-        })) {
+            if (!Objects.equals(event.getSessionId(), session.getSessionId()) || !LEASE.equals(event.getEventType())
+                    || eventEpoch <= 0) throw new IllegalStateException("invalid turn tracking state");
+            if (eventEpoch != epoch || "COMPLETE".equals(event.getRole())) continue;
+            PendingInput pending = pendingInput(session, epoch, event);
+            if (pending != null) throw new WaitingForAgentInput(session, epoch, pending);
             throw new IllegalStateException("conversation has an unsettled turn");
         }
         return new IdleSnapshot(epoch, leases.isEmpty() ? 0 : leases.get(0).getId());
@@ -81,6 +172,14 @@ public class PlatformEmbedTurnLeaseService {
         long turnId = number(details.get("turnId"));
         long priorAttempt = number(details.get("attempt"));
         PlatformEmbedChatEventEntity lease = events.selectById(turnId);
+        // Only the same binding in the current epoch can reach Runtime's read-only receipt path.
+        if (A2uiNegotiation.isInputId(interactionId) && binding != null && priorAttempt > 0
+                && Objects.equals(binding.getSessionId(), session.getSessionId()) && BINDING.equals(binding.getEventType())
+                && interactionId.equals(binding.getContent()) && matches(session, lease, epoch, priorAttempt + 1)
+                && interactionId.equals(lease.getContent()) && ("UNKNOWN".equals(lease.getRole())
+                || ("COMPLETE".equals(lease.getRole()) && Boolean.TRUE.equals(payload(lease).get("receipt"))))) {
+            return new TurnAdmission(epoch, turnId, priorAttempt + 1, true);
+        }
         if (binding == null || !Objects.equals(binding.getSessionId(), session.getSessionId())
                 || !BINDING.equals(binding.getEventType()) || !Objects.equals(binding.getContent(), interactionId)
                 || !matches(session, lease, epoch, priorAttempt) || !"WAITING".equals(lease.getRole())) {
@@ -91,6 +190,20 @@ public class PlatformEmbedTurnLeaseService {
         lease.setPayloadJson(write(Map.of("epoch", epoch, "attempt", attempt)));
         update(lease);
         return new TurnAdmission(epoch, turnId, attempt);
+    }
+
+    /** Recheck after the remote read. Resolves a dropped reply without inserting a second message. */
+    @Transactional
+    public boolean verifyReceipt(PlatformEmbedSessionEntity session, String id, TurnAdmission admission) {
+        if (!admission.receiptOnly() || history.admitInteraction(session, id) != admission.epoch()) return false;
+        var lease = events.selectById(admission.turnId());
+        if (!matches(session, lease, admission.epoch(), admission.attemptId()) || !id.equals(lease.getContent())) return false;
+        if ("UNKNOWN".equals(lease.getRole())) {
+            lease.setRole("COMPLETE");
+            lease.setPayloadJson(write(Map.of("epoch", admission.epoch(), "attempt", admission.attemptId(), "receipt", true)));
+            update(lease);
+        }
+        return "COMPLETE".equals(lease.getRole()) && Boolean.TRUE.equals(payload(lease).get("receipt"));
     }
 
     /** Persist waiting and its binding before exposing the UI event. */
@@ -113,11 +226,6 @@ public class PlatformEmbedTurnLeaseService {
     }
 
     @Transactional
-    public boolean complete(PlatformEmbedSessionEntity session, TurnAdmission admission) {
-        return changeStatus(session, admission, "COMPLETE");
-    }
-
-    @Transactional
     public void unknown(PlatformEmbedSessionEntity session, TurnAdmission admission) {
         changeStatus(session, admission, "UNKNOWN");
     }
@@ -130,6 +238,9 @@ public class PlatformEmbedTurnLeaseService {
         if (!matches(session, lease, admission.epoch(), admission.attemptId())
                 || (!"ACTIVE".equals(lease.getRole()) && !"WAITING".equals(lease.getRole()))) return false;
         history.recordAssistantMessage(session, answer, payload, traceId, admission.epoch());
+        if (A2uiNegotiation.isInputId(lease.getContent()) && admission.attemptId() > 1) {
+            lease.setPayloadJson(write(Map.of("epoch", admission.epoch(), "attempt", admission.attemptId(), "receipt", true)));
+        }
         lease.setRole("COMPLETE");
         update(lease);
         return true;

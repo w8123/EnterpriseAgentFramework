@@ -108,7 +108,8 @@ public class CapabilityChangeImpactService {
         var agentConfigs = byCapability.values().stream().flatMap(List::stream)
                 .filter(usage -> "AGENT".equals(usage.get("kind")))
                 .map(usage -> usage.get("id") + "#" + usage.get("agentConfigVersionId")).collect(Collectors.toSet());
-        var directMcp = publishedMcp.bindings().stream().filter(binding -> "CAPABILITY".equals(binding.sourceKind())
+        var directMcp = publishedMcp.bindings().stream()
+                .filter(binding -> ("CAPABILITY".equals(binding.sourceKind()) || "HTTP_API".equals(binding.sourceKind()))
                         && requestedAliases.contains(binding.sourceRef()))
                 .collect(Collectors.groupingBy(McpPublishedReferenceQuery.Binding::sourceRef));
         var workflowMcp = publishedMcp.bindings().stream().filter(binding -> "WORKFLOW".equals(binding.sourceKind())

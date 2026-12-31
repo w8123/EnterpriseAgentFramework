@@ -12,6 +12,7 @@ import PageHeader from '@/components/common/PageHeader.vue'
 import { LiquidGlassPage, LiquidGlassButton, LiquidGlassCard, LiquidGlassInput, LiquidGlassEmptyState, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import { copyAiCodingText } from '@/utils/aiCodingClipboard'
 import { labels, destinations, pluginError } from './extensions'
+import { canReadPluginContent } from './pluginAccess'
 import PluginMarket from './PluginMarket.vue'
 import PluginToolTest from './PluginToolTest.vue'
 import PluginReleaseDesk from './PluginReleaseDesk.vue'
@@ -68,7 +69,7 @@ async function refresh(key: number) {
   const { data } = await listPlugins()
   if (key !== epoch) return
   catalog.value = data
-  if (tab.value === 'market') {
+  if (canReadPluginContent.value && tab.value === 'market') {
     try {
       const response = await listPluginMarket()
       if (key === epoch) market.value = response.data
@@ -88,13 +89,13 @@ watch(tab, value => {
   trial.value = undefined
   if (value === 'market') void run(refresh)
 }, { flush: 'sync' })
-watch(platformSessionId, () => {
+watch([platformSessionId, canReadPluginContent], () => {
   epoch++
   busy.value = false
   cancel()
   selected.value = query.value = ''
   migration.value = false
-  tab.value = route.query.tab === 'releases' ? 'releases' : 'local'
+  tab.value = canReadPluginContent.value && route.query.tab === 'releases' ? 'releases' : 'local'
   trial.value = market.value = undefined
   catalog.value = undefined
   void run(refresh)
@@ -175,7 +176,7 @@ async function copyTask() {
       <template #actions>
         <LiquidGlassButton v-if="tab !== 'releases'" source="wallpaper" :icon="Refresh" :disabled="busy" @click="run(refresh)">刷新</LiquidGlassButton>
         <LiquidGlassButton source="wallpaper" @click="migration = true">交给我的 AI 迁移</LiquidGlassButton>
-        <LiquidGlassButton source="wallpaper" :disabled="busy" @click="router.push({ name: 'PluginStudio' })">开发插件</LiquidGlassButton>
+        <LiquidGlassButton v-if="canReadPluginContent" source="wallpaper" :disabled="busy" @click="router.push({ name: 'PluginStudio' })">开发插件</LiquidGlassButton>
         <LiquidGlassButton v-if="catalog?.canManage" source="wallpaper" type="primary" :icon="Upload"
           :disabled="busy" @click="input?.click()">安装插件</LiquidGlassButton>
         <input ref="input" type="file" accept=".json,application/json" hidden aria-label="选择插件包" @change="inspect" />
@@ -217,7 +218,7 @@ async function copyTask() {
         <h3>扩展项与使用位置</h3>
         <div v-for="ext in current.manifest.extensions" :key="ext.id" class="extension">
           <span>{{ labels[ext.kind] }}</span>
-          <div><strong>{{ ext.title }}</strong><small>{{ destinations[ext.kind] }}</small>
+          <div><strong>{{ ext.title }}</strong><small>{{ ext.kind === 'page' && !canReadPluginContent ? '需要全局平台读取权限' : destinations[ext.kind] }}</small>
             <small v-if="ext.binding?.name">{{ ext.binding.name }} · {{ ext.binding.description }}</small>
             <small v-if="ext.binding?.tag">{{ ext.binding.on }} · {{ ext.binding.containsAny?.join('、') }} → {{ ext.binding.tag }}</small>
             <small v-if="ext.kind === 'tool'" class="warning">含 JavaScript 代码，请先检查源码</small>
@@ -226,7 +227,7 @@ async function copyTask() {
           </div>
           <LiquidGlassButton v-if="ext.kind === 'tool' && catalog?.canManage && current.enabled" :disabled="busy"
             @click="trial = { item: current, extension: ext }">试运行</LiquidGlassButton>
-          <router-link v-if="ext.kind === 'page' && catalog?.canManage && current.enabled" class="example"
+          <router-link v-if="ext.kind === 'page' && current.enabled && canReadPluginContent" class="example"
             :to="{ name: 'PluginPage', params: { pluginId: current.manifest.id, pageId: ext.id }, query: { revision: current.revision } }">打开页面</router-link>
         </div>
         <p class="checksum">SHA-256 <code>{{ current.manifest.sha256 }}</code></p>
@@ -237,10 +238,10 @@ async function copyTask() {
         :description="catalog.canManage ? '选择不超过 1 MiB 的插件 JSON 文件，核对来源、版本和扩展内容后安装。' : '请联系平台管理员安装并启用插件。'" />
     </div>
       </el-tab-pane>
-      <el-tab-pane name="releases" label="企业发布" :disabled="busy && tab !== 'releases'">
+      <el-tab-pane v-if="canReadPluginContent" name="releases" label="企业发布" :disabled="busy && tab !== 'releases'">
         <PluginReleaseDesk v-if="tab === 'releases' && catalog" :disabled="busy || !!pending" @install="inspectRelease" />
       </el-tab-pane>
-      <el-tab-pane name="market" label="插件市场" :disabled="busy && tab !== 'market'">
+      <el-tab-pane v-if="canReadPluginContent" name="market" label="插件市场" :disabled="busy && tab !== 'market'">
         <div v-loading="busy" class="market-panel">
           <PluginMarket v-if="catalog && market" :market="market" :catalog="catalog" :busy="busy"
             @inspect="inspectMarket" @select="showLocal" @sample="inspectSample" />
@@ -260,7 +261,7 @@ async function copyTask() {
           <ul><li v-for="ext in manifest.extensions" :key="ext.id">{{ labels[ext.kind] }} · {{ ext.title }}
             <strong v-if="ext.scripts" class="warning">含代码或附加文件，请检查原文</strong></li></ul>
           <p>请核对来源和摘要。启用后，拥有全局读取权限的开发人员可获取这些内容。</p>
-          <p v-if="manifest.extensions.some(ext => ext.kind === 'tool')" class="warning">仅使用可信并经过审查的工具。轻量运行时与 Runtime 服务共用进程。</p>
+          <p v-if="manifest.extensions.some(ext => ext.kind === 'tool')" class="warning">仅使用由平台管理员审核通过的可信工具。计算工具在受限的独立短生命周期子进程中执行。</p>
         </template>
         <template v-if="pending.action === 'INSTALL'">
           <p v-if="!pending.file">市场 {{ market?.source }} · 目录签名和包摘要已核对</p>

@@ -25,55 +25,34 @@ class CapabilityReviewGatewayTest {
 
     private static final String SECRET = "control-capability-review-gateway-secret";
 
-    @Test void standaloneClassificationCreationSignsTheExactOwnerPathActorAndChineseRequestBody() throws Exception {
-        List<CatalogRequest> captured = new CopyOnWriteArrayList<>();
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", exchange -> captureCatalog(exchange, captured)); server.start();
-        try {
-            var json = new ObjectMapper();
-            var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), json,
-                    "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            var body = Map.of("displayName", "字典查询与统计");
-            gateway.catalogResources("POST", 7L, "/groups", Map.of(), body, "42");
-            assertEquals(1, captured.size()); var request = captured.get(0);
-            assertEquals("POST", request.method());
-            assertEquals("/internal/capability/business-capabilities/projects/7/groups", request.path());
-            assertEquals(null, request.query());
-            assertEquals("42", request.headers().get(InternalServiceAuthHeaders.IDENTITY_USER_ID.toLowerCase(Locale.ROOT)));
-            assertArrayEquals(json.writeValueAsBytes(body), request.body());
-            assertEquals(InternalServiceHmac.bodySha256Hex(request.body()), request.headers().get(InternalServiceAuthHeaders.BODY_SHA256.toLowerCase(Locale.ROOT)));
-            assertSigned(request);
-        } finally { server.stop(0); }
-    }
-
-    @Test void classificationAndUngroupedQueriesUseTheExactSignedOwnerReadPaths() throws Exception {
+    @Test void catalogQueriesSignOnlyCurrentFilters() throws Exception {
         List<CatalogRequest> captured = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> captureCatalog(exchange, captured)); server.start();
         try {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), new ObjectMapper(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            gateway.catalogResources("GET", 7L, "/classification/BUSINESS_METHOD", Map.of(), null, "42");
-            gateway.listBusinessMethods(2, 5, "query", true, 7L, "42", null, true, testGrant());
-            gateway.listHttpApis(7L, "dev", "query", "GET", "DISCOVERED", 2, 5, "42", null, true, testGrant());
-            assertEquals("/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD", captured.get(0).path());
-            assertEquals("current=2&size=5&keyword=query&ungrouped=true&enabled=true&projectId=7", captured.get(1).query());
-            assertEquals("projectId=7&current=2&size=5&environment=dev&keyword=query&method=GET&sourceStatus=DISCOVERED&ungrouped=true", captured.get(2).query());
+            gateway.listBusinessMethods(2, 5, "query", true, 7L, "42", testGrant());
+            gateway.listHttpApis(7L, "dev", "query", "GET", "DISCOVERED", 2, 5, "42", testGrant());
+            assertEquals("current=2&size=5&keyword=query&enabled=true&projectId=7", captured.get(0).query());
+            assertEquals("projectId=7&current=2&size=5&environment=dev&keyword=query&method=GET&sourceStatus=DISCOVERED", captured.get(1).query());
             captured.forEach(CapabilityReviewGatewayTest::assertSigned);
         } finally { server.stop(0); }
     }
 
-    @Test void typedResourcesSignInternalClassificationPathsWithActorAndExactBody() throws Exception {
+    @Test void encodesAnExactMethodFilterAndForwardsBothSummaryModes() throws Exception {
         List<CatalogRequest> captured = new CopyOnWriteArrayList<>();
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> captureCatalog(exchange, captured)); server.start();
         try {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), new ObjectMapper(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            gateway.catalogResources("PUT", 7L, "/groups/4", Map.of(), Map.of("displayName", "订单分类"), "42");
-            gateway.catalogResources("GET", 7L, "/subjects/HTTP_API/21/classification", Map.of(), null, "42");
-            assertEquals(List.of("/internal/capability/business-capabilities/projects/7/groups/4",
-                    "/internal/capability/business-capabilities/projects/7/subjects/HTTP_API/21/classification"), captured.stream().map(CatalogRequest::path).toList());
+            gateway.listChanges("orders", "PENDING", "", 1, 0, "42", null, true);
+            gateway.listChanges("orders", "ALL", "", 3, 20, "42", "orders:one&includePending=true", false);
+            gateway.listChanges("orders", "PENDING", "", 1, 0, "42", null, false);
+            assertEquals("state=PENDING&keyword=&current=1&size=0&includePending=true", captured.get(0).query());
+            assertEquals("state=ALL&keyword=&current=3&size=20&qualifiedName=orders%3Aone%26includePending%3Dtrue", captured.get(1).query());
+            assertEquals("state=PENDING&keyword=&current=1&size=0", captured.get(2).query());
             captured.forEach(CapabilityReviewGatewayTest::assertSigned);
         } finally { server.stop(0); }
     }
@@ -92,18 +71,13 @@ class CapabilityReviewGatewayTest {
                     HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
 
             gateway.createPendingSnapshot("orders", Map.of("syncId", "sync-1"), "7");
-            gateway.listSnapshots("orders", "7");
-            gateway.listChanges("orders", "PENDING", "订单 & status=ALL", 2, 500, "7");
-            gateway.listDiffItems("orders", 11L, "7");
+            gateway.listChanges("orders", "PENDING", "订单 & status=ALL", 2, 500, "7", null, false);
             gateway.reviewDiffItem("orders", 12L, Map.of("action", "APPLY"), "7");
             gateway.rollbackDiffItem("orders", 12L, Map.of("note", "restore"), "7");
 
             assertEquals(List.of(
                     new CapturedRequest("POST", "/api/registry/projects/orders/capabilities/diff"),
-                    new CapturedRequest("GET", "/api/registry/projects/orders/capability-snapshots"),
                     new CapturedRequest("GET", "/api/registry/projects/orders/capability-changes"),
-                    new CapturedRequest("GET",
-                            "/api/registry/projects/orders/capability-snapshots/11/diff-items"),
                     new CapturedRequest("POST",
                             "/api/registry/projects/orders/capability-diff-items/12/review"),
                     new CapturedRequest("POST",
@@ -129,7 +103,7 @@ class CapabilityReviewGatewayTest {
 
             gateway.listCapabilities(2, 500, "订单 & status=ALL#+/", "code+/source",
                     false, 7L, "42", testGrant());
-            gateway.listBusinessMethods(3, 1, "orders / create", true, 7L, "42", null, false, testGrant());
+            gateway.listBusinessMethods(3, 1, "orders / create", true, 7L, "42", testGrant());
             gateway.getBusinessMethod("orders_create", "42", testGrant());
             gateway.getProjectById(7L, "42");
 
@@ -165,29 +139,27 @@ class CapabilityReviewGatewayTest {
     }
 
     @Test
-    void marketReadsAndSelectionWritesSignTheExactOwnerPathActorAndBody() throws Exception {
+    void marketDiscoverySignsExactOwnerReadsAndRejectsRemovedIntegrations() throws Exception {
         List<CatalogRequest> captured = new CopyOnWriteArrayList<>();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> captureCatalog(exchange, captured)); server.start();
         try {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), new ObjectMapper(),
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
-            gateway.readApiMarket("/integrations", Map.of("projectId", "41"), "42");
-            gateway.readApiMarket("/integrations/1", Map.of(), "42");
-            gateway.selectApiMarket("isolated-orders-alpha", Map.of("projectId", 41, "versionId", 21,
-                    "operationIds", List.of(31), "note", "固定来源选择"), "42");
-            gateway.updateApiMarketStatus(1, Map.of("status", "DISABLED"), "42");
-            assertEquals(List.of("/internal/capability/api-market/integrations",
-                    "/internal/capability/api-market/integrations/1",
-                    "/internal/capability/api-market/entries/isolated-orders-alpha/integrations",
-                    "/internal/capability/api-market/integrations/1/status"), captured.stream().map(CatalogRequest::path).toList());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> gateway.readApiMarket("/integrations", Map.of(), "42"));
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                    () -> gateway.readApiMarket("/integrations/1", Map.of(), "42"));
+            gateway.readApiMarket("/entries", Map.of("keyword", "orders"), "42");
+            gateway.readApiMarket("/entries/order-service", Map.of(), "42");
+            assertEquals(List.of("/internal/capability/api-market/entries",
+                    "/internal/capability/api-market/entries/order-service"), captured.stream().map(CatalogRequest::path).toList());
             for (var request : captured) {
                 assertSigned(request);
                 assertEquals("42", request.headers().get(InternalServiceAuthHeaders.IDENTITY_USER_ID.toLowerCase(Locale.ROOT)));
                 assertEquals(InternalServiceHmac.bodySha256Hex(request.body()),
                         request.headers().get(InternalServiceAuthHeaders.BODY_SHA256.toLowerCase(Locale.ROOT)));
             }
-            assertEquals("固定来源选择", new ObjectMapper().readTree(captured.get(2).body()).path("note").asText());
         } finally { server.stop(0); }
     }
 
@@ -207,10 +179,9 @@ class CapabilityReviewGatewayTest {
             var gateway = new CapabilityReviewGateway(new InternalServiceAuthSigner(SECRET), json,
                     "http://127.0.0.1:" + server.getAddress().getPort(), HttpClient.newHttpClient());
             var body = Map.<String, Object>of("catalogReadGrant", Map.of("global", false, "projects", List.of("orders + api"), "requestedProjectId", 7));
-            var response = gateway.catalogResources("GET", 7L, "/groups", Map.of(), body, "42");
-            gateway.listBusinessMethods(1, 20, null, null, 7L, "42", null, false, body);
-            gateway.listHttpApis(7L, null, null, null, null, 1, 20, "42", null, false, body);
-            assertEquals(3, captured.size());
+            var response = gateway.listBusinessMethods(1, 20, null, null, 7L, "42", body);
+            gateway.listHttpApis(7L, null, null, null, null, 1, 20, "42", body);
+            assertEquals(2, captured.size());
             for (var request : captured) { assertArrayEquals(json.writeValueAsBytes(body), request.body()); assertSigned(request); }
             assertEquals("7", response.getHeaders().getFirst(CatalogReadAuthorization.PROJECT_ID));
             assertEquals("orders%20%2B%20api", response.getHeaders().getFirst(CatalogReadAuthorization.PROJECT_CODE));

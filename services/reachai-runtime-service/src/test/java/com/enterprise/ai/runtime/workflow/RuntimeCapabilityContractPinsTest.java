@@ -13,11 +13,23 @@ import static org.mockito.Mockito.*;
 class RuntimeCapabilityContractPinsTest {
     private final RuntimeCapabilityCatalogClient catalog = mock(RuntimeCapabilityCatalogClient.class);
     private final ObjectMapper mapper = new ObjectMapper();
-    private final RuntimeCapabilityContractPins pins = new RuntimeCapabilityContractPins(catalog, mapper);
+    private final RuntimeCapabilityContractPins pins = new RuntimeCapabilityContractPins(catalog, mapper, org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowHttpApiService.class));
     private static final String GRAPH = """
             {"nodes":[{"id":"query","type":"TOOL","ref":{"kind":"TOOL","qualifiedName":"orders:query"}}],
              "entryNodeId":"query","exitNodeIds":["query"]}
             """;
+
+    private static RuntimeWorkflowDefinitionEntity ordersWorkflow() {
+        var workflow = new RuntimeWorkflowDefinitionEntity();
+        workflow.setProjectId(41L);
+        workflow.setProjectCode("orders");
+        return workflow;
+    }
+
+    @Test void missingWorkflowCannotBypassProjectOwnership() {
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(GRAPH, null));
+        verifyNoInteractions(catalog);
+    }
 
     @Test void readinessUsesReleaseContractsAndDoesNotReadAnotherProjectsMethod() {
         var graph = new RuntimeWorkflowDefinitionEntity();
@@ -39,11 +51,11 @@ class RuntimeCapabilityContractPinsTest {
         var graph = mapper.readTree(GRAPH);
         ((com.fasterxml.jackson.databind.node.ObjectNode) graph.at("/nodes/0")).putObject("config")
                 .put("implementationRevision", "policy-v1");
-        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString()));
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString(), ordersWorkflow()));
         owner.put("implementationRevision", "policy-v2");
-        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString()));
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(graph.toString(), ordersWorkflow()));
         owner.put("implementationRevision", "policy-v1");
-        assertEquals("policy-v1", mapper.readTree(pins.pin(graph.toString())).at("/nodes/0/config/implementationRevision").asText());
+        assertEquals("policy-v1", mapper.readTree(pins.pin(graph.toString(), ordersWorkflow())).at("/nodes/0/config/implementationRevision").asText());
     }
 
     @Test
@@ -51,7 +63,7 @@ class RuntimeCapabilityContractPinsTest {
         var owner = new java.util.LinkedHashMap<>(definition("a".repeat(64), "READY"));
         owner.put("sideEffect", "WRITE");
         when(catalog.getToolDefinition("orders:query")).thenReturn(owner);
-        String published = pins.pin(GRAPH);
+        String published = pins.pin(GRAPH, ordersWorkflow());
         assertEquals("WRITE", pins.businessMethodRiskFloor(published));
         owner.put("sideEffect", "READ_ONLY");
         assertEquals("READ", pins.businessMethodRiskFloor(published));
@@ -70,7 +82,7 @@ class RuntimeCapabilityContractPinsTest {
         when(catalog.getToolDefinition("orders:query")).thenReturn(owner);
         String lower = GRAPH.replace("\"type\":\"TOOL\"", "\"type\":\"tool\"");
         assertThrows(IllegalArgumentException.class, () -> GraphSpecToolContract.requirePublishedPins(lower));
-        String published = pins.pin(lower);
+        String published = pins.pin(lower, ordersWorkflow());
         assertDoesNotThrow(() -> GraphSpecToolContract.requirePublishedPins(published));
         assertEquals("WRITE", pins.businessMethodRiskFloor(published));
     }
@@ -78,7 +90,7 @@ class RuntimeCapabilityContractPinsTest {
     @Test
     void publicationPinsOwnerContractAndRollbackRejectsChangedContract() throws Exception {
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
-        String published = pins.pin(GRAPH);
+        String published = pins.pin(GRAPH, ordersWorkflow());
         assertEquals("a".repeat(64), mapper.readTree(published).at("/nodes/0/ref/contractHash").asText());
         assertEquals(101L, mapper.readTree(published).at("/nodes/0/ref/assetId").asLong());
         assertEquals(201L, mapper.readTree(published).at("/nodes/0/ref/acceptedRevisionId").asLong());
@@ -86,13 +98,13 @@ class RuntimeCapabilityContractPinsTest {
         assertDoesNotThrow(() -> pins.validatePinned(published));
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("b".repeat(64), "READY"));
         assertThrows(IllegalArgumentException.class, () -> pins.validatePinned(published));
-        assertEquals("b".repeat(64), mapper.readTree(pins.pin(published)).at("/nodes/0/ref/contractHash").asText());
+        assertEquals("b".repeat(64), mapper.readTree(pins.pin(published, ordersWorkflow())).at("/nodes/0/ref/contractHash").asText());
     }
 
     @Test
     void unknownSourceCannotBePublishedAndUnpinnedHistoricalReleaseCannotBeRestored() {
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "SOURCE_UNKNOWN"));
-        assertThrows(IllegalArgumentException.class, () -> pins.pin(GRAPH));
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(GRAPH, ordersWorkflow()));
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
         assertThrows(IllegalArgumentException.class, () -> pins.validatePinned(GRAPH));
     }
@@ -100,10 +112,10 @@ class RuntimeCapabilityContractPinsTest {
     @Test
     void retiredManualProjectionExplainsMigrationWithoutMutatingDraftOrFrozenRelease() throws Exception {
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
-        String frozen = pins.pin(GRAPH);
+        String frozen = pins.pin(GRAPH, ordersWorkflow());
         String before = frozen;
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "LEGACY_SCAN_TOOL_RETIRED"));
-        var draftFailure = assertThrows(IllegalArgumentException.class, () -> pins.pin(GRAPH));
+        var draftFailure = assertThrows(IllegalArgumentException.class, () -> pins.pin(GRAPH, ordersWorkflow()));
         var publishedFailure = assertThrows(IllegalArgumentException.class, () -> pins.validatePinned(frozen));
         assertTrue(draftFailure.getMessage().startsWith("CAPABILITY_LEGACY_SCAN_TOOL_RETIRED:"));
         assertTrue(publishedFailure.getMessage().contains("选择 API"));
@@ -114,7 +126,7 @@ class RuntimeCapabilityContractPinsTest {
     @Test
     void historicalReleaseWithAnotherOwnerDefinitionCannotBeRestored() throws Exception {
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
-        var historical = mapper.readTree(pins.pin(GRAPH));
+        var historical = mapper.readTree(pins.pin(GRAPH, ordersWorkflow()));
         ((com.fasterxml.jackson.databind.node.ObjectNode) historical.at("/nodes/0/ref"))
                 .put("assetId", 102L);
         assertThrows(IllegalArgumentException.class, () -> pins.validatePinned(mapper.writeValueAsString(historical)));
@@ -127,17 +139,17 @@ class RuntimeCapabilityContractPinsTest {
         ref.put("assetType", "BUSINESS_METHOD").put("assetId", 102L);
         String wrongAsset = mapper.writeValueAsString(graph);
         assertEquals("WORKFLOW_ASSET_REFERENCE_MISMATCH",
-                assertThrows(IllegalArgumentException.class, () -> pins.pin(wrongAsset)).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> pins.pin(wrongAsset, ordersWorkflow())).getMessage());
         ref.put("assetId", 101L).put("projectCode", "another");
         String wrongProject = mapper.writeValueAsString(graph);
-        assertThrows(IllegalArgumentException.class, () -> pins.pin(wrongProject));
+        assertThrows(IllegalArgumentException.class, () -> pins.pin(wrongProject, ordersWorkflow()));
         assertEquals(102L, mapper.readTree(wrongAsset).at("/nodes/0/ref/assetId").asLong());
     }
 
     @Test void publishedExecutionRequiresPinsButDraftCanStillBeRead() {
         assertThrows(IllegalArgumentException.class, () -> GraphSpecToolContract.requirePublishedPins(GRAPH));
         when(catalog.getToolDefinition("orders:query")).thenReturn(definition("a".repeat(64), "READY"));
-        assertDoesNotThrow(() -> GraphSpecToolContract.requirePublishedPins(pins.pin(GRAPH)));
+        assertDoesNotThrow(() -> GraphSpecToolContract.requirePublishedPins(pins.pin(GRAPH, ordersWorkflow())));
         assertThrows(IllegalArgumentException.class, () -> GraphSpecToolContract.requirePublishedPins("null"));
     }
 

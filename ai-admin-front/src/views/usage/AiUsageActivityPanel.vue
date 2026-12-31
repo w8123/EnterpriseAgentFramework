@@ -27,9 +27,10 @@ const props = defineProps<{
   systems: { projectCode: string; name: string }[]
 }>()
 const canManage = computed(() =>
-  [PLATFORM_PERMISSION_MCP_WRITE_APPROVAL_MANAGE, PLATFORM_PERMISSION_MCP_EMPLOYEE_CONNECTION_MANAGE].some(
-    (permission) => canUseProjectPermission(permission, props.projectCode),
-  ),
+  [
+    PLATFORM_PERMISSION_MCP_WRITE_APPROVAL_MANAGE,
+    PLATFORM_PERMISSION_MCP_EMPLOYEE_CONNECTION_MANAGE,
+  ].some((permission) => canUseProjectPermission(permission, props.projectCode)),
 )
 const view = ref<ActivityView>('operations')
 const { report, loading, loadError, load } = useUsageReport(props, getActivityReport)

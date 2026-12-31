@@ -5,13 +5,14 @@ import asyncio
 import copy
 import inspect
 import json
+import math
 import re
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .workflow import ReachGraph
+from .workflow import ReachGraph, _invalid_node_field, _validate_variable_assign, _variable_target
 
 _MAX_STEPS = 256
 _WHILE_HARD_MAX_ITERATIONS = 50
@@ -130,7 +131,7 @@ class LocalGraphRunner:
         read_only_tools: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
         llm_bridge: Callable[[str | None, str, str, dict[str, Any]], Any] | None = None,
         tool_aware_llm_bridge: Callable[[str | None, list[dict[str, Any]], list[str], dict[str, Any]], Any] | None = None,
-        knowledge_bridge: Callable[[str, str, int], Any] | None = None,
+        knowledge_bridge: Callable[[str, str, int, float | None], Any] | None = None,
         mock_http: Callable[[str, str, dict[str, str], dict[str, str], Any], Any] | None = None,
         mock_mcp: Callable[[str, str, dict[str, Any]], Any] | None = None,
         sub_workflows: dict[str, ReachGraph | dict[str, Any]] | None = None,
@@ -216,6 +217,8 @@ class LocalGraphRunner:
                 code="LOCAL_GRAPH_INVALID",
                 error_message="GraphSpec requires nodes and entryNodeId",
             )
+        if invalid := _validate_node_configs(run_id, spec):
+            return invalid
         by_id = {str(n["id"]).strip(): n for n in nodes if isinstance(n, dict) and str(n.get("id") or "").strip()}
         exits = {str(e).strip() for e in (spec.get("exitNodeIds") or []) if str(e or "").strip()}
 
@@ -271,6 +274,8 @@ class LocalGraphRunner:
             raise ValueError("LocalGraphRunResult is not in waiting state")
         cp = waiting_result.checkpoint
         spec = copy.deepcopy(cp.spec)
+        if invalid := _validate_node_configs(waiting_result.run_id, spec):
+            return invalid
         by_id = {str(n["id"]).strip(): n for n in spec.get("nodes", []) if isinstance(n, dict) and n.get("id")}
         exits = {str(e).strip() for e in (spec.get("exitNodeIds") or []) if str(e or "").strip()}
         context = copy.deepcopy(cp.context)
@@ -331,6 +336,8 @@ class LocalGraphRunner:
     ) -> LocalGraphRunResult:
         run_id = str(uuid.uuid4())
         spec = graph.to_dict() if isinstance(graph, ReachGraph) else copy.deepcopy(graph)
+        if invalid := _validate_node_configs(run_id, spec):
+            return invalid
         by_id = {str(n["id"]).strip(): n for n in spec.get("nodes", []) if isinstance(n, dict) and n.get("id")}
         exits = {str(e).strip() for e in (spec.get("exitNodeIds") or []) if str(e or "").strip()}
         context = copy.deepcopy(checkpoint.context)
@@ -484,7 +491,11 @@ class LocalGraphRunner:
                 )
             node_id = str(node["id"]).strip()
             node_type = str(node.get("type") or "").strip().upper()
-            if node_type in PLATFORM_ONLY_TYPES and not self._is_mock_enabled(node_type):
+            cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
+            # Market HTTP is resolved by the platform. Never send it to the generic HTTP mock.
+            if (node_type == "HTTP_REQUEST" and "httpConfig" in cfg) or (
+                node_type in PLATFORM_ONLY_TYPES and not self._is_mock_enabled(node_type)
+            ):
                 return _SubpathResult(
                     success=False,
                     code="LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED",
@@ -514,60 +525,57 @@ class LocalGraphRunner:
                     next_node_id=node_id,
                 )
             visited.append(node_id)
-            raw_cfg = node.get("config") if isinstance(node.get("config"), dict) else {}
             route: str | None = None
             forced_next: str | None = None
             stop_after_answer = False
 
             try:
                 if node_type == "USER_INPUT":
-                    output = self._exec_user_input(_merged_cfg(raw_cfg, "userInputConfig"), context)
+                    output = self._exec_user_input(cfg, context)
                 elif node_type == "VARIABLE_ASSIGN":
-                    output = self._exec_variable_assign(raw_cfg, context)
+                    output = self._exec_variable_assign(cfg, context)
                 elif node_type == "VARIABLE_AGGREGATOR":
-                    output = self._exec_variable_aggregator(_merged_cfg(raw_cfg, "aggregateConfig"), context)
+                    output = self._exec_variable_aggregator(cfg, context)
                 elif node_type == "IF_ELSE":
-                    route = self._exec_if_else(_merged_cfg(raw_cfg, "conditionConfig"), context)
+                    route = self._exec_if_else(cfg, context)
                     output = {"route": route}
                 elif node_type == "TEMPLATE":
-                    tpl = _first_text(raw_cfg.get("template"), raw_cfg.get("content"))
+                    tpl = _text(cfg.get("template"))
                     output = _render(tpl, context)
                 elif node_type == "ANSWER":
-                    ans_cfg = _merged_cfg(raw_cfg, "answerConfig")
-                    tpl = _first_text(ans_cfg.get("template"), ans_cfg.get("answer"), ans_cfg.get("content"))
+                    tpl = _first_text(cfg.get("template"), cfg.get("answer"), cfg.get("content"))
                     output = _render(tpl, context) if tpl else _first_text(context.get("input"), "")
                     last_answer = str(output)
-                    stop_after_answer = not bool(ans_cfg.get("continueAfterAnswer"))
+                    stop_after_answer = not bool(cfg.get("continueAfterAnswer"))
                 elif node_type == "LIST_OPERATOR":
-                    output = self._exec_list_operator(_merged_cfg(raw_cfg, "listConfig"), context)
+                    output = self._exec_list_operator(cfg, context)
                 elif node_type == "CODE":
-                    code_res = await self._exec_code(node_id, _merged_cfg(raw_cfg, "codeConfig"), context, progress_events)
+                    code_res = await self._exec_code(node_id, cfg, context, progress_events)
                     if isinstance(code_res, _SubpathResult):
                         return code_res
                     output = code_res
                 elif node_type == "HTTP_REQUEST":
-                    output = await self._exec_mock_http(_merged_cfg(raw_cfg, "httpConfig"), context)
+                    output = await self._exec_mock_http(cfg, context)
                 elif node_type == "MCP_CALL":
-                    output = await self._exec_mock_mcp(node, _merged_cfg(raw_cfg, "mcpConfig"), context)
+                    output = await self._exec_mock_mcp(node, cfg, context)
                 elif node_type == "SUB_WORKFLOW":
-                    output = await self._exec_mock_sub_workflow(_merged_cfg(raw_cfg, "subWorkflowConfig"), context)
+                    output = await self._exec_mock_sub_workflow(cfg, context)
                 elif node_type == "INTERACTION":
-                    ix_res = self._exec_interaction(node, _merged_cfg(raw_cfg, "interactionConfig"), context)
+                    ix_res = self._exec_interaction(node, cfg, context)
                     if ix_res.waiting or not ix_res.success:
                         return ix_res
                     output = ix_res.output
                     if isinstance(output, dict) and output.get("route"):
                         route = str(output["route"])
                 elif node_type == "HUMAN_APPROVAL":
-                    ap_res = self._exec_human_approval(node, _merged_cfg(raw_cfg, "approvalConfig"), context)
+                    ap_res = self._exec_human_approval(node, cfg, context)
                     if ap_res.waiting or not ap_res.success:
                         return ap_res
                     output = ap_res.output
                     if isinstance(output, dict) and output.get("route"):
                         route = str(output["route"])
                 elif node_type == "DOCUMENT_EXTRACT":
-                    doc_cfg = _merged_cfg(raw_cfg, "documentExtractConfig")
-                    src_expr = _first_text(doc_cfg.get("sourceExpression"), doc_cfg.get("source"), "lastOutput")
+                    src_expr = cfg["sourceExpression"]
                     raw_doc = _resolve_input_value(src_expr, context)
                     if _is_platform_file_ref(raw_doc):
                         return _SubpathResult(
@@ -575,10 +583,9 @@ class LocalGraphRunner:
                             code="LOCAL_GRAPH_PLATFORM_GOVERNANCE_REQUIRED",
                             error_message=f"DOCUMENT_EXTRACT node '{node_id}' references a platform-managed file",
                         )
-                    output = self._exec_document_extract(doc_cfg, raw_doc)
+                    output = self._exec_document_extract(cfg, raw_doc)
                 elif node_type == "PARAMETER_EXTRACT":
-                    param_cfg = _merged_cfg(raw_cfg, "parameterConfig")
-                    mode = _first_text(param_cfg.get("extractMode"), param_cfg.get("mode"), "expression").lower()
+                    mode = cfg["extractMode"]
                     if mode == "llm":
                         if self.llm_bridge is None:
                             return _SubpathResult(
@@ -586,47 +593,46 @@ class LocalGraphRunner:
                                 code="LOCAL_GRAPH_LLM_BRIDGE_REQUIRED",
                                 error_message=f"PARAMETER_EXTRACT node '{node_id}' requires llm_bridge",
                             )
-                        sys_p = _render(str(param_cfg.get("systemPrompt") or ""), context)
+                        sys_p = _render(str(cfg.get("systemPrompt") or ""), context)
                         usr_p = _render(
                             _first_text(
-                                param_cfg.get("userPrompt"),
-                                "{{" + _first_text(param_cfg.get("inputExpression"), "input") + "}}",
+                                cfg.get("userPrompt"),
+                                "{{" + _first_text(cfg.get("inputExpression"), "input") + "}}",
                             ),
                             context,
                         )
                         raw_json = await _maybe_await(
-                            self.llm_bridge(param_cfg.get("modelInstanceId"), sys_p, usr_p, copy.deepcopy(context))
+                            self.llm_bridge(cfg.get("modelInstanceId"), sys_p, usr_p, copy.deepcopy(context))
                         )
                         output = _parse_json_or_raw(str(raw_json or ""))
                     else:
-                        output = self._exec_parameter_extract(param_cfg, context)
+                        output = self._exec_parameter_extract(cfg, context)
                 elif node_type == "INTENT_CLASSIFIER":
-                    cls_cfg = _merged_cfg(raw_cfg, "classifierConfig")
-                    strategy = _first_text(cls_cfg.get("strategy"), "KEYWORD").upper()
+                    strategy = _first_text(cfg.get("strategy"), "KEYWORD").upper()
                     if strategy == "LLM" and self.llm_bridge is None:
                         return _SubpathResult(
                             success=False,
                             code="LOCAL_GRAPH_LLM_BRIDGE_REQUIRED",
                             error_message=f"INTENT_CLASSIFIER node '{node_id}' requires llm_bridge",
                         )
-                    route, output = await self._exec_intent_classifier(cls_cfg, strategy, context)
+                    route, output = await self._exec_intent_classifier(cfg, strategy, context)
                 elif node_type == "LOOP":
                     loop_res = await self._exec_loop(
-                        spec, by_id, global_exits, node, _merged_cfg(raw_cfg, "loopConfig"), context, visited, progress_events
+                        spec, by_id, global_exits, node, cfg, context, visited, progress_events
                     )
                     if not loop_res.success:
                         return loop_res
                     output = loop_res.output
                 elif node_type == "PARALLEL":
                     par_res, join_id = await self._exec_parallel(
-                        spec, by_id, global_exits, node, _merged_cfg(raw_cfg, "parallelConfig"), context, visited, progress_events
+                        spec, by_id, global_exits, node, cfg, context, visited, progress_events
                     )
                     if not par_res.success:
                         return par_res
                     output = par_res.output
                     forced_next = join_id
                 elif node_type == "TOOL":
-                    output = await self._exec_tool(node, _merged_cfg(raw_cfg, "toolConfig"), context)
+                    output = await self._exec_tool(node, cfg, context)
                 elif node_type == "LLM":
                     if self.llm_bridge is None and self.tool_aware_llm_bridge is None:
                         return _SubpathResult(
@@ -634,28 +640,33 @@ class LocalGraphRunner:
                             code="LOCAL_GRAPH_LLM_BRIDGE_REQUIRED",
                             error_message=f"LLM node '{node_id}' requires llm_bridge or tool_aware_llm_bridge",
                         )
-                    output = await self._exec_llm(node, _merged_cfg(raw_cfg, "llmConfig"), context, progress_events)
+                    output = await self._exec_llm(node, cfg, context, progress_events)
                 elif node_type == "KNOWLEDGE_RETRIEVAL":
+                    policy = cfg.get("evidencePolicy")
+                    if policy not in ("REQUIRED", "OPTIONAL"):
+                        return _SubpathResult(success=False, code="LOCAL_GRAPH_INVALID", error_message=f"Invalid evidencePolicy for {node_id}")
+                    if policy == "REQUIRED":
+                        for branch in ("evidence", "no_evidence"):
+                            if _resolve_next_edge(spec.get("edges") or [], node_id, branch, require_match=True) is None:
+                                return _SubpathResult(success=False, code="LOCAL_GRAPH_INVALID", error_message=f"Missing route:{branch} for {node_id}")
                     if self.knowledge_bridge is None:
                         return _SubpathResult(
                             success=False,
                             code="LOCAL_GRAPH_KNOWLEDGE_BRIDGE_REQUIRED",
                             error_message=f"KNOWLEDGE_RETRIEVAL node '{node_id}' requires knowledge_bridge",
                         )
-                    kb_cfg = _merged_cfg(raw_cfg, "knowledgeConfig")
-                    codes = _resolve_kb_codes(kb_cfg)
-                    query = _resolve_input_string(_first_text(kb_cfg.get("query"), "{{ input }}"), context)
-                    top_k = int(kb_cfg.get("topK") or 5)
-                    if len(codes) <= 1:
-                        output = await _maybe_await(self.knowledge_bridge(codes[0] if codes else "", query, top_k))
+                    codes = _resolve_kb_codes(cfg)
+                    query = _resolve_input_string(_first_text(cfg.get("query"), "{{ input }}"), context)
+                    top_k = int(cfg.get("topK") or 5)
+                    parts = [await _maybe_await(self.knowledge_bridge(c, query, top_k, cfg.get("similarityThreshold"))) for c in codes]
+                    if len(parts) == 1:
+                        output = parts[0]
+                    elif all(isinstance(p, list) for p in parts):
+                        output = [item for sub in parts for item in sub]
                     else:
-                        parts = [await _maybe_await(self.knowledge_bridge(c, query, top_k)) for c in codes]
-                        if all(isinstance(p, list) for p in parts):
-                            output = [item for sub in parts for item in sub]
-                        else:
-                            output = parts
-                    if str(kb_cfg.get("evidencePolicy") or "").upper() == "REQUIRED":
-                        route = "no_evidence" if _is_empty_value(output) else "evidence"
+                        output = parts
+                    if policy == "REQUIRED":
+                        route = "no_evidence" if all(_is_empty_value(part) for part in parts) else "evidence"
                 else:
                     return _SubpathResult(
                         success=False,
@@ -667,7 +678,7 @@ class LocalGraphRunner:
 
             context.setdefault("nodeOutput", {})[node_id] = output
             last_output = output
-            alias = _text(raw_cfg.get("outputAlias"))
+            alias = _text(cfg.get("outputAlias"))
             if alias and not (node_type == "USER_INPUT" and alias == "params"):
                 context.setdefault("var", {})[alias] = output
             if node_type not in ("IF_ELSE", "INTENT_CLASSIFIER"):
@@ -767,52 +778,24 @@ class LocalGraphRunner:
         return raw_input
 
     def _exec_variable_assign(self, cfg: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        if isinstance(cfg.get("assignments"), dict):
+        # Plain writes read the original snapshot. Publish only when every expression succeeds.
+        working = {**context, "var": dict(context.get("var") or {}), "conversation": dict(context.get("conversation") or {})}
+        if cfg.get("operations"):
+            for op in cfg["operations"]:
+                target = _variable_target(op["target"])
+                operator = _first_text(op.get("operator"), "set").lower()
+                current = _resolve_path(target, working)
+                value = None if operator == "clear" else _resolve_assigned_value(op.get("value"), working)
+                _write_assignment(working, target, _apply_assignment(operator, current, value))
+        else:
             for target, expr in cfg["assignments"].items():
-                _write_target_var(context, str(target).strip(), _resolve_assigned_value(expr, context))
-        for op in cfg.get("operations") or []:
-            if not isinstance(op, dict):
-                continue
-            target = _text(op.get("target"))
-            if not target:
-                continue
-            operator = _first_text(op.get("operator"), "set").lower()
-            cur = _read_target_var(context, target)
-            val = None if operator == "clear" else _resolve_assigned_value(op.get("value"), context)
-            if operator == "clear":
-                _clear_target_var(context, target, cur)
-            elif operator == "append":
-                lst = list(cur) if isinstance(cur, list) else []
-                lst.append(val)
-                _write_target_var(context, target, lst)
-            elif operator == "extend":
-                lst = list(cur) if isinstance(cur, list) else []
-                if isinstance(val, list):
-                    lst.extend(val)
-                elif val is not None:
-                    lst.append(val)
-                _write_target_var(context, target, lst)
-            elif operator in ("increment", "add", "decrement", "subtract", "multiply", "divide"):
-                cur_num = _to_float(cur, 0.0)
-                delta = _to_float(val, 1.0 if operator in ("increment", "decrement", "add", "subtract") else 0.0)
-                if operator in ("increment", "add"):
-                    nxt = cur_num + delta
-                elif operator in ("decrement", "subtract"):
-                    nxt = cur_num - delta
-                elif operator == "multiply":
-                    nxt = cur_num * delta
-                else:
-                    if delta == 0.0:
-                        raise ValueError("Division by zero in VARIABLE_ASSIGN")
-                    nxt = cur_num / delta
-                out_num: int | float = int(nxt) if operator != "divide" and nxt == int(nxt) else nxt
-                _write_target_var(context, target, out_num)
-            else:
-                _write_target_var(context, target, val)
-        return copy.deepcopy(context.get("var") or {})
+                _write_assignment(working, _variable_target(target), _resolve_assigned_value(expr, context))
+        context["var"] = working["var"]
+        context["conversation"] = working["conversation"]
+        return copy.deepcopy(working["var"])
 
     def _exec_variable_aggregator(self, cfg: dict[str, Any], context: dict[str, Any]) -> Any:
-        mode = _first_text(cfg.get("aggregateMode"), cfg.get("mode"), "object").lower()
+        mode = _first_text(cfg.get("aggregateMode"), "object").lower()
         items = cfg.get("items") if isinstance(cfg.get("items"), list) else []
         resolved_map: dict[str, Any] = {}
         resolved_list: list[Any] = []
@@ -845,7 +828,7 @@ class LocalGraphRunner:
 
     def _exec_if_else(self, cfg: dict[str, Any], context: dict[str, Any]) -> str:
         default_route = _first_text(cfg.get("defaultRoute"), "else")
-        groups = cfg.get("conditionGroups") if cfg.get("conditionGroups") is not None else cfg.get("groups")
+        groups = cfg.get("conditionGroups", [])
         if isinstance(groups, list):
             for grp in groups:
                 if not isinstance(grp, dict):
@@ -855,10 +838,7 @@ class LocalGraphRunner:
                 conds = grp.get("conditions")
                 if isinstance(conds, list) and conds and _eval_conditions(conds, logic, context, False):
                     return gid
-            return default_route
-        for cond in cfg.get("conditions") or []:
-            if isinstance(cond, dict) and _eval_single_condition(cond, context, False):
-                return _first_text(cond.get("route"), "true")
+
         return default_route
 
     def _exec_list_operator(self, cfg: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -923,7 +903,7 @@ class LocalGraphRunner:
         progress_events: list[dict[str, Any]],
     ) -> Any:
         raw_lang = _text(cfg.get("language"))
-        lang = raw_lang.lower() if raw_lang else ("javascript" if _text(cfg.get("code")) else "expression")
+        lang = raw_lang.lower() if raw_lang else "expression"
         if lang == "expression":
             out: dict[str, Any] = {}
             outputs_cfg = cfg.get("outputs") if isinstance(cfg.get("outputs"), dict) else {}
@@ -939,7 +919,7 @@ class LocalGraphRunner:
         code_src = str(cfg.get("code") or "")
         if self.code_runner is not None:
             raw_out = await _maybe_await(self.code_runner(lang, code_src, code_inputs))
-        elif lang in ("python", "python3", "py") and self.allow_python_code:
+        elif lang == "python" and self.allow_python_code:
             namespace: dict[str, Any] = {}
             exec(code_src, namespace)  # Controlled local pytest opt-in only
             main_fn = namespace.get("main")
@@ -984,22 +964,16 @@ class LocalGraphRunner:
         server = _render(server_url, context) if server_url else _first_text(cfg.get("serverRef"), "")
         ref_name = node.get("ref", {}).get("name") if isinstance(node.get("ref"), dict) else None
         tool_name = _first_text(cfg.get("toolName"), ref_name, "")
-        args: dict[str, Any] = {}
-        for key in ("inputMapping", "arguments", "args"):
-            if isinstance(cfg.get(key), dict):
-                for k, v in cfg[key].items():
-                    args[str(k)] = _resolve_assigned_value(v, context)
+        args = {k: _resolve_assigned_value(v, context) for k, v in cfg.get("inputMapping", {}).items()}
         return await _maybe_await(self.mock_mcp(server, tool_name, args))
 
     async def _exec_mock_sub_workflow(self, cfg: dict[str, Any], context: dict[str, Any]) -> Any:
-        wf_id = _first_text(cfg.get("workflowId"), cfg.get("workflowCode"), "")
+        wf_id = cfg["workflowId"].strip()
         ver_id = int(cfg["versionId"]) if cfg.get("versionId") is not None else None
-        inputs: dict[str, Any] = {}
-        for key in ("inputs", "inputMapping"):
-            if isinstance(cfg.get(key), dict):
-                for k, v in cfg[key].items():
-                    inputs[str(k)] = _resolve_assigned_value(v, context)
+        inputs = {k: _resolve_assigned_value(v, context) for k, v in cfg.get("inputs", {}).items()}
         if wf_id in self.sub_workflows:
+            if ver_id is not None and self.sub_workflows[wf_id].get("versionId") != ver_id:
+                raise ValueError("SUB_WORKFLOW versionId mismatch")
             child_res = await self.run(self.sub_workflows[wf_id], inputs)
             if not child_res.success:
                 raise RuntimeError(f"Mock SUB_WORKFLOW '{wf_id}' failed: {child_res.error_message or child_res.code}")
@@ -1010,10 +984,10 @@ class LocalGraphRunner:
 
     def _exec_interaction(self, node: dict[str, Any], cfg: dict[str, Any], context: dict[str, Any]) -> _SubpathResult:
         node_id = str(node["id"]).strip()
-        ix_type = _first_text(cfg.get("interactionType"), "COLLECT_INPUT").upper()
-        if ix_type == "CUSTOM":
+        ix_type = _first_text(cfg.get("interactionType"), "COLLECT_INPUT").replace("-", "_").upper()
+        if ix_type not in ("COLLECT_INPUT", "CONFIRM_ACTION", "USER_CHOICE", "REVIEW_EDIT", "PRESENT_OUTPUT"):
             return _SubpathResult(
-                success=False, code="LOCAL_GRAPH_NODE_FAILED", error_message="CUSTOM interaction variant is not enabled"
+                success=False, code="LOCAL_GRAPH_NODE_FAILED", error_message=f"Unsupported interaction type: {ix_type}"
             )
         data_expr = _text(cfg.get("dataExpression"))
         data_obj = _resolve_interaction_data(data_expr, context) if data_expr else context.get("lastOutput")
@@ -1269,21 +1243,21 @@ class LocalGraphRunner:
 
     async def _exec_tool(self, node: dict[str, Any], cfg: dict[str, Any], context: dict[str, Any]) -> Any:
         ref = node.get("ref") if isinstance(node.get("ref"), dict) else {}
-        qn = _first_text(ref.get("qualifiedName"), cfg.get("qualifiedName"), ref.get("name"))
-        short_name = _text(ref.get("name"))
+        qn = _first_text(ref.get("qualifiedName"), ref.get("name"))
         handler = self.read_only_tools.get(qn) if qn else None
-        if handler is None and short_name:
-            handler = self.read_only_tools.get(short_name)
         if handler is None:
             raise ValueError(f"Unbound read-only TOOL '{qn or node.get('id')}' in LocalGraphRunner")
         args: dict[str, Any] = {}
-        for key in ("inputMapping", "arguments", "args"):
-            if isinstance(cfg.get(key), dict):
-                for k, v in cfg[key].items():
-                    if isinstance(v, str):
-                        args[str(k)] = _render(v, context) if "{{" in v else (_resolve_path(v, context) or v)
-                    else:
-                        args[str(k)] = v
+        mapping = cfg.get("inputMapping")
+        if not isinstance(mapping, dict) or not mapping:
+            mapping = cfg.get("args")
+        if isinstance(mapping, dict):
+            for k, v in mapping.items():
+                if isinstance(v, str):
+                    resolved = _render(v, context) if "{{" in v else _resolve_path(v, context)
+                    args[str(k)] = v if resolved is None else resolved
+                else:
+                    args[str(k)] = v
         return await _maybe_await(handler(args))
 
     async def _exec_llm(
@@ -1295,8 +1269,17 @@ class LocalGraphRunner:
     ) -> Any:
         node_id = str(node["id"]).strip()
         model_id = _text(cfg.get("modelInstanceId"))
-        sys_prompt = _render(str(cfg.get("systemPrompt") or ""), context)
-        user_prompt = _render(_first_text(cfg.get("userPrompt"), cfg.get("prompt"), "{{ input }}"), context)
+        messages: list[dict[str, Any]] = []
+        for message in cfg.get("messages") or []:
+            if not isinstance(message, dict) or message.get("enabled") is False:
+                continue
+            content = _render(str(message.get("content") or ""), context)
+            if content:
+                messages.append({"role": message.get("role") or "user", "content": content})
+        if not any(m["role"] == "user" for m in messages):
+            messages.append({"role": "user", "content": _render("{{ input }}", context)})
+        sys_prompt = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        user_prompt = "\n".join(m["content"] for m in messages if m["role"] == "user")
 
         allowed_tools: list[str] = []
         for t in cfg.get("agentTools") or []:
@@ -1306,11 +1289,6 @@ class LocalGraphRunner:
                 qn = _first_text(t.get("qualifiedName"), t.get("name"))
                 if qn:
                     allowed_tools.append(qn)
-
-        messages: list[dict[str, Any]] = []
-        if sys_prompt:
-            messages.append({"role": "system", "content": sys_prompt})
-        messages.append({"role": "user", "content": user_prompt})
 
         raw_reply = await self._run_llm_turns(
             node_id, model_id, sys_prompt, user_prompt, messages, allowed_tools, cfg, context, progress_events
@@ -1439,16 +1417,9 @@ class LocalGraphRunner:
         return single.content if isinstance(single, LocalLlmTurn) else str(single or "")
 
     def _resolve_agent_tool(self, requested: str, allowed_tools: list[str]) -> Callable[[dict[str, Any]], Any] | None:
-        req_norm = re.sub(r"[^A-Za-z0-9_-]", "_", requested.strip())
-        for allowed in allowed_tools:
-            if allowed == requested or re.sub(r"[^A-Za-z0-9_-]", "_", allowed) == req_norm:
-                if allowed in self.read_only_tools:
-                    return self.read_only_tools[allowed]
-                if ":" in allowed:
-                    short = allowed.split(":", 1)[1]
-                    if short in self.read_only_tools:
-                        return self.read_only_tools[short]
-        return None
+        matches = [name for name in allowed_tools
+                   if name == requested or re.sub(r"[^A-Za-z0-9_-]", "_", name) == requested]
+        return self.read_only_tools.get(matches[0]) if len(matches) == 1 else None
 
     async def _exec_loop(
         self,
@@ -1530,9 +1501,12 @@ class LocalGraphRunner:
                     progress_events=progress_events,
                 )
                 if not sub.success:
-                    if _first_text(cfg.get("errorMode"), "TERMINATE").upper() == "CONTINUE":
-                        continue
-                    return sub
+                    mode = _first_text(cfg.get("errorMode"), "TERMINATE").upper()
+                    if sub.waiting or sub.code != "LOCAL_GRAPH_NODE_FAILED" or mode == "TERMINATE":
+                        return sub
+                    if mode == "KEEP":
+                        results.append({"index": idx, "error": sub.code, "message": "Loop item failed"})
+                    continue
                 results.append(_resolve_input_value(body_output_expr, context))
                 progress_events.append(
                     {"nodeId": node_id, "nodeType": "LOOP", "phase": "loop.iteration.completed", "iteration": idx + 1}
@@ -1714,17 +1688,84 @@ class LocalGraphRunner:
         ), join_node_id
 
 
-def _merged_cfg(raw: dict[str, Any], nested_key: str) -> dict[str, Any]:
-    if not raw:
-        return {}
-    nested = raw.get(nested_key)
-    if not isinstance(nested, dict) or not nested:
-        return raw
-    merged = dict(nested)
-    for k, v in raw.items():
-        if k != nested_key and v is not None:
-            merged[k] = v
-    return merged
+_RETIRED_CONFIG_FIELDS = {
+    "USER_INPUT": "userInputConfig", "VARIABLE_AGGREGATOR": "aggregateConfig", "IF_ELSE": "conditionConfig",
+    "ANSWER": "answerConfig", "LIST_OPERATOR": "listConfig", "CODE": "codeConfig",
+    "HTTP_REQUEST": "httpConfig", "MCP_CALL": ("mcpConfig", "arguments", "args"), "SUB_WORKFLOW": ("subWorkflowConfig", "workflowCode", "inputMapping"),
+    "INTERACTION": ("mode", "type", "renderer", "actionKey", "interactionConfig"), "DOCUMENT_EXTRACT": "documentExtractConfig",
+    "HUMAN_APPROVAL": "approvalConfig",
+    "PARAMETER_EXTRACT": "parameterConfig", "INTENT_CLASSIFIER": "classifierConfig",
+    "LOOP": ("itemExpression", "loopKey", "loopConfig"),
+    "PARALLEL": "parallelConfig", "TOOL": ("qualifiedName", "ref", "toolName", "arguments", "toolConfig"),
+    "LLM": ("llmConfig", "systemPrompt", "userPrompt", "prompt", "options", "temperature", "maxTokens", "topP"),
+    "KNOWLEDGE_RETRIEVAL": ("knowledgeConfig", "knowledgeBaseGroupId", "knowledgeBaseId"), "FILE_INPUT": "fileConfig", "FILE_OUTPUT": "fileConfig",
+    "SKILL": "skillConfig", "PAGE_ACTION": ("route", "confirmRequired", "pageActionConfig"),
+    "KNOWLEDGE_WRITE": "knowledgeWriteConfig",
+}
+
+
+def _validate_node_configs(run_id: str, spec: dict[str, Any]) -> LocalGraphRunResult | None:
+    for node in spec.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        cfg = node.get("config")
+        node_type = str(node.get("type") or "").strip().upper()
+        if node_type == "VARIABLE_ASSIGN":
+            try:
+                _validate_variable_assign(cfg)
+            except ValueError as error:
+                return LocalGraphRunResult(
+                    run_id=run_id, success=False, code="LOCAL_GRAPH_INVALID",
+                    error_message=f"Node '{node.get('id')}': {error}",
+                )
+        if not isinstance(cfg, dict):
+            cfg = {}
+        fields = _RETIRED_CONFIG_FIELDS.get(node_type)
+        field = next((k for k in fields if k in cfg), None) if isinstance(fields, tuple) else fields
+        if node_type == "HTTP_REQUEST":
+            if "marketRef" in cfg:
+                field = "marketRef"
+            elif "marketBinding" in cfg:
+                field = "marketBinding"
+            elif isinstance(cfg.get("httpConfig"), dict) and "marketBinding" in cfg["httpConfig"]:
+                continue
+        if node_type == "HUMAN_APPROVAL" and cfg.get("onTimeout", "fail") not in ("fail", "route_timeout"):
+            field = "onTimeout"
+        if node_type == "PAGE_ACTION":
+            if "confirm" in cfg and not isinstance(cfg["confirm"], bool):
+                field = "confirm"
+            if "routePattern" in cfg and not isinstance(cfg["routePattern"], str):
+                field = "routePattern"
+        if node_type == "INTERACTION" and "interactionType" in cfg and not isinstance(cfg["interactionType"], str):
+            field = "interactionType"
+        if node_type in ("TOOL", "PAGE_ACTION"):
+            if "inputMapping" in cfg and not isinstance(cfg["inputMapping"], dict):
+                field = "inputMapping"
+            if "args" in cfg and not isinstance(cfg["args"], dict):
+                field = "args"
+        if field not in cfg:
+            field = None
+        field = field or _invalid_node_field(node_type, cfg)
+        if not field and node_type == "LOOP" and _first_text(cfg.get("errorMode"), "TERMINATE").upper() not in (
+                "TERMINATE", "SKIP", "KEEP"):
+            field = "errorMode"
+        if not field and node_type == "MCP_CALL" and not isinstance(cfg.get("inputMapping", {}), dict):
+            field = "inputMapping"
+        if not field and node_type == "SUB_WORKFLOW":
+            if not isinstance(cfg.get("workflowId"), str) or not cfg["workflowId"].strip():
+                field = "workflowId"
+            elif cfg.get("versionId") is not None and (type(cfg["versionId"]) is not int or cfg["versionId"] < 1):
+                field = "versionId"
+            elif not isinstance(cfg.get("inputs", {}), dict):
+                field = "inputs"
+        if field:
+            return LocalGraphRunResult(
+                run_id=run_id,
+                success=False,
+                code="LOCAL_GRAPH_INVALID",
+                error_message=f"Node '{node.get('id')}' uses unsupported config.{field}",
+            )
+    return None
 
 
 def _text(val: Any) -> str | None:
@@ -1748,8 +1789,6 @@ def _resolve_path(expr: str | None, context: dict[str, Any]) -> Any:
     clean = _INDEX_RE.sub(r".\1", expr.strip())
     if clean.startswith("{{") and clean.endswith("}}"):
         clean = clean[2:-2].strip()
-    elif clean.startswith("${") and clean.endswith("}"):
-        clean = clean[2:-1].strip()
     cur: Any = context
     for seg in clean.split("."):
         if not seg:
@@ -1822,11 +1861,54 @@ def _resolve_input_string(raw: str, context: dict[str, Any]) -> str:
     return raw
 
 
-def _read_target_var(context: dict[str, Any], target: str) -> Any:
-    if target.startswith("conversation."):
-        return context.setdefault("conversation", {}).get(target[len("conversation.") :])
-    key = target[4:] if target.startswith("var.") else target
-    return context.setdefault("var", {}).get(key)
+def _write_assignment(context: dict[str, Any], target: str, value: Any) -> None:
+    path = target.split(".")
+    cursor = context[path[0]]
+    for key in path[1:-1]:
+        child = cursor.get(key)
+        cursor[key] = dict(child) if isinstance(child, dict) else {}
+        cursor = cursor[key]
+    cursor[path[-1]] = value
+
+
+def _apply_assignment(operator: str, current: Any, value: Any) -> Any:
+    if operator == "set":
+        return value
+    if operator == "clear":
+        if isinstance(current, list):
+            return []
+        if isinstance(current, dict):
+            return {}
+        return "" if isinstance(current, str) else None
+    if operator in ("append", "extend"):
+        items = list(current) if isinstance(current, list) else ([] if current is None else [current])
+        if operator == "append":
+            items.append(value)
+        elif isinstance(value, list):
+            items.extend(value)
+        elif value is not None:
+            items.append(value)
+        return items
+    left = 0.0 if current is None else _to_float(current, math.nan)
+    unit_default = operator not in ("multiply", "divide")
+    right = 1.0 if value is None and unit_default else _to_float(value, math.nan)
+    if not math.isfinite(left) or not math.isfinite(right):
+        raise ValueError("VARIABLE_ASSIGN requires numeric values")
+    if operator == "increment":
+        result = left + right
+    elif operator == "decrement":
+        result = left - right
+    elif operator == "multiply":
+        result = left * right
+    elif operator == "divide":
+        if right == 0.0:
+            raise ValueError("Division by zero in VARIABLE_ASSIGN")
+        result = left / right
+    else:
+        raise ValueError(f"Invalid VARIABLE_ASSIGN operator: {operator}")
+    if not math.isfinite(result):
+        raise ValueError("VARIABLE_ASSIGN result must be finite")
+    return int(result) if operator != "divide" and result.is_integer() else result
 
 
 def _write_target_var(context: dict[str, Any], target: str, value: Any) -> None:
@@ -1835,20 +1917,6 @@ def _write_target_var(context: dict[str, Any], target: str, value: Any) -> None:
         return
     key = target[4:] if target.startswith("var.") else target
     context.setdefault("var", {})[key] = value
-
-
-def _clear_target_var(context: dict[str, Any], target: str, current: Any) -> None:
-    if isinstance(current, list):
-        _write_target_var(context, target, [])
-    elif isinstance(current, dict):
-        _write_target_var(context, target, {})
-    elif isinstance(current, str):
-        _write_target_var(context, target, "")
-    elif target.startswith("conversation."):
-        context.setdefault("conversation", {}).pop(target[len("conversation.") :], None)
-    else:
-        key = target[4:] if target.startswith("var.") else target
-        context.setdefault("var", {}).pop(key, None)
 
 
 def _eval_expression(expr: str, context: dict[str, Any]) -> Any:
@@ -2031,17 +2099,10 @@ def _parse_json_or_raw(raw: str) -> Any:
 
 
 def _resolve_kb_codes(cfg: dict[str, Any]) -> list[str]:
-    codes: list[str] = []
-    if isinstance(cfg.get("knowledgeBaseCodes"), list):
-        for c in cfg["knowledgeBaseCodes"]:
-            t = _text(c)
-            if t and t not in codes:
-                codes.append(t)
-    if not codes:
-        legacy = _first_text(cfg.get("knowledgeBaseCode"), cfg.get("knowledgeBaseGroupId"), cfg.get("knowledgeBaseId"))
-        if legacy:
-            codes.append(legacy)
-    return codes
+    values = cfg.get("knowledgeBaseCodes")
+    if not isinstance(values, list) or any(not isinstance(code, str) or not code.strip() for code in values):
+        return []
+    return list(dict.fromkeys(code.strip() for code in values))
 
 
 def _resolve_interaction_data(expr: str, context: dict[str, Any]) -> Any:
@@ -2106,7 +2167,7 @@ def _validate_output_schema(fields: list[Any], parsed: dict[str, Any]) -> str | 
     return None
 
 
-def _resolve_next_edge(edges: list[Any], from_id: str, route: str | None) -> dict[str, Any] | None:
+def _resolve_next_edge(edges: list[Any], from_id: str, route: str | None, *, require_match: bool = False) -> dict[str, Any] | None:
     outgoing = [
         e
         for e in edges
@@ -2121,7 +2182,7 @@ def _resolve_next_edge(edges: list[Any], from_id: str, route: str | None) -> dic
             expected = cond[6:].strip() if cond.lower().startswith("route:") else cond
             if expected.lower() == route.lower():
                 return e
-        if route.strip().lower() in _NEGATIVE_ROUTES:
+        if require_match or route.strip().lower() in _NEGATIVE_ROUTES:
             return None
     for e in outgoing:
         cond = _text(e.get("condition"))
@@ -2134,7 +2195,7 @@ def _build_main_adjacency(by_id: dict[str, dict[str, Any]], edges: list[Any]) ->
     loop_bodies: set[str] = set()
     for n in by_id.values():
         if str(n.get("type") or "").upper() == "LOOP":
-            lc = _merged_cfg(n.get("config") or {}, "loopConfig")
+            lc = n.get("config") if isinstance(n.get("config"), dict) else {}
             for bid in lc.get("bodyNodeIds") or []:
                 if bid:
                     loop_bodies.add(str(bid).strip())

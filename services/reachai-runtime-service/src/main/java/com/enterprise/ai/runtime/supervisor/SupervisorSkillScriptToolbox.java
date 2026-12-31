@@ -15,7 +15,6 @@ import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionRequest;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ManifestFileSpec;
-import com.enterprise.ai.runtime.sandbox.SkillSandboxProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.message.ToolResultBlock;
@@ -55,61 +54,20 @@ public class SupervisorSkillScriptToolbox {
     private static final int MAX_STDIN_BYTES = 256 * 1024;
     private static final int MAX_STDIN_CHARS = 256 * 1024;
 
-    private final SkillSandboxExecutor sandboxExecutor;
-    private final SkillSandboxProperties properties;
     private final ObjectMapper objectMapper;
-    private SandboxTaskCoordinator taskCoordinator;
-    private SandboxConsumerService sandboxConsumerService;
+    private final SandboxTaskCoordinator taskCoordinator;
+    private final SandboxConsumerService sandboxConsumerService;
     private OfficeWorkspaceStore workspaceStore;
 
-    public SupervisorSkillScriptToolbox(SkillSandboxExecutor sandboxExecutor,
-                                        SkillSandboxProperties properties,
-                                        ObjectMapper objectMapper) {
-        this(sandboxExecutor, properties, objectMapper, null, null);
-    }
-
-    @Autowired
-    public SupervisorSkillScriptToolbox(SkillSandboxExecutor sandboxExecutor,
-                                        SkillSandboxProperties properties,
-                                        ObjectMapper objectMapper,
-                                        SandboxTaskCoordinator taskCoordinator) {
-        this(sandboxExecutor, properties, objectMapper, taskCoordinator, null);
-    }
-
-    public SupervisorSkillScriptToolbox(SkillSandboxExecutor sandboxExecutor,
-                                        SkillSandboxProperties properties,
-                                        ObjectMapper objectMapper,
-                                        SandboxTaskCoordinator taskCoordinator,
+    public SupervisorSkillScriptToolbox(ObjectMapper objectMapper, SandboxTaskCoordinator taskCoordinator,
                                         SandboxConsumerService sandboxConsumerService) {
-        this.sandboxExecutor = sandboxExecutor;
-        this.properties = properties;
         this.objectMapper = objectMapper;
-        this.taskCoordinator = taskCoordinator;
-        this.sandboxConsumerService = sandboxConsumerService;
+        this.taskCoordinator = java.util.Objects.requireNonNull(taskCoordinator);
+        this.sandboxConsumerService = java.util.Objects.requireNonNull(sandboxConsumerService);
     }
-
-    public void setTaskCoordinator(SandboxTaskCoordinator coordinator) {
-        this.taskCoordinator = coordinator;
-    }
-
-    @Autowired(required = false)
-    public void setSandboxConsumerService(SandboxConsumerService sandboxConsumerService) {
-        this.sandboxConsumerService = sandboxConsumerService;
-    }
-
     @Autowired
     void setWorkspaceStore(OfficeWorkspaceStore store) {
         this.workspaceStore = store;
-    }
-
-    private SandboxConsumerService resolveConsumer() {
-        if (sandboxConsumerService != null) {
-            return sandboxConsumerService;
-        }
-        if (taskCoordinator != null) {
-            return new SandboxConsumerService(taskCoordinator);
-        }
-        return null;
     }
 
     void bindOffice(Session session, Map<String, Object> input, WorkflowExecutionIdentity identity,
@@ -165,17 +123,11 @@ public class SupervisorSkillScriptToolbox {
     }
 
     public String backendName() {
-        if (taskCoordinator != null) {
-            return taskCoordinator.backendName();
-        }
-        return sandboxExecutor == null ? "DISABLED" : sandboxExecutor.backendName();
+        return taskCoordinator.backendName();
     }
 
     private boolean isAvailable() {
-        if (taskCoordinator != null) {
-            return taskCoordinator.available();
-        }
-        return sandboxExecutor != null && sandboxExecutor.available();
+        return taskCoordinator.available();
     }
 
     Session open(PreparedSkills preparedSkills,
@@ -217,7 +169,7 @@ public class SupervisorSkillScriptToolbox {
                 approved.put(identity, new ApprovedSkillTarget(binding, identity, skillRoot, manifestFiles));
             }
         }
-        boolean codeEnabled = effectiveConfig.allowsDynamicCode() && resolveConsumer() != null;
+        boolean codeEnabled = effectiveConfig.allowsDynamicCode();
         if (approved.isEmpty() && !codeEnabled) {
             return null;
         }
@@ -229,10 +181,6 @@ public class SupervisorSkillScriptToolbox {
                 codeEnabled,
                 trustedIdentity == null ? WorkflowExecutionIdentity.untrustedDebug() : trustedIdentity,
                 host);
-    }
-
-    static String systemPrompt(Session session) {
-        return systemPrompt(session, name -> true);
     }
 
     static String systemPrompt(Session session, java.util.function.Predicate<String> visible) {
@@ -398,6 +346,14 @@ public class SupervisorSkillScriptToolbox {
             return codeEnabled && sandboxConfig.allowsDynamicCode();
         }
 
+        // Capability for the file picker only. bindOffice still resolves ownership, epoch
+        // and each file's grant when the employee explicitly sends the next message.
+        boolean acceptsUploads(java.util.Set<String> tools) {
+            return sandboxConfig.readFiles() && workspaceStore != null
+                    && SkillSandboxExecutor.supportsOfficeWorkspace(backendName())
+                    && (hasSkillTool() && tools.contains(TOOL_NAME) || hasCodeTool() && tools.contains(CODE_TOOL_NAME));
+        }
+
         List<String> approvedSkillIdentities() {
             return List.copyOf(approvedByIdentity.keySet());
         }
@@ -419,14 +375,11 @@ public class SupervisorSkillScriptToolbox {
         }
 
         int maxCalls() {
-            if (taskCoordinator != null) {
-                try {
-                    return taskCoordinator.configStore().currentSnapshot().policy().calls();
-                } catch (SandboxAdminException ignored) {
-                    return properties.maxCallsPerTurn();
-                }
+            try {
+                return taskCoordinator.configStore().currentSnapshot().policy().calls();
+            } catch (SandboxAdminException unavailable) {
+                return 0;
             }
-            return properties.maxCallsPerTurn();
         }
 
         List<AgentTool> tools() {
@@ -599,18 +552,8 @@ public class SupervisorSkillScriptToolbox {
                 return serializeExecutionResponse(target, normalizedScriptPath, runtime, failResult, List.of());
             }
 
-            SandboxTaskCoordinator.BoundTaskPlan boundPlan = null;
-            SandboxConsumerService consumer = resolveConsumer();
-            if (consumer == null) {
-                ExecutionResult failResult = ExecutionResult.failure(
-                        backendName(),
-                        runtime,
-                        normalizedScriptPath,
-                        "SKILL_SANDBOX_UNAVAILABLE",
-                        "沙箱消费服务未启用，无法验证指定环境或运行契约",
-                        0L);
-                return serializeExecutionResponse(target, normalizedScriptPath, runtime, failResult, List.of());
-            }
+            SandboxTaskCoordinator.BoundTaskPlan boundPlan;
+            SandboxConsumerService consumer = sandboxConsumerService;
             try {
                 boundPlan = consumer.verify(
                         target.identity(),
@@ -640,9 +583,10 @@ public class SupervisorSkillScriptToolbox {
                 return ToolResultBlock.error("stdin exceeds maximum length of " + MAX_STDIN_CHARS + " characters");
             }
 
-            int effectiveMaxCalls = boundPlan != null
-                    ? boundPlan.snapshot().policy().calls()
-                    : properties.maxCallsPerTurn();
+            if (boundPlan == null) {
+                return ToolResultBlock.error("Sandbox verification did not return a bound plan");
+            }
+            int effectiveMaxCalls = boundPlan.snapshot().policy().calls();
             int currentTotal = totalCallCount.incrementAndGet();
             if (currentTotal > effectiveMaxCalls) {
                 totalCallCount.decrementAndGet();
@@ -658,46 +602,27 @@ public class SupervisorSkillScriptToolbox {
             List<OfficeWorkspaceStore.Artifact> artifacts = List.of();
             ExecutionResult result;
             try {
-                if (boundPlan != null && taskCoordinator != null) {
-                    final SandboxTaskCoordinator.BoundTaskPlan taskPlan = boundPlan;
-                    result = taskCoordinator.execute(
-                            taskPlan,
-                            trustedIdentity,
-                            target.identity(),
-                            normalizedScriptPath,
-                            runtime,
-                            host::throwIfCancelled,
-                            (timeoutMs, maxOutputBytes) -> new ExecutionRequest(
-                                    target.identity(),
-                                    target.binding().getSourceSha256(),
-                                    target.binding().getContentTreeSha256(),
-                                    target.materializedRoot(),
-                                    List.copyOf(target.manifestFiles().values()),
-                                    normalizedScriptPath,
-                                    runtime,
-                                    cliArgs,
-                                    stdin,
-                                    Map.of(),
-                                    timeoutMs,
-                                    maxOutputBytes,
-                                    office == null ? null : office.input(target.identity())));
-                } else {
-                    ExecutionRequest execRequest = new ExecutionRequest(
-                            target.identity(),
-                            target.binding().getSourceSha256(),
-                            target.binding().getContentTreeSha256(),
-                            target.materializedRoot(),
-                            List.copyOf(target.manifestFiles().values()),
-                            normalizedScriptPath,
-                            runtime,
-                            cliArgs,
-                            stdin,
-                            Map.of(),
-                            properties.defaultTimeoutMs(),
-                            properties.maxOutputBytes(),
-                            office == null ? null : office.input(target.identity()));
-                    result = sandboxExecutor.execute(execRequest);
-                }
+                result = taskCoordinator.execute(
+                        boundPlan,
+                        trustedIdentity,
+                        target.identity(),
+                        normalizedScriptPath,
+                        runtime,
+                        host::throwIfCancelled,
+                        (timeoutMs, maxOutputBytes) -> new ExecutionRequest(
+                                target.identity(),
+                                target.binding().getSourceSha256(),
+                                target.binding().getContentTreeSha256(),
+                                target.materializedRoot(),
+                                List.copyOf(target.manifestFiles().values()),
+                                normalizedScriptPath,
+                                runtime,
+                                cliArgs,
+                                stdin,
+                                Map.of(),
+                                timeoutMs,
+                                maxOutputBytes,
+                                office == null ? null : office.input(target.identity())));
                 host.throwIfCancelled();
                 long elapsedBeforeAcceptMs = Math.max(0L, (System.nanoTime() - startedNs) / 1_000_000L);
                 WorkspaceAcceptOutcome outcome = handleWorkspaceOutput(
@@ -735,15 +660,12 @@ public class SupervisorSkillScriptToolbox {
             if (!hasCodeTool()) {
                 return ToolResultBlock.error("Dynamic sandbox code execution is not enabled for this Agent");
             }
-            SandboxConsumerService consumer = resolveConsumer();
-            if (consumer == null) {
-                return ToolResultBlock.error("Sandbox code execution service is unavailable");
-            }
+            SandboxConsumerService consumer = sandboxConsumerService;
 
             Map<String, Object> argsMap = rawArgs == null ? Map.of() : rawArgs;
             String requestedLang = text(argsMap.get("language"));
-            if (!StringUtils.hasText(requestedLang)) {
-                requestedLang = text(argsMap.get("runtime"));
+            if (argsMap.containsKey("runtime")) {
+                return ToolResultBlock.error("Use language to request Python or JavaScript");
             }
             String runtime = SupervisorSkillScriptSupport.resolveDynamicCodeRuntime(requestedLang);
             if (runtime == null) {
@@ -773,21 +695,17 @@ public class SupervisorSkillScriptToolbox {
 
             String scriptFile = "python".equals(runtime) ? "main.py" : "main.js";
             int effectiveMaxCalls;
-            if (taskCoordinator != null) {
-                try {
-                    effectiveMaxCalls = taskCoordinator.configStore().currentSnapshot().policy().calls();
-                } catch (SandboxAdminException corrupted) {
-                    ExecutionResult failResult = ExecutionResult.failure(
-                            backendName(),
-                            runtime,
-                            scriptFile,
-                            corrupted.code(),
-                            corrupted.getMessage(),
-                            0L);
-                    return serializeCodeExecutionResponse(canonicalLanguage, runtime, scriptFile, failResult, List.of());
-                }
-            } else {
-                effectiveMaxCalls = properties.maxCallsPerTurn();
+            try {
+                effectiveMaxCalls = taskCoordinator.configStore().currentSnapshot().policy().calls();
+            } catch (SandboxAdminException corrupted) {
+                ExecutionResult failResult = ExecutionResult.failure(
+                        backendName(),
+                        runtime,
+                        scriptFile,
+                        corrupted.code(),
+                        corrupted.getMessage(),
+                        0L);
+                return serializeCodeExecutionResponse(canonicalLanguage, runtime, scriptFile, failResult, List.of());
             }
 
             int currentTotal = totalCallCount.incrementAndGet();
@@ -958,22 +876,7 @@ public class SupervisorSkillScriptToolbox {
         }
 
         private ApprovedSkillTarget resolveSkillTarget(String requested) {
-            String trimmed = requested.trim();
-            ApprovedSkillTarget direct = approvedByIdentity.get(trimmed);
-            if (direct != null) {
-                return direct;
-            }
-            ApprovedSkillTarget byStandardName = null;
-            for (ApprovedSkillTarget candidate : approvedByIdentity.values()) {
-                if (candidate.binding().getStandardName().equalsIgnoreCase(trimmed)
-                        || candidate.identity().equalsIgnoreCase(trimmed)) {
-                    if (byStandardName != null) {
-                        return null;
-                    }
-                    byStandardName = candidate;
-                }
-            }
-            return byStandardName;
+            return approvedByIdentity.get(requested.trim());
         }
     }
 

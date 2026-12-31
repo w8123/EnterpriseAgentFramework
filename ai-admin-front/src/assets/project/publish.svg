@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 195 110" fill="none" aria-hidden="true">
+<defs>
+<linearGradient id="iso2s" x2="1" y2="0.2">
+<stop offset="0" stop-color="#52e4d0"/>
+<stop offset="0.3333333333333333" stop-color="#18b5b8"/>
+<stop offset="0.6666666666666666" stop-color="#078193"/>
+<stop offset="1" stop-color="#18b5b8"/>
+</linearGradient>
+<linearGradient id="iso2t" x2="1" y2="0.8">
+<stop offset="0" stop-color="#fff"/>
+<stop offset="0.3333333333333333" stop-color="#aefff1"/>
+<stop offset="0.6666666666666666" stop-color="#52e4d0"/>
+<stop offset="1" stop-color="#18b5b8"/>
+</linearGradient>
+<linearGradient id="iso2d" x2="0.5" y2="1">
+<stop offset="0" stop-color="#aefff1"/>
+<stop offset="0.5" stop-color="#18b5b8"/>
+<stop offset="1" stop-color="#078193"/>
+</linearGradient>
+<filter id="iso2blur" x="-50%" y="-150%" width="200%" height="400%">
+<feGaussianBlur stdDeviation="5"/>
+</filter>
+<pattern id="iso2grid" width="36" height="18" patternUnits="userSpaceOnUse">
+<path d="m0 0 36 18M0 18 36 0" stroke="#52e4d0" stroke-width=".58" opacity=".5"/>
+</pattern>
+</defs>
+<path d="M0 42h195v68H0z" fill="url(#iso2grid)"/>
+<g stroke="#18b5b8" stroke-width="1.1" opacity=".6">
+<path d="m19 78 43-21 21 10m44 15 31-16 25 12M54 32l25 12m74-8 22-11" stroke-dasharray="3 3"/>
+<circle cx="18" cy="78" r="2.8" fill="white"/>
+<circle cx="175" cy="25" r="2.7" fill="white"/>
+<circle cx="54" cy="32" r="2" fill="#52e4d0"/>
+</g>
+<ellipse cx="110" cy="77" rx="49" ry="10" fill="#18b5b8" opacity=".35" filter="url(#iso2blur)"/>
+<path d="m56 63 49-25 50 25-48 24Z" stroke="#18b5b8" stroke-width="2.4" opacity=".66" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(106 44) scale(0.59)" opacity="0.55" stroke-linejoin="round">
+<path d="M-42 0v8q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso2s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso2t)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g transform="translate(106 20) scale(0.99)">
+<path d="M-16 0V17L0 26 16 17V0Z" fill="url(#iso2s)"/>
+<path d="M-16 0 0 9 16 0 0-9Z" fill="url(#iso2t)" stroke="white" stroke-linejoin="round"/>
+<path d="M0 9v16" stroke="white" opacity=".5"/>
+</g>
+<g transform="translate(56 68) scale(0.49)" opacity="0.55" stroke-linejoin="round">
+<path d="M-42 0v8q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso2s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso2t)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g transform="translate(56 50) scale(0.78)">
+<path d="M-16 0V17L0 26 16 17V0Z" fill="url(#iso2s)"/>
+<path d="M-16 0 0 9 16 0 0-9Z" fill="url(#iso2t)" stroke="white" stroke-linejoin="round"/>
+<path d="M0 9v16" stroke="white" opacity=".5"/>
+</g>
+<g transform="translate(156 68) scale(0.49)" opacity="0.55" stroke-linejoin="round">
+<path d="M-42 0v8q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso2s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso2t)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<g transform="translate(156 50) scale(0.78)">
+<path d="M-16 0V17L0 26 16 17V0Z" fill="url(#iso2s)"/>
+<path d="M-16 0 0 9 16 0 0-9Z" fill="url(#iso2t)" stroke="white" stroke-linejoin="round"/>
+<path d="M0 9v16" stroke="white" opacity=".5"/>
+</g>
+<g transform="translate(107 86) scale(0.31)" opacity="0.92" stroke-linejoin="round">
+<path d="M-42 0v5q0 2 4 4l32 15q6 3 12 0l32-15q4-2 4-4V0" fill="url(#iso2s)" opacity=".94"/>
+<path d="M-38-4l32-15q6-3 12 0l32 15q8 4 0 8L6 19q-6 3-12 0L-38 4q-8-4 0-8Z" fill="url(#iso2d)" stroke="white" stroke-width="1.1"/>
+<path d="m-33 6 27 13q6 3 12 0l28-13" stroke="white" opacity=".6" fill="none"/>
+</g>
+<path d="m100 85 6 3 9-5" stroke="white" stroke-width="1.8" stroke-linecap="round"/>
+</svg>

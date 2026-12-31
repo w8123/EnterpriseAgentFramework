@@ -27,17 +27,18 @@ export function purgeRegistryProjectOfflineInstances(projectCode: string, minIdl
 }
 
 export function listCapabilityChanges(projectCode: string, params: {
-  state: 'PENDING' | 'PROCESSED'; keyword?: string; current: number; size: number
+  state: 'PENDING' | 'PROCESSED'; keyword?: string; qualifiedName?: string; includePending?: boolean; current: number; size: number
 }) {
   return controlRequest.get<CapabilityChangePage>(
-    `/api/capability-review/projects/${encodeURIComponent(projectCode)}/changes`, { params },
+    `/api/capability-review/projects/${encodeURIComponent(projectCode)}/changes`, { params, errorFeedback: 'local' },
   )
 }
 
 export function reviewCapabilityDiffItem(projectCode: string, diffItemId: number, data: { action: 'APPLY' | 'IGNORE'; note?: string }) {
   return controlRequest.post<CapabilityDiffReviewItem>(
-    `/api/capability-review/projects/${projectCode}/diff-items/${diffItemId}/review`,
+    `/api/capability-review/projects/${encodeURIComponent(projectCode)}/diff-items/${diffItemId}/review`,
     data,
+    { errorFeedback: 'local' },
   )
 }
 

@@ -766,7 +766,12 @@ public class SupervisorWorkspaceToolbox {
         if (!(raw instanceof Number number)) {
             throw new WorkspaceValidationException("WORKSPACE_INVALID_INPUT", fieldName + " must be an integer");
         }
-        long val = number.longValue();
+        long val;
+        try {
+            val = new java.math.BigDecimal(number.toString()).longValueExact();
+        } catch (ArithmeticException | NumberFormatException invalid) {
+            throw new WorkspaceValidationException("WORKSPACE_INVALID_INPUT", fieldName + " must be an integer");
+        }
         if (val < min || val > max) {
             throw new WorkspaceValidationException("WORKSPACE_RANGE_INVALID",
                     fieldName + " must be between " + min + " and " + max);

@@ -1,6 +1,12 @@
 package com.enterprise.ai.model.price;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.common.exception.BizException;
+import com.enterprise.ai.database.DatabaseVendor;
+import com.enterprise.ai.database.SchemaManager;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import com.enterprise.ai.model.instance.ModelInstanceEntity;
 import com.enterprise.ai.model.instance.ModelInstanceMapper;
 import org.junit.jupiter.api.Test;
@@ -31,6 +37,33 @@ class ModelInstancePriceServiceTest {
         model.setStatus(status);
         model.setModelType("LLM");
         return model;
+    }
+
+    @Test
+    void clearingEitherPricePersistsNullOnUpdate() throws Exception {
+        var source = new DriverManagerDataSource(
+                "jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1", "sa", "");
+        new JdbcTemplate(source).execute(new SchemaManager(DatabaseVendor.MYSQL).mysqlTableDdl("model_instance_price"));
+        var config = new MybatisConfiguration();
+        config.setMapUnderscoreToCamelCase(true);
+        config.addMapper(ModelInstancePriceMapper.class);
+        var factory = new MybatisSqlSessionFactoryBean();
+        factory.setDataSource(source);
+        factory.setConfiguration(config);
+        when(models.selectById("mi-1")).thenReturn(model("mi-1", "ACTIVE"));
+        try (var session = factory.getObject().openSession(false)) {
+            var mapper = session.getMapper(ModelInstancePriceMapper.class);
+            var persisted = new ModelInstancePriceService(mapper, models);
+            persisted.save("mi-1", new ModelInstancePriceRequest(BigDecimal.ONE, BigDecimal.TEN, "CNY"));
+            persisted.save("mi-1", new ModelInstancePriceRequest(null, BigDecimal.TEN, "USD"));
+            session.clearCache();
+            assertNull(persisted.get("mi-1").inputPricePerMillion());
+            assertEquals(0, BigDecimal.TEN.compareTo(persisted.get("mi-1").outputPricePerMillion()));
+            persisted.save("mi-1", new ModelInstancePriceRequest(BigDecimal.ZERO, null, "USD"));
+            session.clearCache();
+            assertNull(persisted.get("mi-1").outputPricePerMillion());
+            assertEquals(0, BigDecimal.ZERO.compareTo(persisted.get("mi-1").inputPricePerMillion()));
+        }
     }
 
     @Test

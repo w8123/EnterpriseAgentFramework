@@ -2,6 +2,7 @@ package com.enterprise.ai.control.a2a.api.management;
 
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
+import com.enterprise.ai.control.identity.PlatformPermissions;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -11,14 +12,13 @@ import org.springframework.web.server.ResponseStatusException;
 @Component
 public class A2aHubManagementAccess {
 
-    public static final String READ = "a2a-hub:read";
+    public static final String READ = PlatformPermissions.A2A_HUB_READ;
     public static final String MANAGE_PUBLICATIONS = "a2a-hub:publication:manage";
     public static final String MANAGE_REMOTE_AGENTS = "a2a-hub:remote-agent:manage";
     public static final String MANAGE_TRUST = "a2a-hub:trust:manage";
     public static final String MANAGE_CREDENTIALS = "a2a-hub:credential:manage";
     public static final String OPERATE_TASKS = "a2a-hub:task:operate";
-    public static final String READ_PAYLOAD = "a2a-hub:payload:read";
-    public static final String RUN_CONFORMANCE = "a2a-hub:conformance:run";
+    public static final String READ_PAYLOAD = PlatformPermissions.A2A_HUB_PAYLOAD_READ;
 
     public PlatformAuthenticatedSession require(HttpServletRequest request, String permission) {
         Object candidate = request == null ? null

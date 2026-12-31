@@ -195,7 +195,7 @@ public final class ProjectRetrofitRecordContract {
             return 0;
         }
         return switch (sideEffect.trim().toUpperCase(Locale.ROOT)) {
-            case "READ", "READ_ONLY" -> 1;
+            case "READ" -> 1;
             case "WRITE" -> 2;
             case "IRREVERSIBLE" -> 3;
             default -> 0;
@@ -207,9 +207,6 @@ public final class ProjectRetrofitRecordContract {
             return null;
         }
         String upper = sideEffect.trim().toUpperCase(Locale.ROOT);
-        if ("READ_ONLY".equals(upper)) {
-            return "READ";
-        }
         return SIDE_EFFECTS.contains(upper) ? upper : null;
     }
 

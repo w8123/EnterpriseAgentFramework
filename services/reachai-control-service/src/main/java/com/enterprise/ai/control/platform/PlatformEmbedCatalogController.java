@@ -38,7 +38,6 @@ public class PlatformEmbedCatalogController {
     private final CapabilityProjectOnboardingClient capabilityClient;
     private final PlatformEmbedSessionMapper sessionMapper;
     private final PlatformPageActionEventMapper pageActionEventMapper;
-    private final PlatformEmbedChatEventMapper chatEventMapper;
     private final ObjectMapper objectMapper;
     private final PlatformEmbedTokenService embedTokenService;
 
@@ -79,9 +78,16 @@ public class PlatformEmbedCatalogController {
                 .toList());
     }
 
-    @GetMapping({"/api/platform/embed/pages", "/api/platform/embed/pages/catalog"})
+    @GetMapping("/api/platform/embed/pages")
     public ResponseEntity<List<PageRegistryView>> listPages(@RequestParam(required = false) String projectCode,
-                                                            @RequestParam(defaultValue = "200") int limit) {
+                                                            @RequestParam(defaultValue = "200") int limit,
+                                                            @RequestParam(required = false) String pageKey) {
+        if (StringUtils.hasText(pageKey)) {
+            if (!StringUtils.hasText(projectCode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectCode is required");
+            return ResponseEntity.ok(pageCatalog.findPageByKey(projectCode, pageKey).stream()
+                    .filter(page -> "ACTIVE".equals(page.lifecycleStatus()))
+                    .map(this::toPageView).toList());
+        }
         return ResponseEntity.ok(pageCatalog.listPages(projectCode, false).stream()
                 .limit(safeLimit(limit, 200))
                 .map(this::toPageView)
@@ -98,90 +104,20 @@ public class PlatformEmbedCatalogController {
                 .toList());
     }
 
-    ResponseEntity<List<PageActionRegistryView>> listPageActions(String projectCode, int limit) {
-        return listPageActions(projectCode, null, null, limit);
-    }
-
     @DeleteMapping("/api/platform/embed/pages/{id}")
     public ResponseEntity<PageRegistryDeleteResult> deletePageRegistry(@PathVariable Long id) {
         PageView page = pageCatalog.findPage(id).orElse(null);
         if (page == null) {
             return ResponseEntity.notFound().build();
         }
-        List<String> sessionIds = sessionMapper.selectList(new LambdaQueryWrapper<PlatformEmbedSessionEntity>()
-                        .eq(PlatformEmbedSessionEntity::getProjectCode, page.projectCode())
-                        .eq(PlatformEmbedSessionEntity::getPageKey, page.pageKey()))
-                .stream()
-                .map(PlatformEmbedSessionEntity::getSessionId)
-                .filter(StringUtils::hasText)
-                .toList();
         int deletedActions = page.actions().size();
-        int deletedPageActionEvents = sessionIds.isEmpty() ? 0 : pageActionEventMapper.delete(
-                new LambdaQueryWrapper<PlatformPageActionEventEntity>()
-                        .in(PlatformPageActionEventEntity::getSessionId, sessionIds));
-        int deletedEmbedChatEvents = sessionIds.isEmpty() ? 0 : chatEventMapper.delete(
-                new LambdaQueryWrapper<PlatformEmbedChatEventEntity>()
-                        .in(PlatformEmbedChatEventEntity::getSessionId, sessionIds));
-        int deletedEmbedSessions = sessionMapper.delete(new LambdaQueryWrapper<PlatformEmbedSessionEntity>()
-                .eq(PlatformEmbedSessionEntity::getProjectCode, page.projectCode())
-                .eq(PlatformEmbedSessionEntity::getPageKey, page.pageKey()));
         int deletedPages = pageCatalog.deletePage(id) ? 1 : 0;
         return ResponseEntity.ok(new PageRegistryDeleteResult(
                 id,
                 page.projectCode(),
                 page.pageKey(),
                 deletedPages,
-                deletedActions,
-                deletedEmbedSessions,
-                deletedPageActionEvents,
-                deletedEmbedChatEvents,
-                0,
-                0));
-    }
-
-    @PostMapping("/api/platform/embed/page-actions/catalog/manual")
-    public ResponseEntity<PageActionManualDeclareResponse> declarePageActionCatalog(
-            @RequestBody PageActionManualDeclarePayload request) {
-        String projectCode = requireText(request == null ? null : request.projectCode(), "projectCode");
-        String pageKey = requireText(request.pageKey(), "pageKey");
-        String actionKey = requireText(request.actionKey(), "actionKey");
-        Long projectId = projectId(projectCode);
-        ActionInput actionInput = new ActionInput(
-                actionKey,
-                request.title(),
-                request.description(),
-                "PAGE_ACTION",
-                Boolean.TRUE.equals(request.confirmRequired()) ? "WRITE" : "READ",
-                request.confirmRequired(),
-                null,
-                objectMapper.valueToTree(request.inputSchema() == null ? Map.of() : request.inputSchema()),
-                objectMapper.valueToTree(request.outputSchema() == null ? Map.of() : request.outputSchema()),
-                objectMapper.valueToTree(request.sampleArgs() == null ? Map.of() : request.sampleArgs()),
-                request.allowedAgentIds(),
-                null,
-                objectMapper.valueToTree(Map.of("source", "MANUAL")));
-        PageView page = pageCatalog.upsertPageCatalog(
-                projectId,
-                projectCode,
-                new PageReport(
-                        pageKey,
-                        null,
-                        null,
-                        request.pageName(),
-                        null,
-                        request.routePattern(),
-                        null,
-                        null,
-                        null,
-                        List.of(actionInput)),
-                PageSource.MANUAL,
-                false);
-        ActionView action = page.actions().stream()
-                .filter(candidate -> actionKey.equals(candidate.actionKey()))
-                .findFirst()
-                .orElseThrow();
-        return ResponseEntity.ok(new PageActionManualDeclareResponse(
-                "MANUAL", toPageView(page), toActionView(page, action)));
+                deletedActions));
     }
 
     /**
@@ -222,7 +158,7 @@ public class PlatformEmbedCatalogController {
         return ResponseEntity.ok(new PageCatalogRegisterResponse(
                 "SDK",
                 toPageView(page),
-                page.actions().stream().map(action -> toActionView(page, action)).toList()));
+                page.actions().stream().map(this::toActionView).toList()));
     }
 
     private PlatformEmbedTokenClaims verifyEmbedBearer(String authorization) {
@@ -307,26 +243,6 @@ public class PlatformEmbedCatalogController {
         return event == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(event);
     }
 
-    @GetMapping("/api/platform/embed/page-actions/catalog/{id}/references")
-    public ResponseEntity<List<PageActionReferenceView>> listPageActionReferences(@PathVariable Long id) {
-        return pageCatalog.findAction(id).isEmpty()
-                ? ResponseEntity.notFound().build()
-                : ResponseEntity.ok(List.of());
-    }
-
-    @GetMapping("/api/platform/embed/chat-events")
-    public ResponseEntity<List<EmbedChatEventView>> listChatEvents(@RequestParam String sessionId,
-                                                                   @RequestParam(defaultValue = "200") int limit) {
-        LambdaQueryWrapper<PlatformEmbedChatEventEntity> wrapper =
-                new LambdaQueryWrapper<PlatformEmbedChatEventEntity>()
-                        .eq(PlatformEmbedChatEventEntity::getSessionId, sessionId)
-                        .orderByAsc(PlatformEmbedChatEventEntity::getId)
-                        .last("limit " + safeLimit(limit, 200));
-        return ResponseEntity.ok(chatEventMapper.selectList(wrapper).stream()
-                .map(this::toChatEventView)
-                .toList());
-    }
-
     private int safeLimit(int requested, int fallback) {
         int value = requested <= 0 ? fallback : requested;
         return Math.min(Math.max(value, 1), 1000);
@@ -345,7 +261,6 @@ public class PlatformEmbedCatalogController {
                 .noneMatch(action -> action != null && "ACTIVE".equalsIgnoreCase(action.status())));
         return new PageRegistryView(
                 entity.id(),
-                entity.projectCode(),
                 entity.projectCode(),
                 entity.pageKey(),
                 entity.name(),
@@ -371,7 +286,6 @@ public class PlatformEmbedCatalogController {
         return new PageActionRegistryView(
                 entity.id(),
                 entity.projectCode(),
-                entity.projectCode(),
                 entity.pageKey(),
                 entity.actionKey(),
                 entity.title(),
@@ -384,10 +298,6 @@ public class PlatformEmbedCatalogController {
                 entity.metadata().toString(),
                 entity.status(),
                 instantText(entity.lastVerifiedAt()));
-    }
-
-    private PageActionRegistryView toActionView(PageView page, ActionView entity) {
-        return toActionView(entity);
     }
 
     private EmbedSessionView toSessionView(PlatformEmbedSessionEntity entity) {
@@ -425,18 +335,6 @@ public class PlatformEmbedCatalogController {
                 entity.getErrorMessage(),
                 instantText(entity.getRequestedAt()),
                 instantText(entity.getCompletedAt()));
-    }
-
-    private EmbedChatEventView toChatEventView(PlatformEmbedChatEventEntity entity) {
-        return new EmbedChatEventView(
-                entity.getId(),
-                entity.getSessionId(),
-                entity.getEventType(),
-                entity.getRole(),
-                entity.getContent(),
-                entity.getPayloadJson(),
-                entity.getTraceId(),
-                instantText(entity.getCreatedAt()));
     }
 
     private PlatformEmbedSessionEntity resolveDebugSession(PageView page,
@@ -492,19 +390,11 @@ public class PlatformEmbedCatalogController {
 
     private Long projectId(String projectCode) {
         Map<String, Object> project = capabilityClient.getProjectByCode(projectCode);
-        // Capability project views use projectId; older clients returned id. Accept both
-        // so SDK page registration works against the canonical Capability service contract.
-        Object value = project.get("projectId");
-        if (value == null) {
-            value = project.get("id");
+        Object id = project == null ? null : project.get("projectId");
+        if ((id instanceof Long || id instanceof Integer) && ((Number) id).longValue() > 0) {
+            return ((Number) id).longValue();
         }
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        if (value != null && StringUtils.hasText(String.valueOf(value))) {
-            return Long.valueOf(String.valueOf(value).trim());
-        }
-        throw new IllegalArgumentException("project does not expose an id: " + projectCode);
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "projectId is required");
     }
 
     private String stringValue(Object value) {
@@ -587,49 +477,10 @@ public class PlatformEmbedCatalogController {
     ) {
     }
 
-    record EmbedChatEventView(
-            Long id,
-            String sessionId,
-            String eventType,
-            String role,
-            String content,
-            String payloadJson,
-            String traceId,
-            String createdAt
-    ) {
-    }
-
-    public record PageActionManualDeclarePayload(
-            String projectCode,
-            String appId,
-            String pageKey,
-            String pageName,
-            String routePattern,
-            String actionKey,
-            String title,
-            String description,
-            Boolean confirmRequired,
-            Map<String, Object> inputSchema,
-            Map<String, Object> outputSchema,
-            Map<String, Object> sampleArgs,
-            List<String> allowedAgentIds,
-            String status
-    ) {
-    }
-
-    public record PageActionManualDeclareResponse(
-            String source,
-            PageRegistryView page,
-            PageActionRegistryView action
-    ) {
-    }
-
     public record PageCatalogRegisterPayload(
             String pageKey,
             String name,
             String routePattern,
-            String origin,
-            String pageInstanceId,
             Boolean replaceActions,
             List<PageCatalogActionPayload> actions,
             Map<String, Object> metadata
@@ -671,33 +522,9 @@ public class PlatformEmbedCatalogController {
     ) {
     }
 
-    record PageActionReferenceView(
-            String referenceKey,
-            String agentId,
-            String agentName,
-            String agentKeySlug,
-            String agentProjectCode,
-            Boolean agentEnabled,
-            String workflowId,
-            String workflowKeySlug,
-            String workflowName,
-            String workflowProjectCode,
-            String workflowStatus,
-            Long workflowVersionId,
-            String workflowVersion,
-            String graphSource,
-            String nodeId,
-            String nodeName,
-            String projectCode,
-            String pageKey,
-            String actionKey
-    ) {
-    }
-
     record PageRegistryView(
             Long id,
             String projectCode,
-            String appId,
             String pageKey,
             String name,
             String routePattern,
@@ -712,7 +539,6 @@ public class PlatformEmbedCatalogController {
     record PageActionRegistryView(
             Long id,
             String projectCode,
-            String appId,
             String pageKey,
             String actionKey,
             String title,
@@ -733,12 +559,7 @@ public class PlatformEmbedCatalogController {
             String projectCode,
             String pageKey,
             int deletedPages,
-            int deletedActions,
-            int deletedEmbedSessions,
-            int deletedPageActionEvents,
-            int deletedEmbedChatEvents,
-            int deletedAccessSessions,
-            int deletedAccessSteps
+            int deletedActions
     ) {
     }
 }

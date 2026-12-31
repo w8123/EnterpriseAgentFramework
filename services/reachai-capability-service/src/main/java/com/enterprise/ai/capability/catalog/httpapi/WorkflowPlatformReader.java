@@ -34,13 +34,10 @@ public final class WorkflowPlatformReader {
     private final HttpApiDocumentFetcher fetcher;
     private final String projectCode;
 
-    WorkflowPlatformReader(ObjectMapper json, HttpApiDocumentFetcher fetcher) {
-        this(json, fetcher, null);
-    }
-
     WorkflowPlatformReader(ObjectMapper json, HttpApiDocumentFetcher fetcher, String projectCode) {
         this.json = json;
         this.fetcher = fetcher;
+        if (!StringUtils.hasText(projectCode)) throw new IllegalArgumentException("项目缺少项目编码");
         this.projectCode = projectCode;
     }
 
@@ -324,7 +321,8 @@ public final class WorkflowPlatformReader {
             schema.putObject("properties");
             body = new ManualHttpApiService.RequestBody("application/json", true, schema);
         }
-        return new ManualHttpApiService.Request(method, path, hasBody ? "WRITE" : "READ_ONLY", "n8n", parameters, body, "object",
+        String effect = HttpApiImportRisk.classify(method, path, null, name, description);
+        return new ManualHttpApiService.Request(method, path, effect, "n8n", parameters, body, "object",
                 new ManualHttpApiService.Authentication(authMode, null), List.of("n8n"), name, description);
     }
 
@@ -333,9 +331,7 @@ public final class WorkflowPlatformReader {
     private JsonNode readJson(String url, Map<String, String> headers, String platform) {
         HttpApiDocumentFetcher.Fetched fetched;
         try {
-            fetched = StringUtils.hasText(projectCode)
-                    ? fetcher.fetchJson(url, headers, projectCode)
-                    : fetcher.fetchJson(url, headers);
+            fetched = fetcher.fetchJson(url, headers, projectCode);
         } catch (IllegalArgumentException failed) {
             String message = failed.getMessage() == null ? "" : failed.getMessage();
             if (message.contains("401") || message.contains("403")) {

@@ -342,7 +342,7 @@ public class ControlAiAssistProjectController {
     }
 
     private AgentProvisioningManifest buildAgentProvisioningManifest(ProjectManifest project, String projectApiRoot) {
-        String defaultKeySlug = pageCopilotKeySlug(project.projectCode(), project.id());
+        String defaultKeySlug = ControlProjectAgentProvisioningService.pageCopilotKeySlug(project.projectCode(), project.id());
         return new AgentProvisioningManifest(
                 "agent-provisioning.v2",
                 defaultKeySlug,
@@ -350,7 +350,7 @@ public class ControlAiAssistProjectController {
                 true,
                 true,
                 true,
-                "REQUESTED_OR_FIRST_ACTIVE_LLM",
+                "REQUESTED_OR_CHEAPEST_PRICED_ACTIVE_LLM",
                 List.of(
                         "Call provisionAgentUrl before wiring embedded chat.",
                         "Use response.agent.keySlug as the business frontend agentId.",
@@ -408,14 +408,6 @@ public class ControlAiAssistProjectController {
                         "Read target Agent context, then attach a published Workflow with explicit agentId or agentKeySlug and its baseRevision. Review conflicts before retrying.",
                         "Publish a new Agent config version after changing Supervisor, Skill, or Workflow bindings.",
                         "Remote A2A bindings and Skill package governance still require the human console."));
-    }
-
-    private String pageCopilotKeySlug(String projectCode, Long projectId) {
-        String source = StringUtils.hasText(projectCode) ? projectCode.trim() : "project-" + projectId;
-        return source.toLowerCase()
-                .replaceAll("[^a-z0-9_-]+", "-")
-                .replaceAll("-+", "-")
-                .replaceAll("^-|-$", "") + "-page-copilot";
     }
 
     private AiCodingAccessManifest toAiCodingAccess(Map<String, Object> body) {
@@ -559,12 +551,10 @@ public class ControlAiAssistProjectController {
                               String version,
                               String sourcePolicy,
                               List<String> repositoryUrls,
-                              String localInstallCommand,
                               String notes,
                               String format,
                               String downloadUrl,
                               String integritySha256,
-                              String installCommand,
                               String fallbackPolicy,
                               List<String> requiredFiles,
                               String artifactPathWithinSkill,

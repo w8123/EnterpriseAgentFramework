@@ -75,7 +75,7 @@ public class McpPlatformAccountService {
         Map<String, Object> after;
         try {
             change = Change.valueOf(String.valueOf(frozen.get("operation")));
-            id = frozen.get("targetId") instanceof Number number ? number.longValue() : null;
+            id = frozen.get("targetId") == null ? null : number(frozen.get("targetId"));
             if (!subject(change, id).equals(claim.subject())) throw changed();
             Map<String, Object> request = frozen.get("request") == null ? null : json.convertValue(frozen.get("request"), MAP);
             var latest = snapshot(actor, change, id, request);
@@ -86,15 +86,16 @@ public class McpPlatformAccountService {
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_PRE_DISPATCH_FAILED");
             return refusal(denied);
         }
-        Object body = switch (change) {
-            case REVOKE_SESSIONS -> null;
-            case REPLACE_GRANTS -> grantCommands(after);
-            case CREATE_ROLE, UPDATE_ROLE -> withoutLabels(after);
-            case UPDATE_USER -> after;
-        };
         ResponseEntity<?> response;
         try {
-            response = accounts.call(actor.session(), Operation.valueOf(change.name()), id, Map.of(), body);
+            response = switch (change) {
+                case REPLACE_GRANTS -> accounts.replaceGrants(actor.session(), id,
+                        (String) frozen.get("directoryRevision"), grantCommands(after));
+                case REVOKE_SESSIONS -> accounts.call(actor.session(), Operation.REVOKE_SESSIONS, id, Map.of(), null);
+                case CREATE_ROLE, UPDATE_ROLE -> accounts.call(actor.session(), Operation.valueOf(change.name()), id,
+                        Map.of(), withoutLabels(after));
+                case UPDATE_USER -> accounts.call(actor.session(), Operation.UPDATE_USER, id, Map.of(), after);
+            };
         } catch (ResponseStatusException rejected) {
             if (!rejected.getStatusCode().is4xxClientError()) return unknown(actor, approvalId, change, id);
             approvals.finish(actor, approvalId, "FAILED", "PLATFORM_APPROVAL_ACCOUNT_REJECTED");
@@ -120,7 +121,20 @@ public class McpPlatformAccountService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("contractVersion", 1); result.put("operation", change.name()); result.put("targetId", id);
         result.put("request", request.isEmpty() ? null : request);
-        var users = list(actor, Operation.USERS);
+        var directory = accounts.call(actor.session(), Operation.USERS, null, Map.of(), null);
+        var users = items(directory);
+        if (change == Change.REPLACE_GRANTS) {
+            var revisions = directory.getHeaders().get(McpPlatformAccountPort.DIRECTORY_REVISION);
+            if (revisions == null || revisions.size() != 1) throw changed();
+            String revision = revisions.get(0);
+            try {
+                long value = Long.parseLong(revision);
+                if (value < 0 || !Long.toString(value).equals(revision)) throw changed();
+            } catch (NumberFormatException malformed) {
+                throw changed();
+            }
+            result.put("directoryRevision", revision);
+        }
         var roles = list(actor, Operation.ROLES);
         Map<String, Object> before = null;
         Map<String, Object> after = null;
@@ -178,13 +192,17 @@ public class McpPlatformAccountService {
         if (grants.size() > 50) throw badRequest();
         List<Map<String, Object>> view = new ArrayList<>();
         for (Object item : grants) {
-            if (!(item instanceof Map<?, ?> grant) || !GRANT_FIELDS.containsAll(grant.keySet())) throw badRequest();
+            if (!(item instanceof Map<?, ?> grant) || !GRANT_FIELDS.equals(grant.keySet())
+                    || !(grant.get("scopeType") instanceof String type)
+                    || !(grant.get("scopeValue") instanceof String value) || value.isBlank()) throw badRequest();
+            String scopeType = type.trim().toUpperCase(Locale.ROOT);
+            if (!Set.of("GLOBAL", "PROJECT", "INDEPENDENT").contains(scopeType)
+                    || !"PROJECT".equals(scopeType) && !"*".equals(value)) throw badRequest();
             Long roleId = number(grant.get("roleId"));
-            if (roleId == null) throw badRequest();
             var role = roles.stream().filter(candidate -> roleId.equals(number(candidate.get("id")))).findFirst().orElseThrow(McpPlatformAccountService::badRequest);
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("roleId", roleId); entry.put("roleCode", role.get("roleCode")); entry.put("roleName", role.get("roleName"));
-            entry.put("scopeType", grant.get("scopeType")); entry.put("scopeValue", grant.get("scopeValue"));
+            entry.put("scopeType", scopeType); entry.put("scopeValue", value.trim());
             view.add(entry);
         }
         return view;
@@ -222,10 +240,13 @@ public class McpPlatformAccountService {
     }
 
     private List<Map<String, Object>> list(ConnectionIdentity actor, Operation operation) {
-        var response = accounts.call(actor.session(), operation, null, Map.of(), null);
-        if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new ResponseStatusException(response == null ? HttpStatus.SERVICE_UNAVAILABLE : response.getStatusCode());
-        }
+        return items(accounts.call(actor.session(), operation, null, Map.of(), null));
+    }
+
+    private List<Map<String, Object>> items(ResponseEntity<?> response) {
+        if (response == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+        if (!response.getStatusCode().is2xxSuccessful()) throw new ResponseStatusException(response.getStatusCode());
+        if (response.getBody() == null) throw changed();
         return new ArrayList<>(json.convertValue(response.getBody(), LIST));
     }
 
@@ -245,9 +266,14 @@ public class McpPlatformAccountService {
     }
 
     private static Long number(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        if (value instanceof String text && text.matches("\\d{1,18}")) return Long.valueOf(text);
-        return null;
+        if (!(value instanceof Number)) throw badRequest();
+        try {
+            long id = Long.parseLong(value.toString());
+            if (id > 0) return id;
+        } catch (NumberFormatException invalid) {
+            throw badRequest();
+        }
+        throw badRequest();
     }
 
     private static boolean contains(Object value, String needle) {

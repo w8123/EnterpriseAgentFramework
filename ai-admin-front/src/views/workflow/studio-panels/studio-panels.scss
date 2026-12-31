@@ -240,13 +240,11 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .param-hints,
   .tool-params {
     display: grid;
     gap: 10px;
     margin: 0;
   }
-  .param-hint-row,
   .tool-param-row {
     display: flex;
     align-items: center;
@@ -257,14 +255,9 @@
     border-bottom: 1px solid var(--border-divider);
     font-size: 12px;
   }
-  .param-hint-row span,
   .tool-param-row em {
     color: var(--text-muted);
     font-style: normal;
-  }
-  .param-hint-row strong,
-  .param-hint-row span {
-    display: block;
   }
   .page-action-form,
   .page-action-arg-list {

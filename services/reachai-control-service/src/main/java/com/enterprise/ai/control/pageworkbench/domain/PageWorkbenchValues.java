@@ -2,6 +2,8 @@ package com.enterprise.ai.control.pageworkbench.domain;
 
 import org.springframework.util.StringUtils;
 
+import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 
 public final class PageWorkbenchValues {
@@ -19,6 +21,24 @@ public final class PageWorkbenchValues {
     public enum PageLifecycle {
         ACTIVE,
         ARCHIVED
+    }
+
+    /** Terminal browser receipts. REQUESTED and EXECUTING belong to the server lease. */
+    public enum PageActionResultStatus {
+        SUCCESS, NO_DATA, PRECONDITION_FAILED, USER_CANCELLED,
+        FAILED, ACTION_NOT_FOUND, FORBIDDEN, TIMEOUT;
+
+        public static final List<String> NAMES = Arrays.stream(values()).map(Enum::name).toList();
+
+        public static boolean isKnown(String status) {
+            return status != null && NAMES.contains(status);
+        }
+
+        public static boolean isBusinessTerminal(String status) {
+            return NO_DATA.name().equals(status)
+                    || PRECONDITION_FAILED.name().equals(status)
+                    || USER_CANCELLED.name().equals(status);
+        }
     }
 
     public enum ResourceType {

@@ -25,7 +25,7 @@ class JacksonA2aRemoteAuthenticationPlannerTest {
     void bindsAnExplicitBearerAlternativeToAnEncryptedOutboundCredential() {
         var assessment = planner.assess(
                 "{\"partnerBearer\":{\"httpAuthSecurityScheme\":{\"scheme\":\"Bearer\"}}}",
-                "[{\"partnerBearer\":[]}]");
+                "[{\"schemes\":{\"partnerBearer\":{\"list\":[]}}}]");
 
         assertTrue(assessment.authenticationRequired());
         assertEquals("SUPPORTED", assessment.supportCode());
@@ -33,7 +33,7 @@ class JacksonA2aRemoteAuthenticationPlannerTest {
 
         var binding = planner.requireBinding(
                 "{\"partnerBearer\":{\"httpAuthSecurityScheme\":{\"scheme\":\"Bearer\"}}}",
-                "[{\"partnerBearer\":[]}]", "partnerBearer",
+                "[{\"schemes\":{\"partnerBearer\":{\"list\":[]}}}]", "partnerBearer",
                 credential(A2aCredentialType.BEARER), now);
 
         assertTrue(binding.authenticated());
@@ -46,7 +46,7 @@ class JacksonA2aRemoteAuthenticationPlannerTest {
     void supportsOnlySafeHeaderApiKeysAndRejectsTypeMismatch() {
         String schemes = "{\"partnerKey\":{\"apiKeySecurityScheme\":"
                 + "{\"location\":\"header\",\"name\":\"X-Partner-Key\"}}}";
-        String requirements = "[{\"partnerKey\":[]}]";
+        String requirements = "[{\"schemes\":{\"partnerKey\":{\"list\":[]}}}]";
 
         var option = planner.assess(schemes, requirements).options().get(0);
         assertTrue(option.selectable());
@@ -60,7 +60,7 @@ class JacksonA2aRemoteAuthenticationPlannerTest {
         var unsafe = planner.assess(
                 "{\"bad\":{\"apiKeySecurityScheme\":"
                         + "{\"location\":\"header\",\"name\":\"Host\"}}}",
-                "[{\"bad\":[]}]").options().get(0);
+                "[{\"schemes\":{\"bad\":{\"list\":[]}}}]").options().get(0);
         assertFalse(unsafe.selectable());
         assertEquals("A2A_API_KEY_HEADER_UNSAFE", unsafe.supportCode());
     }
@@ -71,25 +71,35 @@ class JacksonA2aRemoteAuthenticationPlannerTest {
                 + "\"one\":{\"httpAuthSecurityScheme\":{\"scheme\":\"Bearer\"}},"
                 + "\"two\":{\"apiKeySecurityScheme\":{\"location\":\"header\",\"name\":\"X-Key\"}}"
                 + "}";
-        var composite = planner.assess(schemes, "[{\"one\":[],\"two\":[]}]");
+        var composite = planner.assess(schemes, "[{\"schemes\":{\"one\":{\"list\":[]},\"two\":{\"list\":[]}}}]");
         assertTrue(composite.authenticationRequired());
         assertFalse(composite.options().stream().anyMatch(value -> value.selectable()));
         A2aDomainException failure = assertThrows(A2aDomainException.class,
-                () -> planner.requireBinding(schemes, "[{\"one\":[],\"two\":[]}]",
+                () -> planner.requireBinding(schemes, "[{\"schemes\":{\"one\":{\"list\":[]},\"two\":{\"list\":[]}}}]",
                         "one", credential(A2aCredentialType.BEARER), now));
         assertEquals("A2A_COMPOSITE_SECURITY_REQUIREMENT_UNSUPPORTED", failure.code());
 
-        var optional = planner.assess(schemes, "[{}, {\"one\":[]}]");
+        var optional = planner.assess(schemes, "[{\"schemes\":{}},{\"schemes\":{\"one\":{\"list\":[]}}}]");
         assertFalse(optional.authenticationRequired());
         assertTrue(optional.anonymousAllowed());
-        assertFalse(planner.requireBinding(schemes, "[{}, {\"one\":[]}]",
+        assertFalse(planner.requireBinding(schemes, "[{\"schemes\":{}},{\"schemes\":{\"one\":{\"list\":[]}}}]",
                 null, null, now).authenticated());
+    }
+
+    @Test
+    void malformedOrDirectSecurityRequirementsCannotEnableAnonymousAccess() {
+        String schemes = "{\"one\":{\"httpAuthSecurityScheme\":{\"scheme\":\"Bearer\"}}}";
+        for (String invalid : java.util.List.of("{}", "null", "[{}]", "[{\"one\":[]}]",
+                "[{\"schemes\":{\"one\":[]}}]", "[{\"schemes\":{\"one\":{\"list\":null}}}]",
+                "[{\"schemes\":{\"one\":{\"list\":[]}},\"schemes\":{}}]", "[] {}")) {
+            assertThrows(A2aDomainException.class, () -> planner.assess(schemes, invalid));
+        }
     }
 
     private A2aCredential credential(A2aCredentialType type) {
         return new A2aCredential(
                 41L, "partner-secret", "Partner Secret", A2aDirection.OUTBOUND, type,
-                "ENCRYPTED", null, "ciphertext", "credential-key-v1", "nonce", null,
+                "ENCRYPTED", null, "ciphertext", "credential-key-v1", "nonce",
                 "a".repeat(64), 1, A2aCredentialStatus.ACTIVE,
                 now.minusDays(1), now.plusDays(30), null, null, "operator", now, now);
     }

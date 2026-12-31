@@ -1,5 +1,8 @@
 package com.enterprise.ai.runtime.agent;
 
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
+import com.enterprise.ai.common.agent.AgentBusinessSystem;
+
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +74,13 @@ public final class RuntimeAgentConfigViews {
     /** Editable base and opaque revision returned by Runtime for human/AI collaboration. */
     public record AgentDraftEditView(String agentId, Long projectId, String projectCode,
                                      String revision, AgentConfigVersionView base, AgentConfigVersionView active,
-                                     AgentPublicationIdentity identity) { }
+                                     AgentPublicationIdentity identity, List<AgentPlannerProfiles.Option> plannerProfiles,
+                                     List<AgentPlannerProfiles.Option> engineProfiles) {
+        public AgentDraftEditView {
+            plannerProfiles = plannerProfiles == null ? List.of() : List.copyOf(plannerProfiles);
+            engineProfiles = engineProfiles == null ? List.of() : List.copyOf(engineProfiles);
+        }
+    }
 
     /** Fields edited with a draft. Lifecycle switches and stable identifiers are never part of this command. */
     public record AgentIdentityEdit(String name, String description, List<String> allowedRoles,
@@ -86,7 +95,13 @@ public final class RuntimeAgentConfigViews {
 
     /** A version operation bound to the same owner and editable draft revision. */
     public record AgentDraftVersionCommand(String agentId, Long projectId, String projectCode,
-                                           String expectedRevision, Long configVersionId) { }
+                                           String expectedRevision, Long configVersionId,
+                                           AgentCapabilityScope businessScope) {
+        public AgentDraftVersionCommand(String agentId, Long projectId, String projectCode,
+                                        String expectedRevision, Long configVersionId) {
+            this(agentId, projectId, projectCode, expectedRevision, configVersionId, null);
+        }
+    }
 
     public record AgentDraftPublicationView(String agentId, Long projectId, String projectCode,
                                              String revision, AgentConfigVersionView base, Long activeConfigVersionId,
@@ -98,14 +113,26 @@ public final class RuntimeAgentConfigViews {
     /** Only Control's owner-reviewed action may provide the frozen publication pins. */
     public record AgentDraftApprovedPublishCommand(String agentId, Long projectId, String projectCode,
                                                    String expectedRevision, Long configVersionId,
-                                                   Map<String, Long> workflowVersions) { }
+                                                   Map<String, Long> workflowVersions, AgentCapabilityScope businessScope,
+                                                   List<AgentBusinessSystem> businessSystems) {
+        public AgentDraftApprovedPublishCommand(String agentId, Long projectId, String projectCode,
+                                                String expectedRevision, Long configVersionId, Map<String, Long> workflowVersions,
+                                                AgentCapabilityScope businessScope) {
+            this(agentId, projectId, projectCode, expectedRevision, configVersionId, workflowVersions, businessScope, List.of());
+        }
+        public AgentDraftApprovedPublishCommand(String agentId, Long projectId, String projectCode,
+                                                String expectedRevision, Long configVersionId, Map<String, Long> workflowVersions) {
+            this(agentId, projectId, projectCode, expectedRevision, configVersionId, workflowVersions, null);
+        }
+    }
 
     /** Agent memory policy; every field is optional in a draft request and keeps its current value when null. */
     public record AgentMemoryPolicyView(
             Boolean sessionMemoryEnabled,
             Integer sessionMemoryWindow,
             Boolean personalMemoryRead,
-            String personalMemoryWrite) {
+            String personalMemoryWrite,
+            Boolean sessionCompactionEnabled) {
     }
 
     /** Control-attested immutable snapshot of one approved A2A remote revision. */
@@ -225,6 +252,7 @@ public final class RuntimeAgentConfigViews {
             String workflowName,
             String workflowVersion,
             Long workflowVersionId,
+            Long knowledgeBaseId,
             String toolName,
             String descriptionOverride,
             String description,
@@ -239,8 +267,5 @@ public final class RuntimeAgentConfigViews {
             Integer priority,
             LocalDateTime createdAt,
             LocalDateTime updatedAt) {
-    }
-
-    public record PublishRequest(String publishedBy) {
     }
 }

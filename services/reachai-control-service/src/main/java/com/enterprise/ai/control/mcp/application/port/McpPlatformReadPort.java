@@ -14,9 +14,11 @@ public interface McpPlatformReadPort {
     ResponseEntity<?> listAgents(PlatformAuthenticatedSession actor, Long projectId, String projectCode);
     ResponseEntity<?> getAgent(PlatformAuthenticatedSession actor, String agentId);
     ResponseEntity<?> listAgentConfigVersions(PlatformAuthenticatedSession actor, String agentId);
+    ResponseEntity<?> getAgentConfigVersion(PlatformAuthenticatedSession actor, String agentId, long configVersionId);
     ResponseEntity<?> getAgentWorkflowFreshness(PlatformAuthenticatedSession actor, String agentId);
     ResponseEntity<?> listRunOps(PlatformAuthenticatedSession actor, String projectCode, String status,
                                  String agentId, String keyword, int limit, int days);
+    ResponseEntity<?> getRunOpsOverview(PlatformAuthenticatedSession actor, String projectCode, int days);
     ResponseEntity<?> getRunOpsDetail(PlatformAuthenticatedSession actor, String traceId);
     ResponseEntity<?> getTrace(PlatformAuthenticatedSession actor, String traceId);
     ResponseEntity<?> listHumanApprovals(PlatformAuthenticatedSession actor, String agentId, String userId, int limit);
@@ -32,28 +34,10 @@ public interface McpPlatformReadPort {
     ResponseEntity<?> getEvalDataset(PlatformAuthenticatedSession actor, long datasetId);
     ResponseEntity<?> listEvalExperiments(PlatformAuthenticatedSession actor, String agentId);
     ResponseEntity<?> getEvalExperiment(PlatformAuthenticatedSession actor, long experimentId);
-    default ResponseEntity<?> getAgentSdkReadiness(PlatformAuthenticatedSession actor, String agentId) {
-        throw new UnsupportedOperationException("getAgentSdkReadiness");
-    }
-    default ResponseEntity<?> listAgentSdkRegistrationAttempts(PlatformAuthenticatedSession actor, long projectId, String projectCode) {
-        throw new UnsupportedOperationException("listAgentSdkRegistrationAttempts");
-    }
-    default ResponseEntity<?> listHttpEgressHosts(PlatformAuthenticatedSession actor) {
-        throw new UnsupportedOperationException("listHttpEgressHosts");
-    }
-    default ResponseEntity<?> getWorkflowExternalApi(PlatformAuthenticatedSession actor, String workflowId) {
-        throw new UnsupportedOperationException("getWorkflowExternalApi");
-    }
-    default ResponseEntity<?> listWorkflowExternalApiKeys(PlatformAuthenticatedSession actor, String workflowId) {
-        throw new UnsupportedOperationException("listWorkflowExternalApiKeys");
-    }
-    default ResponseEntity<?> listAgentLearnedFlows(PlatformAuthenticatedSession actor, String agentId, Integer days) {
-        throw new UnsupportedOperationException("listAgentLearnedFlows");
-    }
-    default ResponseEntity<?> listPendingLearnedFlows(PlatformAuthenticatedSession actor, String projectCode, Integer days) {
-        throw new UnsupportedOperationException("listPendingLearnedFlows");
-    }
-    default ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor) {
-        throw new UnsupportedOperationException("listEvalEvaluatorSuites");
-    }
+    ResponseEntity<?> getAgentSdkReadiness(PlatformAuthenticatedSession actor, String agentId);
+    ResponseEntity<?> listAgentSdkRegistrationAttempts(PlatformAuthenticatedSession actor, long projectId, String projectCode);
+    ResponseEntity<?> listHttpEgressHosts(PlatformAuthenticatedSession actor);
+    ResponseEntity<?> getWorkflowExternalApi(PlatformAuthenticatedSession actor, String workflowId);
+    ResponseEntity<?> listWorkflowExternalApiKeys(PlatformAuthenticatedSession actor, String workflowId);
+    ResponseEntity<?> listEvalEvaluatorSuites(PlatformAuthenticatedSession actor);
 }

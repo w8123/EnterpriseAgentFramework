@@ -3,7 +3,7 @@
 #
 #   reachai status                 各服务是否正常
 #   reachai doctor                 体检：Docker、端口、磁盘、内存、各服务、数据库，给出怎么修
-#   reachai db plan / export - / apply <摘要> --backup-confirmed [--adopt-legacy]
+#   reachai db plan / export - / apply <摘要> --backup-confirmed
 #   reachai logs [服务] [-f]        看日志；服务：model knowledge capability runtime document control web sandbox mysql milvus redis
 #   reachai restart [服务]          重启全部或某个服务（改了 reachai.env 后用它生效）
 #   reachai stop / start           停止 / 启动
@@ -42,7 +42,25 @@ fail() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 # 安装到一半失败时也可能没有 reachai.env，这时仍然允许卸载
 [ -f "$ENV_FILE" ] || [ "${1:-}" = uninstall ] || fail "在 $DIR 没找到 reachai.env。请在安装目录里运行，或设置 REACHAI_DIR=<安装目录>"
 
-get_env() { grep -E "^$1=" "$ENV_FILE" 2>/dev/null | tail -n1 | cut -d= -f2- || true; }
+get_env() {
+  local file="${2:-$ENV_FILE}"
+  [ -f "$file" ] || return 0
+  # Compose 允许行尾注释。不能把 "mysql # ..." 误判为外部数据库。
+  awk -v key="$1" '
+    $0 ~ "^[[:space:]]*(export[[:space:]]+)?" key "[[:space:]]*=" {
+      sub(/^[^=]*=[[:space:]]*/, "")
+      sub(/[[:space:]]+$/, "")
+      if (/^"[^"]*"[[:space:]]*(#.*)?$/ || /^\047[^\047]*\047[[:space:]]*(#.*)?$/) {
+        quote=substr($0,1,1)
+        value=substr($0,2,index(substr($0,2),quote)-1)
+      } else {
+        sub(/[[:space:]]+#.*$/, "")
+        value=$0
+      }
+    }
+    END { print value }
+  ' "$file"
+}
 compose() { (cd "$DIR" && docker compose --env-file reachai.env "$@"); }
 
 service_name() {
@@ -54,7 +72,28 @@ service_name() {
   esac
 }
 
-uses_bundled_mysql() { case ",$(get_env COMPOSE_PROFILES)," in *,mysql,*) return 0 ;; *) return 1 ;; esac; }
+uses_bundled_mysql() { case ",$(get_env COMPOSE_PROFILES "${1:-$ENV_FILE}" | tr -d ' ')," in *,mysql,*) return 0 ;; *) return 1 ;; esac; }
+
+data_root() {
+  local value
+  value="${REACHAI_DATA_DIR-$(get_env REACHAI_DATA_DIR)}"
+  value="${value:-./data}"
+  case "$value" in
+    *'$'*) fail "REACHAI_DATA_DIR 请使用实际路径，不能包含未解析的变量" ;;
+    /*|[A-Za-z]:/*) echo "$value" ;;
+    *) echo "$DIR/${value#./}" ;;
+  esac
+}
+
+check_deployment() {
+  local key
+  case "$(get_env COMPOSE_PROFILES)" in *'$'*) fail '请在 COMPOSE_PROFILES 中填写实际组件名，再执行备份或恢复' ;; esac
+  for key in REACHAI_VERSION REACHAI_IMAGE_REGISTRY AI_MYSQL_DATABASE COMPOSE_PROFILES REACHAI_PROJECT_NAME; do
+    if [ "${!key+x}" = x ] && [ "${!key}" != "$(get_env "$key")" ]; then
+      fail "环境变量 $key 覆盖了 reachai.env，请先核对目标并清除冲突"
+    fi
+  done
+}
 
 cmd_status() {
   compose ps --format 'table {{.Service}}\t{{.Status}}\t{{.Ports}}'
@@ -112,8 +151,9 @@ cmd_doctor() {
 
   say ""
   say "数据"
-  if [ -f "$DIR/data/secrets.properties" ]; then ok "密钥文件 data/secrets.properties 存在（请和数据库一起备份）"
-  else note "还没有 data/secrets.properties：首次启动成功后会自动生成"; fi
+  local root; root="$(data_root)"
+  if [ -s "$root/secrets.properties" ]; then ok "密钥文件 $root/secrets.properties 存在（请和数据库一起备份）"
+  elif [ "$(get_env REACHAI_BOOTSTRAP_GENERATE_SECRETS)" != false ]; then note "未找到 $root/secrets.properties，请核对数据目录和密钥配置"; fi
   local latest
   latest="$(ls -1t "$DIR"/backups/reachai-*.tar.gz 2>/dev/null | head -n1 || true)"
   if [ -z "$latest" ]; then note "还没有备份：运行 reachai backup"
@@ -133,83 +173,178 @@ cmd_logs() {
   compose logs --tail 200 $follow $service
 }
 
-cmd_backup() {
-  local stamp work archive
-  stamp="$(date +%Y%m%d-%H%M%S)"
-  work="$(mktemp -d)"
-  archive="$DIR/backups/reachai-$stamp.tar.gz"
-  mkdir -p "$DIR/backups"
-  say "备份数据库..."
-  if uses_bundled_mysql; then
-    compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --routines --triggers --default-character-set=utf8mb4 --databases "$MYSQL_DATABASE"' >"$work/reach_ai.sql" \
-      || { rm -rf "$work"; fail "数据库备份失败：确认 mysql 服务正在运行（reachai status）"; }
-  else
-    say "  外部数据库请由 DBA 另行备份。此备份只包含配置、密钥和本地文件。"
-  fi
-  cp "$ENV_FILE" "$work/reachai.env"
-  [ -f "$DIR/data/secrets.properties" ] && cp "$DIR/data/secrets.properties" "$work/secrets.properties"
-  local -a artifacts=()
-  local artifact
-  for artifact in data/knowledge-artifacts data/skill-artifacts data/plugins; do
-    if [ -d "$DIR/$artifact" ]; then artifacts+=(-C "$DIR" "$artifact"); fi
-  done
-  tar -czf "$archive" -C "$work" . "${artifacts[@]}" || fail "备份失败，请检查制品目录和磁盘空间"
-  rm -rf "$work"
-  chmod 600 "$archive"
-  say "已备份到 $archive"
-  say "里面有数据库密码和密钥，请放到安全的地方；建议另外拷一份到别的机器。"
-  # 只保留最近 10 份
-  ls -1t "$DIR"/backups/reachai-*.tar.gz 2>/dev/null | tail -n +11 | xargs -r rm -f
+database_mode() {
+  if uses_bundled_mysql "$1"; then echo mysql
+  elif [ "$(get_env REACHAI_DB_TYPE "$1")" = dm ]; then echo external-dm
+  else echo external-mysql; fi
 }
 
-cmd_restore() {
-  local archive="${1:-}" work
+# 只校验本地实际存在的文件，不把清单内的路径作为读取目标。
+backup_hashes() (
+  cd "$1"
+  local -a hash=(sha256sum)
+  if ! command -v sha256sum >/dev/null; then hash=(shasum -a 256); fi
+  find . -type f ! -path './manifest.sha256' -exec "${hash[@]}" {} + | LC_ALL=C sort
+)
+
+verify_backup() {
+  local work="$1" mode key file id registry version actual
+  mode="$(database_mode "$ENV_FILE")"
+  [ -s "$work/reachai.env" ] || fail '备份缺少配置'
+  [ "$(database_mode "$work/reachai.env")" = "$mode" ] || fail '备份与当前数据库类型不一致'
+  if [ "$mode" = mysql ]; then
+    [ -s "$work/reach_ai.sql" ] || fail '备份缺少数据库或 SQL 为空'
+  fi
+  if [ "$(get_env REACHAI_BOOTSTRAP_GENERATE_SECRETS)" != false ]; then
+    [ -s "$work/secrets.properties" ] || [ -s "$work/data/secrets.properties" ] || fail '缺少密钥文件或密钥文件为空，请核对数据目录'
+  fi
+  for key in REACHAI_VERSION REACHAI_BOOTSTRAP_GENERATE_SECRETS AI_MYSQL_DATABASE REACHAI_DB_SCHEMA; do
+    [ "$(get_env "$key" "$work/reachai.env")" = "$(get_env "$key")" ] || fail "备份与当前配置的 $key 不一致，请先准备旧版配置和镜像"
+  done
+  if [ ! -e "$work/backup.meta" ] && [ ! -e "$work/manifest.sha256" ] && [ "$2" = restore ]; then
+    note '旧备份没有校验清单，请确认来源及数据库和镜像版本。'
+    return
+  fi
+  [ "$(get_env format "$work/backup.meta")" = 1 ] && [ "$(get_env database "$work/backup.meta")" = "$mode" ] || fail '备份清单不匹配'
+  backup_hashes "$work" | cmp -s - "$work/manifest.sha256" || fail '备份文件校验失败'
+  if [ "$2" = restore ]; then
+    registry="$(get_env REACHAI_IMAGE_REGISTRY)"
+    version="$(get_env REACHAI_VERSION)"
+    for key in server web; do
+      id="$(get_env "$key" "$work/backup.meta")"
+      [ -n "$id" ] || continue
+      actual="$(docker image inspect --format '{{.Id}}' "${registry:-ghcr.io/w8123}/reachai-$key-public:${version:-dev}")" || actual=""
+      [ "$actual" = "$id" ] || fail "请先准备与备份一致的 $key 镜像，ID 为 $id"
+    done
+  fi
+}
+
+cmd_backup() (
+  umask 077
+  check_deployment
+  local stamp work archive pending root mode artifact service key container id output
+  stamp="$(date +%Y%m%d-%H%M%S)-$$-$RANDOM"
+  root="$(data_root)"
+  output="${1:-$DIR/backups}"
+  mkdir -p "$output"
+  archive="$output/reachai-$stamp.tar.gz"
+  [ ! -e "$archive" ] || fail '目标备份文件已存在'
+  work="$(mktemp -d)"
+  pending=""
+  trap 'rm -rf "$work"; if [ -n "$pending" ]; then rm -f "$pending"; fi' EXIT
+  pending="$(mktemp "$output/.reachai-XXXXXX")"
+  mode="$(database_mode "$ENV_FILE")"
+  if [ "$mode" = mysql ]; then
+    say "备份数据库..."
+    compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysqldump -uroot --single-transaction --routines --triggers --default-character-set=utf8mb4 --databases "$MYSQL_DATABASE"' >"$work/reach_ai.sql" \
+      || fail "数据库备份失败：确认 mysql 服务正在运行（reachai status）"
+  else
+    say "外部数据库请由 DBA 另行备份。此备份只包含配置、密钥和本地文件。"
+  fi
+  cp "$ENV_FILE" "$work/reachai.env"
+  if [ -f "$root/secrets.properties" ]; then cp "$root/secrets.properties" "$work/secrets.properties"; fi
+  for artifact in knowledge-artifacts skill-artifacts plugins runtime-skill-sandbox-admin; do
+    if [ -d "$root/$artifact" ]; then
+      mkdir -p "$work/data"
+      cp -R "$root/$artifact" "$work/data/"
+    fi
+  done
+  printf 'format=1\ndatabase=%s\n' "$mode" >"$work/backup.meta"
+  for service in control web; do
+    container="$(compose ps -q "reachai-$service")"
+    if [ -z "$container" ]; then note "$service 未运行，无法记录该镜像 ID"; continue; fi
+    id="$(docker inspect --format '{{.Image}}' "$container")"
+    [[ "$id" =~ ^sha256:[a-f0-9]{64}$ ]] || fail '运行镜像 ID 读取失败'
+    key="$service"
+    if [ "$service" = control ]; then key=server; fi
+    printf '%s=%s\n' "$key" "$id" >>"$work/backup.meta"
+  done
+  backup_hashes "$work" >"$work/manifest.sha256"
+  tar -czf "$pending" -C "$work" . || fail "备份失败，请检查制品目录和磁盘空间"
+  rm -rf "$work"
+  work="$(mktemp -d)"
+  tar -xzf "$pending" -C "$work"
+  verify_backup "$work" create
+  chmod 600 "$pending"
+  mv "$pending" "$archive"
+  say "已备份到 $archive"
+  say "里面有数据库密码和密钥，请放到安全的地方，建议另外拷一份到别的机器。"
+  if [ "$output" = "$DIR/backups" ]; then
+    # 用完整路径处理安装目录中的空格。
+    ls -1t "$output"/reachai-*.tar.gz | tail -n +11 | while IFS= read -r old; do rm -f "$old"; done
+  fi
+)
+
+cmd_restore() (
+  check_deployment
+  local archive="${1:-}" work root artifact
   [ -f "$archive" ] || fail "用法：reachai restore <备份文件> [--yes]（备份在 $DIR/backups）"
+  root="$(data_root)"
+  say "恢复目录：$root"
   if [ "${2:-}" != --yes ]; then
     printf '恢复会覆盖当前的数据库和密钥，继续吗？(y/n) '
     local answer; read -r answer </dev/tty || answer=n
     case "$answer" in y|Y|yes) ;; *) say "已取消"; return ;; esac
   fi
   work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
   tar -xzf "$archive" -C "$work"
+  verify_backup "$work" restore
   if case ",$(get_env COMPOSE_PROFILES)," in *,document,*) true ;; *) false ;; esac; then
     compose stop "${SERVICES[@]/#/reachai-}" reachai-document reachai-web
   else
     compose stop "${SERVICES[@]/#/reachai-}" reachai-web
   fi
-  [ -f "$work/secrets.properties" ] && mkdir -p "$DIR/data" && cp "$work/secrets.properties" "$DIR/data/secrets.properties"
-  [ -d "$work/data" ] && cp -R "$work/data/." "$DIR/data/"
-  if [ -f "$work/reach_ai.sql" ] && uses_bundled_mysql; then
+  mkdir -p "$root"
+  if [ -f "$work/secrets.properties" ]; then cp "$work/secrets.properties" "$root/secrets.properties"
+  elif [ -f "$work/data/secrets.properties" ]; then cp "$work/data/secrets.properties" "$root/secrets.properties"; fi
+  for artifact in knowledge-artifacts skill-artifacts plugins runtime-skill-sandbox-admin; do
+    if [ -d "$work/data/$artifact" ]; then
+      mkdir -p "$root/$artifact"
+      cp -R "$work/data/$artifact/." "$root/$artifact/"
+    fi
+  done
+  if uses_bundled_mysql; then
     say "恢复数据库..."
     compose up -d --wait mysql
     compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot --default-character-set=utf8mb4' <"$work/reach_ai.sql"
   fi
-  rm -rf "$work"
   compose up -d --wait
   say "已恢复。reachai.env 没有覆盖，备份里的那份可以手动对照。"
-}
+)
 
-cmd_upgrade() {
-  local version="${1:-}"
+cmd_upgrade() (
+  local version="${1:-}" pending=""
   if [ -n "$version" ]; then
-    sed -i.bak "s|^REACHAI_VERSION=.*|REACHAI_VERSION=$version|" "$ENV_FILE" && rm -f "$ENV_FILE.bak"
+    [[ "$version" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || fail '无效镜像标签'
+    if [ -n "${REACHAI_VERSION:-}" ] && [ "$version" != "$REACHAI_VERSION" ]; then fail '请先清除环境变量 REACHAI_VERSION'; fi
   fi
   say "1/4 先备份"
   cmd_backup
   say "2/4 下载新镜像"
-  compose pull --quiet || fail "下载新镜像失败：检查网络能否访问 $(get_env REACHAI_IMAGE_REGISTRY)，或在 reachai.env 换 REACHAI_IMAGE_REGISTRY。服务没有改动，还在运行。"
+  if [ -n "$version" ]; then
+    pending="$(mktemp "$DIR/.env-XXXXXX")"
+    trap 'rm -f "$pending"' EXIT
+    awk -v v="$version" '/^[[:space:]]*(export[[:space:]]+)?REACHAI_VERSION[[:space:]]*=/{ print "REACHAI_VERSION=" v; seen=1; next } { print } END { if (!seen) print "REACHAI_VERSION=" v }' "$ENV_FILE" >"$pending"
+    (cd "$DIR" && docker compose --env-file "$(basename "$pending")" pull --quiet) || fail "下载新镜像失败，保留原配置。"
+    mv "$pending" "$ENV_FILE"
+  else
+    compose pull --quiet || fail "下载新镜像失败，保留原配置。"
+  fi
   say "3/4 重启服务"
   compose up -d --remove-orphans --wait --wait-timeout 600
   say "4/4 体检"
-  cmd_doctor || true
-  say ""
-  say "升级完成。如果这个版本附带数据库升级脚本（见发布说明），按手册执行；有问题可用 reachai restore 回到升级前。"
-}
+  cmd_doctor
+  say "升级完成。回退前请按手册核对旧版镜像、配置与数据库。"
+)
 
 cmd_version() {
-  say "镜像版本：$(get_env REACHAI_VERSION)"
+  local version
+  version="$(get_env REACHAI_VERSION)"
+  version="${version:-dev}"
+  say "镜像版本：$version"
   docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Created}}' \
-    "$(get_env REACHAI_IMAGE_REGISTRY)/reachai-server-public:$(get_env REACHAI_VERSION)" 2>/dev/null | sed 's/^/镜像构建：/' || true
+    "$(image_registry)/reachai-server-public:$version" 2>/dev/null | sed 's/^/镜像构建：/' || true
 }
 
 # ---------- 卸载 ----------
@@ -311,19 +446,14 @@ stop_and_remove_containers() {
 # 删除前导出一份备份到安装目录外面，免得后悔
 export_final_backup() {
   if ! uses_bundled_mysql; then
-    note "用的是你自己的 MySQL，数据库不在这里，不受卸载影响；只导出密钥和配置"
+    note "使用外部数据库，卸载不影响该数据库，只导出密钥和配置"
   elif ! docker ps -q --filter "label=com.docker.compose.project=$(project_name)" --filter "label=com.docker.compose.service=mysql" | grep -q .; then
     (cd "$DIR" && docker compose --env-file reachai.env up -d --wait mysql) >/dev/null 2>&1 || true
   fi
-  local before after target
-  before="$(ls -1t "$DIR"/backups/reachai-*.tar.gz 2>/dev/null | head -n1 || true)"
-  cmd_backup >/dev/null || { bad "备份失败，已取消卸载，什么都没删"; exit 1; }
-  after="$(ls -1t "$DIR"/backups/reachai-*.tar.gz | head -n1)"
-  [ "$after" != "$before" ] || { bad "备份失败，已取消卸载，什么都没删"; exit 1; }
-  target="$(dirname "$DIR")/$(basename "$after")"
-  [ -w "$(dirname "$DIR")" ] || target="$HOME/$(basename "$after")"
-  mv "$after" "$target"
-  ok "已导出最后一份备份：$target（里面有密码和密钥，不需要了就删掉）"
+  local target; target="$(dirname "$DIR")"
+  if [ ! -w "$target" ]; then target="$HOME"; fi
+  # 不在 || 或 if 条件内执行，确保任一备份步骤出错都会中止卸载。
+  cmd_backup "$target"
 }
 
 cmd_uninstall() {
@@ -374,7 +504,10 @@ cmd_uninstall() {
   fi
 
   say ""
-  [ "$backup" = 1 ] && [ "$mode" = purge ] && [ -f "$ENV_FILE" ] && export_final_backup
+  if [ "$backup" = 1 ] && [ "$mode" = purge ]; then
+    [ -f "$ENV_FILE" ] || fail '缺少 reachai.env，无法备份，已取消卸载'
+    export_final_backup
+  fi
   stop_and_remove_containers
   if [ "$mode" = purge ]; then
     local path

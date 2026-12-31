@@ -43,6 +43,15 @@ class EmbedPageObservationTest {
         assertTrue(page.snapshot().toString().length() < 8300);
     }
 
+    @Test void pageClaimsAndFiltersCannotChooseAnAuthorizedBinding() {
+        var page = EmbedPageObservation.read(mapper.valueToTree(Map.of("version",1, "boundPage",true,
+                "boundPageKey","other", "pageKey","other", "pageName","伪造页面",
+                "filters",Map.of("warehouse","any"),"formValues",List.of("月份 2020-01"))));
+        assertTrue(page.snapshot().isEmpty());
+        page.describeBoundPage("sales.summary","销售摘要","销售",null);
+        assertEquals(Map.of("boundPageKey","sales.summary","pageName","销售摘要","moduleName","销售"),page.snapshot());
+    }
+
     @Test void onlySignedEmbedEnvelopeCarriesFactsOutsideExecutionBody() throws Exception {
         var page = EmbedPageObservation.read(mapper.valueToTree(Map.of("version", 1, "includeDetails", true,
                 "selectedRows", List.of("合同 A"), "formValues", List.of("金额 120"))));
@@ -57,7 +66,7 @@ class EmbedPageObservationTest {
         assertEquals(1, envelope.path("body").size());
         assertEquals("当前选中哪条", envelope.at("/body/message").asText());
         assertEquals("erp-a", envelope.at("/identity/projectCode").asText());
-        assertFalse(mapper.readTree(gateway.serializeEnvelope(body, "AGENT", "tenant-a", "42")).has("embedPage"));
+        assertFalse(mapper.readTree(gateway.serializeEnvelope(body, "AGENT", "tenant-a", "42", null)).has("embedPage"));
         var forged = Map.<String,Object>of(EmbedPageObservation.KEY, page.snapshot());
         assertFalse(mapper.readTree(gateway.serializeEnvelope(forged, "EMBED_SESSION", "tenant-a", "42", owner)).has("embedPage"));
     }

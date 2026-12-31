@@ -109,17 +109,8 @@ public class BusinessSsoService {
                 .toList();
     }
 
-    /** The business system's login URL to send the browser to. */
-    public String start(String code, String origin) {
-        return startInternal(code, origin, false).location();
-    }
-
     /** Starts OAuth2 login and binds {@code state} to an HttpOnly cookie to prevent Login CSRF. */
     public StartOutcome startFlow(String code, String origin) {
-        return startInternal(code, origin, true);
-    }
-
-    private StartOutcome startInternal(String code, String origin, boolean bindCookie) {
         BusinessSsoProvider provider = store.find(code).filter(this::usable)
                 .orElseThrow(() -> new BusinessSsoException("这个登录方式没有启用"));
         if (provider.passwordMode()) throw new BusinessSsoException("这个登录方式需要在登录页输入账号和密码");
@@ -129,8 +120,8 @@ public class BusinessSsoService {
             if (states.size() >= MAX_STATES) throw new BusinessSsoException("登录的人太多了，请稍后再试");
         }
         String state = randomHex();
-        String cookieToken = bindCookie ? randomHex() : null;
-        String cookieHash = cookieToken == null ? null : sha256Hex(cookieToken);
+        String cookieToken = randomHex();
+        String cookieHash = sha256Hex(cookieToken);
         String redirectUri = origin + CALLBACK_PATH;
         states.put(state, new PendingLogin(provider.code(), redirectUri, cookieHash, now.plus(STATE_TTL)));
         Map<String, String> query = new LinkedHashMap<>();
@@ -140,7 +131,7 @@ public class BusinessSsoService {
         query.put("state", state);
         if (StringUtils.hasText(provider.scope())) query.put("scope", provider.scope());
         String location = provider.authorizeUrl() + (provider.authorizeUrl().contains("?") ? "&" : "?") + encodeQuery(query);
-        List<String> cookies = cookieToken == null ? List.of() : List.of(buildStateCookie(cookieToken, origin, STATE_TTL.toSeconds()));
+        List<String> cookies = List.of(buildStateCookie(cookieToken, origin, STATE_TTL.toSeconds()));
         return new StartOutcome(location, cookies);
     }
 
@@ -148,19 +139,17 @@ public class BusinessSsoService {
     public Outcome callback(String code, String state, String error, HttpServletRequest request) {
         PendingLogin pending = state == null ? null : states.remove(state);
         String ip = clientIp(request);
-        List<String> clearCookie = pending != null && pending.stateCookieHash() != null
+        List<String> clearCookie = pending != null
                 ? List.of(buildStateCookie("", request != null && request.isSecure() ? "https://" : "http://", 0))
                 : List.of();
         if (pending == null || pending.expired(clock.instant())) {
             return withCookies(failed(null, null, null, ip, "登录链接已过期，请回到登录页重新点一次"), clearCookie);
         }
-        if (pending.stateCookieHash() != null) {
-            String browserToken = readCookie(request, STATE_COOKIE_NAME);
-            if (!StringUtils.hasText(browserToken)
-                    || !constantTimeEquals(pending.stateCookieHash(), sha256Hex(browserToken.trim()))) {
-                return withCookies(failed(pending.providerCode(), null, null, ip,
-                        "登录会话校验失败，请回到登录页重新点击登录"), clearCookie);
-            }
+        String browserToken = readCookie(request, STATE_COOKIE_NAME);
+        if (!StringUtils.hasText(browserToken)
+                || !constantTimeEquals(pending.stateCookieHash(), sha256Hex(browserToken.trim()))) {
+            return withCookies(failed(pending.providerCode(), null, null, ip,
+                    "登录会话校验失败，请回到登录页重新点击登录"), clearCookie);
         }
         BusinessSsoProvider provider = store.find(pending.providerCode()).filter(this::usable).orElse(null);
         if (provider == null) return withCookies(failed(pending.providerCode(), null, null, ip, "这个登录方式已经停用"), clearCookie);
@@ -453,16 +442,15 @@ public class BusinessSsoService {
                                   HttpServletRequest request, String ip, String businessToken) {
         String system = provider.projectCode();
         SyncedBusinessUser synced = userSync.syncKeepingRoles(new AttestedBusinessUser(
-                null, system, externalUserId, null, userName, List.of()));
+                null, system, externalUserId, userName, List.of()));
         if (synced.newlyCreated() && synced.roles().isEmpty() && StringUtils.hasText(provider.defaultRole())) {
             // Only seed the default role on first account creation; never undo an admin's role removal.
             synced = userSync.sync(new AttestedBusinessUser(
-                    null, system, externalUserId, null, userName, List.of(provider.defaultRole())));
+                    null, system, externalUserId, userName, List.of(provider.defaultRole())));
         }
         EmployeeOwner owner = new EmployeeOwner(synced.tenantId(), synced.businessUserId(), system, system,
                 synced.externalUserId(), synced.externalUserName(), synced.roles());
         EmployeePortalSessionService.Issued ticket = portalSessions.issueTicket(owner);
-        // Kept in memory only, and only when this entry is set to call the system as the employee.
         if (employeeTokens != null) {
             employeeTokens.signedIn(provider, synced.tenantId(), synced.externalUserId(), businessToken);
         }

@@ -45,11 +45,28 @@ public class CapabilityItemContractResolver implements McpItemContractResolver {
 
     @Override
     public McpToolProjection resolve(String sourceRef) {
+        return resolve(sourceRef, null, null);
+    }
+
+    /** Validate ownership against the same response that supplies the frozen contract. */
+    public McpToolProjection resolve(String sourceRef, Long projectId, String projectCode) {
         String qualifiedName = sourceRef == null ? "" : sourceRef.trim();
         if (qualifiedName.isEmpty()) {
             throw failure("MCP_REQUIRED_FIELD", qualifiedName, "capability sourceRef is required");
         }
-        Map<String, Object> definition = lookup(qualifiedName);
+        return project(qualifiedName, projectId, projectCode, lookup(qualifiedName));
+    }
+
+    public McpToolProjection project(String qualifiedName, Long projectId, String projectCode, Map<String,Object> definition) {
+        if (definition == null) throw failure("MCP_CAPABILITY_TOOL_NOT_FOUND", qualifiedName, "业务方法未找到");
+        Long owner = positiveId(definition.get("projectId"));
+        if (owner == null || !(definition.get("projectCode") instanceof String code) || code.isBlank()
+                || !qualifiedName.startsWith(code + ":") || qualifiedName.length() == code.length() + 1
+                || !qualifiedName.equals(definition.get("qualifiedName"))
+                || !"BUSINESS_METHOD".equals(definition.get("assetType"))
+                || projectId != null && (!owner.equals(projectId) || !code.equals(projectCode))) {
+            throw failure("INTERNAL_TOOL_PROJECT_MISMATCH", qualifiedName, "业务方法不属于当前系统");
+        }
         if (!Boolean.TRUE.equals(definition.get("enabled"))) {
             throw failure("MCP_CAPABILITY_TOOL_DISABLED", qualifiedName,
                     "capability tool is disabled: " + qualifiedName);
@@ -68,9 +85,24 @@ public class CapabilityItemContractResolver implements McpItemContractResolver {
                 text(definition.get("name")),
                 qualifiedName));
         String risk = riskLevel(text(definition.get("sideEffect")), qualifiedName);
+        // Internal release hashes have their own revision pins. Only new external MCP snapshots add this field.
+        Long asset = projectId == null ? positiveId(definition.get("assetId")) : null;
+        if (projectId == null && asset == null) {
+            throw failure("MCP_CAPABILITY_SOURCE_NOT_READY", qualifiedName, "业务方法未提供可固定的资产标识");
+        }
         return new McpToolProjection(toolName, description, inputSchemaJson,
-                McpPublicationItemKind.CAPABILITY, firstText(text(definition.get("qualifiedName")), qualifiedName), null,
-                risk, contractHash, risk, 1);
+                McpPublicationItemKind.CAPABILITY, qualifiedName, null,
+                risk, contractHash, risk, 1, null, null, asset);
+    }
+
+    static Long positiveId(Object value) {
+        if (!(value instanceof Number number)) return null;
+        try {
+            long id = Long.parseLong(number.toString());
+            return id > 0 ? id : null;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
     }
 
     private Map<String, Object> lookup(String qualifiedName) {
@@ -135,7 +167,9 @@ public class CapabilityItemContractResolver implements McpItemContractResolver {
                 throw failure("MCP_CAPABILITY_SCHEMA_UNRESOLVABLE", qualifiedName,
                         "capability tool parameter without a name: " + qualifiedName);
             }
-            declared.put(name, parameter);
+            if (declared.putIfAbsent(name, parameter) != null) {
+                throw failure("MCP_CAPABILITY_SCHEMA_UNRESOLVABLE", qualifiedName, "业务参数重复声明: " + qualifiedName);
+            }
         }
         // The SDK describes a DTO with one object parameter plus one-level dotted field
         // declarations. These are fields of that object, not additional root arguments.
@@ -181,8 +215,7 @@ public class CapabilityItemContractResolver implements McpItemContractResolver {
                 String type = jsonText(parameter.get("type"));
                 property.put("type", type == null || type.isBlank() ? "string" : type);
                 if ("array".equals(type)) {
-                    String itemsType = firstText(jsonText(parameter.get("itemsType")),
-                            jsonText(parameter.path("metadata").get("itemsType")));
+                    String itemsType = jsonText(parameter.path("metadata").get("itemsType"));
                     ObjectNode items = property.putObject("items");
                     if (itemsType != null) items.put("type", itemsType);
                 }

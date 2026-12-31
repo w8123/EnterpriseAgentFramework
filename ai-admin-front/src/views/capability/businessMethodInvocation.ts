@@ -5,7 +5,7 @@ import type {
   BusinessMethodInvocationStatus,
   BusinessMethodInvocationUnconfirmed,
 } from '@/types/businessMethodInvocation'
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 import { logicalToolParameters } from '@/utils/toolParameterTree'
 
 export const INVOCATION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -13,7 +13,7 @@ export const CONTRACT_HASH_PATTERN = /^[0-9a-f]{64}$/
 export const SENSITIVE_VALUE_MASK = '••••••'
 
 export interface InvocationEditorShape {
-  parameters: ToolParameter[]
+  parameters: AssetParameter[]
   singleDtoRootName: string | null
 }
 
@@ -35,7 +35,7 @@ function own(object: Record<string, unknown>, key: string) {
   return Object.prototype.hasOwnProperty.call(object, key)
 }
 
-function metadata(parameter: ToolParameter): Record<string, unknown> {
+function metadata(parameter: AssetParameter): Record<string, unknown> {
   return asRecord(parameter.metadata) || {}
 }
 
@@ -53,43 +53,43 @@ function cloneValue<T>(value: T): T {
  * creates an ephemeral tree only for editing; it never changes the accepted
  * declaration or contract hash.
  */
-export function logicalInvocationParameters(parameters: readonly ToolParameter[] | null | undefined): ToolParameter[] {
+export function logicalInvocationParameters(parameters: readonly AssetParameter[] | null | undefined): AssetParameter[] {
   return logicalToolParameters(parameters)
 }
 
-function isObject(parameter: ToolParameter) {
+function isObject(parameter: AssetParameter) {
   return ['object', 'map', 'json', 'jsonobject'].includes(normalizeParameterType(parameter))
 }
 
-export function isArrayParameter(parameter: ToolParameter) {
+export function isArrayParameter(parameter: AssetParameter) {
   return ['array', 'list', 'set', 'collection'].includes(normalizeParameterType(parameter))
 }
 
-export function normalizeParameterType(parameter: ToolParameter): string {
+export function normalizeParameterType(parameter: AssetParameter): string {
   return String(parameter.type || '').trim().toLowerCase()
 }
 
-export function isBooleanParameter(parameter: ToolParameter) {
+export function isBooleanParameter(parameter: AssetParameter) {
   return ['boolean', 'bool', 'java.lang.boolean'].includes(normalizeParameterType(parameter))
 }
 
-export function isNumericParameter(parameter: ToolParameter) {
+export function isNumericParameter(parameter: AssetParameter) {
   return [
     'integer', 'int', 'long', 'short', 'byte', 'java.lang.integer', 'java.lang.long',
     'number', 'decimal', 'double', 'float', 'bigdecimal', 'java.math.bigdecimal',
   ].includes(normalizeParameterType(parameter))
 }
 
-export function isComplexParameter(parameter: ToolParameter) {
+export function isComplexParameter(parameter: AssetParameter) {
   return isObject(parameter) || isArrayParameter(parameter) || Boolean(parameter.children?.length)
 }
 
-export function isSensitiveParameter(parameter: ToolParameter) {
+export function isSensitiveParameter(parameter: AssetParameter) {
   const value = metadata(parameter).sensitive
   return value === true || String(value).toLowerCase() === 'true'
 }
 
-export function invocationEditorShape(parameters: readonly ToolParameter[] | null | undefined): InvocationEditorShape {
+export function invocationEditorShape(parameters: readonly AssetParameter[] | null | undefined): InvocationEditorShape {
   const roots = logicalInvocationParameters(parameters)
   const single = roots.length === 1 && isObject(roots[0]) && Boolean(roots[0].children?.length)
   return single
@@ -113,20 +113,6 @@ export function contextIsExecutable(context: BusinessMethodInvocationContext | n
 
 export function requiresSideEffectConfirmation(sideEffect: string | null | undefined) {
   return !['NONE', 'READ', 'READ_ONLY'].includes(String(sideEffect || '').trim().toUpperCase())
-}
-
-export function sideEffectLabel(sideEffect: string | null | undefined) {
-  return ({
-    NONE: '无副作用', READ: '只读', READ_ONLY: '只读', IDEMPOTENT_WRITE: '幂等写入',
-    WRITE: '写入', IRREVERSIBLE: '不可逆操作',
-  } as Record<string, string>)[String(sideEffect || '').trim().toUpperCase()] || '副作用未声明'
-}
-
-export function sideEffectTone(sideEffect: string | null | undefined): 'success' | 'warning' | 'danger' | 'neutral' {
-  const normalized = String(sideEffect || '').trim().toUpperCase()
-  if (['NONE', 'READ', 'READ_ONLY'].includes(normalized)) return 'success'
-  if (normalized === 'IRREVERSIBLE') return 'danger'
-  return normalized ? 'warning' : 'neutral'
 }
 
 function lifecycleIsValid(status: string, stage: string, terminal: unknown) {
@@ -217,7 +203,7 @@ function maskedValue(value: unknown): unknown {
   return Object.fromEntries(Object.entries(object).map(([key, entry]) => [key, maskedValue(entry)]))
 }
 
-function maskByParameters(value: unknown, parameters: readonly ToolParameter[]): unknown {
+function maskByParameters(value: unknown, parameters: readonly AssetParameter[]): unknown {
   const object = asRecord(value)
   if (!object) return value
   const result = { ...object }
@@ -239,7 +225,7 @@ function maskByParameters(value: unknown, parameters: readonly ToolParameter[]):
   return result
 }
 
-export function containsSensitiveParameter(parameters: readonly ToolParameter[] | null | undefined) {
+export function containsSensitiveParameter(parameters: readonly AssetParameter[] | null | undefined) {
   return logicalInvocationParameters(parameters).some(function hasSensitive(parameter) {
     return isSensitiveParameter(parameter) || Boolean(parameter.children?.some(hasSensitive))
   })
@@ -248,7 +234,7 @@ export function containsSensitiveParameter(parameters: readonly ToolParameter[] 
 /** Keeps raw input in memory and presents a separate masked projection when values are hidden. */
 export function maskInvocationInput(
   input: Record<string, unknown>,
-  parameters: readonly ToolParameter[] | null | undefined,
+  parameters: readonly AssetParameter[] | null | undefined,
 ): Record<string, unknown> {
   const roots = logicalInvocationParameters(parameters)
   const root = roots[0]

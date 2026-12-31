@@ -51,6 +51,12 @@ public final class EmbedPageObservation {
         text("pageDescription", description, 500);
     }
 
+    /** Only a current, active directory entry matched to the signed embed session may supply this key. */
+    public void describeBoundPage(String key, String name, String module, String description) {
+        text("boundPageKey", key, 192);
+        describePage(name, module, description);
+    }
+
     private void items(String key, JsonNode values, int max, int limit) {
         if (!values.isArray()) return;
         var items = new ArrayList<String>();

@@ -15,7 +15,7 @@ describe('SDK workflow method contracts in Studio', () => {
 
   it.each([
     ['SDK', undefined, 'SDK'],
-    [undefined, legacy, 'SDK'],
+    [undefined, legacy, 'CANVAS'],
     ['USER', legacy, 'CANVAS'],
     [undefined, 'invalid', 'CANVAS'],
   ] as const)('projects authority %s and metadata %s to %s', (authority, extraJson, expected) => {

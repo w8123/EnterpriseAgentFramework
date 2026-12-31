@@ -28,9 +28,7 @@ function clamp(value: number, min: number, max: number) {
 }
 
 function toInt(value: unknown): number | null {
-  const num = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(num)) return null
-  return Math.round(num)
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
 }
 
 /** 限制矩形在列边界内，并应用 Widget min/max 尺寸。 */
@@ -203,7 +201,7 @@ function parseInstance(value: unknown): DashboardWidgetInstance | null {
 export function parseLayoutDocument(value: unknown): LayoutParseResult {
   if (!value || typeof value !== 'object') return { ok: false, reason: '布局根节点不是对象' }
   const candidate = value as Record<string, unknown>
-  if (candidate.schemaVersion !== 1 && candidate.schemaVersion !== DASHBOARD_LAYOUT_SCHEMA_VERSION) {
+  if (candidate.schemaVersion !== DASHBOARD_LAYOUT_SCHEMA_VERSION) {
     return { ok: false, reason: `未知布局 schemaVersion: ${String(candidate.schemaVersion)}` }
   }
   if (candidate.mode !== 'CONSOLE') return { ok: false, reason: '布局 mode 不受支持' }

@@ -30,12 +30,12 @@ class ScanEntryReconcileBrowserLauncherTest {
             fixture.start();
             var surface = fixture.prepareMultiSourceBrowserSurface();
             assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
-            fixture.selectMultiSourceOpenApi();
+            fixture.observeStarterReport();
             assertEquals(200, fixture.multiSourcePublicRequest("POST", "/api/scan-projects/41/rescan", Map.of()).statusCode());
             var before = fixture.readOnlySourceSnapshot();
-            assertEquals(2, before.get("capability_scan_project_tool").size());
-            assertTrue(before.get("capability_scan_project_tool").stream()
-                    .allMatch(row -> row.get("global_tool_definition_id") == null));
+            assertTrue(before.get("capability_scan_project_tool").isEmpty());
+            int activeSources = fixture.multiSourceDetail().summary().activeSourceCount();
+            assertEquals(2, activeSources);
             Map<String, Object> state = new LinkedHashMap<>();
             state.put("status", "READY_FOR_READ_ONLY_RECONCILE");
             state.put("controlOrigin", surface.controlOrigin());
@@ -48,7 +48,8 @@ class ScanEntryReconcileBrowserLauncherTest {
             assertEquals(0, fixture.retiredEntryRequestCount());
             state.remove("authStatePath");
             state.put("status", "READ_ONLY_RECONCILE_VERIFIED");
-            state.put("sourceRows", 2);
+            assertEquals(activeSources, fixture.multiSourceDetail().summary().activeSourceCount());
+            state.put("sourceRows", activeSources);
             state.put("unchangedTables", before.size());
             state.put("toolProjectionCount", before.get("capability_tool_definition").size());
             state.put("consoleLedgerCount", before.get("runtime_console_capability_invocation").size());

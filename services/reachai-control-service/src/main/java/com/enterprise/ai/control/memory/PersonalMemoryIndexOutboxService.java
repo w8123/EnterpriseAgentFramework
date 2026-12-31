@@ -3,6 +3,7 @@ package com.enterprise.ai.control.memory;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
@@ -19,10 +20,31 @@ public class PersonalMemoryIndexOutboxService {
 
     private final PersonalMemoryOutboxMapper mapper;
     private final ObjectMapper objectMapper;
+    private final boolean outboxEnabled;
 
-    public PersonalMemoryIndexOutboxService(PersonalMemoryOutboxMapper mapper, ObjectMapper objectMapper) {
+    @Value("${reachai.context.personal-memory.outbox-projects:}")
+    private String outboxProjects;
+
+    boolean acceptsProject(String project) {
+        if (!outboxEnabled) return false;
+        if (outboxProjects == null || outboxProjects.isBlank()) return true;
+        return project != null && java.util.Arrays.stream(outboxProjects.split(","))
+                .map(String::trim).anyMatch(project::equals);
+    }
+
+    static String projectionProject(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory) {
+        if (memory.getProjectCode() != null) return memory.getProjectCode();
+        return principal.ownerDomain().startsWith("BUSINESS:")
+                ? principal.ownerDomain().substring("BUSINESS:".length()) : null;
+    }
+
+    public PersonalMemoryIndexOutboxService(
+            PersonalMemoryOutboxMapper mapper,
+            ObjectMapper objectMapper,
+            @Value("${reachai.context.personal-memory.outbox-enabled:false}") boolean outboxEnabled) {
         this.mapper = mapper;
         this.objectMapper = objectMapper;
+        this.outboxEnabled = outboxEnabled;
     }
 
     /** Delivery state of the delete events one cross-domain erasure request enqueued. */
@@ -31,7 +53,16 @@ public class PersonalMemoryIndexOutboxService {
     }
 
     public void enqueueUpsert(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory) {
+        if (!acceptsProject(projectionProject(principal, memory))) {
+            return;
+        }
         Map<String, Object> payload = base(principal, memory.getId());
+        if (memory.getRevisionKey() == null || memory.getRevisionKey().isBlank()
+                || memory.getScopeKey() == null || memory.getScopeKey().isBlank()) {
+            throw new IllegalArgumentException("memory projection requires scope and revision");
+        }
+        payload.put("scopeKey", memory.getScopeKey());
+        payload.put("revisionKey", memory.getRevisionKey());
         payload.put("type", memory.getMemoryType());
         payload.put("title", memory.getTitle());
         payload.put("content", memory.getContent());
@@ -43,19 +74,21 @@ public class PersonalMemoryIndexOutboxService {
     }
 
     public long enqueueDelete(PersonalMemoryPrincipal principal, Long memoryId, String correlationId) {
-        scrubHistoricalPayloads(memoryId);
+        // Pausing new projection writes cannot strand previously delivered or in-flight content.
+        int historical = scrubHistoricalPayloads(memoryId);
+        if (!outboxEnabled && historical == 0) return 0L;
         return enqueue(memoryId, DELETE, base(principal, memoryId), correlationId);
     }
 
-    private void scrubHistoricalPayloads(Long memoryId) {
-        if (memoryId == null) return;
+    private int scrubHistoricalPayloads(Long memoryId) {
+        if (memoryId == null) return 0;
         LocalDateTime now = LocalDateTime.now();
         String payload = erasureReceipt(objectMapper);
         // PENDING/PUBLISHING/DEAD copies are no longer deliverable once the canonical item is
         // erased. SUPERSEDED prevents a scrubbed receipt from being retried as an index event.
         // A copy already in memory may still finish on the wire; the new DELETE event receives a
         // larger sourceVersion and remains authoritative in Knowledge.
-        mapper.scrubAndSupersedePersonalMemory(String.valueOf(memoryId), payload, now);
+        return mapper.scrubAndSupersedePersonalMemory(String.valueOf(memoryId), payload, now);
     }
 
     static String erasureReceipt(ObjectMapper objectMapper) {
@@ -75,9 +108,7 @@ public class PersonalMemoryIndexOutboxService {
         payload.put("memoryId", memoryId);
         payload.put("tenantId", principal.tenantId());
         payload.put("runtimeUserId", principal.runtimeUserId());
-        if (!PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(principal.ownerDomain())) {
-            payload.put("ownerDomain", principal.ownerDomain());
-        }
+        payload.put("ownerDomain", principal.ownerDomain());
         return payload;
     }
 

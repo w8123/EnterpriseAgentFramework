@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.skillmarket;
 
+import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.control.agentskill.AgentSkillCatalogService;
 import com.enterprise.ai.control.agentskill.AgentSkillContracts.ImportCommand;
@@ -30,7 +31,16 @@ public class SkillMarketImportWriter {
     public MarketImportResult importSelected(byte[] archive,
                                              ImportCommand command,
                                              OriginDraft origin) {
-        ImportResult imported = catalogService.importPackage(archive, command);
+        return recordImport(catalogService.importPackage(archive, command), origin);
+    }
+
+    @Transactional
+    public MarketImportResult importIndependent(byte[] archive, ImportCommand command, OriginDraft origin,
+                                                 PlatformAuthenticatedSession actor) {
+        return recordImport(catalogService.importIndependent(archive, command, actor, null, false), origin);
+    }
+
+    private MarketImportResult recordImport(ImportResult imported, OriginDraft origin) {
         String fingerprint = fingerprint(origin, imported);
         SkillMarketImportEntity entity = importMapper.selectOne(
                 Wrappers.<SkillMarketImportEntity>lambdaQuery()

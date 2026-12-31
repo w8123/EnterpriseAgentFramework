@@ -36,7 +36,7 @@ class EmployeePortalAssistantControllerTest {
         String portal = openPortal(new ChatGrant("default", "yudao-erp", "yudao-erp", "agent-erp",
                 "1", "g-1", "张三", List.of("erp_user"), Map.of("dept", "sales")));
 
-        var response = controller.token("Bearer " + portal, new AssistantTokenRequest("page-abc"),
+        var response = controller.token("Bearer " + portal, new AssistantTokenRequest("page-abc", null),
                 new MockHttpServletRequest());
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
@@ -44,6 +44,7 @@ class EmployeePortalAssistantControllerTest {
         assertEquals("agent-erp", body.agentId());
         assertTrue(body.expiresIn() > 0 && body.expiresIn() <= 600);
         PlatformEmbedTokenClaims claims = tokenService.verify(body.token());
+        org.junit.jupiter.api.Assertions.assertTrue(claims.isEmployeePortal());
         assertEquals("yudao-erp", claims.getProjectCode());
         assertEquals("agent-erp", claims.getAgentId());
         assertEquals("1", claims.getExternalUserId());
@@ -57,12 +58,12 @@ class EmployeePortalAssistantControllerTest {
 
     @Test
     void refusesWithoutAPortalSessionOrChatGrant() {
-        var noSession = controller.token("Bearer nope", new AssistantTokenRequest("page-abc"),
+        var noSession = controller.token("Bearer nope", new AssistantTokenRequest("page-abc", null),
                 new MockHttpServletRequest());
         assertEquals(HttpStatus.UNAUTHORIZED, noSession.getStatusCode());
 
         String withoutChat = openPortal(null);
-        var noGrant = controller.token("Bearer " + withoutChat, new AssistantTokenRequest("page-abc"),
+        var noGrant = controller.token("Bearer " + withoutChat, new AssistantTokenRequest("page-abc", null),
                 new MockHttpServletRequest());
         assertEquals(HttpStatus.CONFLICT, noGrant.getStatusCode());
     }
@@ -73,7 +74,7 @@ class EmployeePortalAssistantControllerTest {
                 "1", null, null, null, null));
 
         assertEquals(HttpStatus.BAD_REQUEST, controller.token("Bearer " + portal,
-                new AssistantTokenRequest("bad id with spaces"), new MockHttpServletRequest()).getStatusCode());
+                new AssistantTokenRequest("bad id with spaces", null), new MockHttpServletRequest()).getStatusCode());
         assertEquals(HttpStatus.BAD_REQUEST, controller.token("Bearer " + portal, null,
                 new MockHttpServletRequest()).getStatusCode());
     }
@@ -89,7 +90,7 @@ class EmployeePortalAssistantControllerTest {
                 null, List.of(), Map.of(), "a".repeat(32), expires);
         var owner = new EmployeeOwner("default", 7L, "yudao-erp", "yudao-erp", "1", "name", List.of());
         String portal = boundSessions.redeem(boundSessions.issueTicket(owner, grant).value()).orElseThrow().value();
-        var response = boundController.token("Bearer " + portal, new AssistantTokenRequest("page-abc"),
+        var response = boundController.token("Bearer " + portal, new AssistantTokenRequest("page-abc", null),
                 new MockHttpServletRequest());
         assertEquals(HttpStatus.OK, response.getStatusCode());
         String token = response.getBody().getData().token();

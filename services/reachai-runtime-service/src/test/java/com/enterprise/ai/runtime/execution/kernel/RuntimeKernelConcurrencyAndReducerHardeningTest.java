@@ -183,7 +183,7 @@ class RuntimeKernelConcurrencyAndReducerHardeningTest {
     }
 
     @Test
-    void runAllCancelsInFlightAndQueuedTasksWhenFirstTaskFailsOrCallerInterrupted() throws Exception {
+    void runAllCancelsInFlightAndQueuedTasksWhenFirstTaskFails() throws Exception {
         RuntimeConcurrentNodeRunner runner = new RuntimeConcurrentNodeRunner(List.of());
         CountDownLatch secondStarted = new CountDownLatch(1);
         CountDownLatch secondInterrupted = new CountDownLatch(1);
@@ -211,8 +211,41 @@ class RuntimeKernelConcurrencyAndReducerHardeningTest {
         );
 
         assertThrows(IllegalArgumentException.class, () -> runner.runAll(tasks, 2));
+        assertFalse(thirdExecuted.get());
         assertTrue(secondInterrupted.await(2, TimeUnit.SECONDS),
                 "Sibling worker task must be cancelled/interrupted in runAll finally block");
+    }
+
+    @Test
+    void interruptedCallerCancelsActiveWorkersAndSkipsQueuedTasks() throws Exception {
+        var runner = new RuntimeConcurrentNodeRunner(List.of());
+        var started = new CountDownLatch(2);
+        var stopped = new CountDownLatch(2);
+        var cancelled = new AtomicBoolean();
+        var extra = new AtomicBoolean();
+        Callable<String> wait = () -> {
+            started.countDown();
+            try {
+                Thread.sleep(5000);
+                return "unexpected";
+            } finally {
+                stopped.countDown();
+            }
+        };
+        var caller = new Thread(() -> {
+            try {
+                runner.runAll(List.of(wait, wait, () -> { extra.set(true); return "extra"; }), 2);
+            } catch (IllegalStateException error) {
+                cancelled.set("RUNTIME_GRAPH_CANCELLED".equals(error.getMessage()) && Thread.currentThread().isInterrupted());
+            }
+        });
+        caller.start();
+        assertTrue(started.await(3, TimeUnit.SECONDS));
+        caller.interrupt();
+        caller.join(3000);
+        assertTrue(cancelled.get());
+        assertTrue(stopped.await(2, TimeUnit.SECONDS));
+        assertFalse(extra.get());
     }
 
     @Test

@@ -48,9 +48,8 @@ final class RuntimeGraphEdgeRouter {
     }
 
     static String resultRoute(RuntimeGraphSpecExecutionResult nodeResult) {
-        if (nodeResult == null || nodeResult.metadata() == null) return null;
+        if (nodeResult == null) return null;
         Object value = nodeResult.metadata().get("route");
-        if (value == null) value = nodeResult.metadata().get("lastRoute");
         return text(value);
     }
 

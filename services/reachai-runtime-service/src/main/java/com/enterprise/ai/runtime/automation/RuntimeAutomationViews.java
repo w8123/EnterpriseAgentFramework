@@ -20,28 +20,6 @@ public final class RuntimeAutomationViews {
             WebhookConfigCommand webhook,
             Boolean reauthorize,
             Long draftVersionId) {
-        public UpsertCommand(String name, String description, String tenantId, Long projectId,
-                             String projectCode, Long expectedRevision, Boolean activate,
-                             TargetCommand target, ScheduleCommand schedule, ExecutionPolicyCommand executionPolicy,
-                             Map<String, Object> input, WebhookConfigCommand webhook) {
-            this(name, description, tenantId, projectId, projectCode, expectedRevision, activate,
-                    target, schedule, executionPolicy, input, webhook, null, null);
-        }
-        public UpsertCommand(
-                String name,
-                String description,
-                String tenantId,
-                Long projectId,
-                String projectCode,
-                Long expectedRevision,
-                Boolean activate,
-                TargetCommand target,
-                ScheduleCommand schedule,
-                ExecutionPolicyCommand executionPolicy,
-                Map<String, Object> input) {
-            this(name, description, tenantId, projectId, projectCode, expectedRevision, activate,
-                    target, schedule, executionPolicy, input, null);
-        }
     }
 
     public record WebhookConfigCommand(
@@ -84,12 +62,6 @@ public final class RuntimeAutomationViews {
             Integer initialBackoffSeconds,
             Integer maxBackoffSeconds,
             Boolean requireEmployee) {
-        public ExecutionPolicyCommand(String concurrencyPolicy, Integer maxConcurrentRuns,
-                                      Integer timeoutSeconds, Integer maxAttempts,
-                                      Integer initialBackoffSeconds, Integer maxBackoffSeconds) {
-            this(concurrencyPolicy, maxConcurrentRuns, timeoutSeconds, maxAttempts,
-                    initialBackoffSeconds, maxBackoffSeconds, null);
-        }
     }
 
     public record AutomationSummaryView(
@@ -112,7 +84,7 @@ public final class RuntimeAutomationViews {
             String updatedAt,
             String targetName, String targetVersion, String authorizedBy, boolean requireEmployee,
             Long draftVersionId, String lastStatus, String lastRunAt, String syncStatus,
-            int pendingCount, int runningCount, int reviewCount, boolean needsAttention) {
+            int pendingCount, int runningCount, int reviewCount, boolean needsAttention, boolean reauthorizationRequired) {
     }
 
     public record Page<T>(List<T> items, long total, int page, int size) {
@@ -137,13 +109,6 @@ public final class RuntimeAutomationViews {
             String draftName,
             String draftDescription,
             AutomationVersionView draftVersion) {
-        public AutomationDetailView(
-                AutomationSummaryView automation,
-                AutomationVersionView currentVersion,
-                List<AutomationVersionView> versions,
-                List<OccurrenceView> recentOccurrences) {
-            this(automation, currentVersion, versions, recentOccurrences, null, null, null, null);
-        }
     }
 
     public record AutomationVersionView(
@@ -174,39 +139,10 @@ public final class RuntimeAutomationViews {
             String createdAt,
             WebhookConfigView webhook,
             String authorizedBy, boolean requireEmployee) {
-        public AutomationVersionView(
-                Long id,
-                int versionNo,
-                String targetType,
-                String targetId,
-                Long targetVersionId,
-                Map<String, Object> targetSnapshot,
-                String triggerType,
-                String cronExpression,
-                String fireAt,
-                String timeZone,
-                String misfirePolicy,
-                int misfireGraceSeconds,
-                int maxCatchUp,
-                String concurrencyPolicy,
-                int maxConcurrentRuns,
-                int timeoutSeconds,
-                int maxAttempts,
-                int initialBackoffSeconds,
-                int maxBackoffSeconds,
-                Map<String, Object> input,
-                String principalType,
-                String principalId,
-                String fingerprintSha256,
-                String createdBy,
-                String createdAt) {
-            this(id, versionNo, targetType, targetId, targetVersionId, targetSnapshot, triggerType,
-                    cronExpression, fireAt, timeZone, misfirePolicy, misfireGraceSeconds, maxCatchUp,
-                    concurrencyPolicy, maxConcurrentRuns, timeoutSeconds, maxAttempts, initialBackoffSeconds,
-                    maxBackoffSeconds, input, principalType, principalId, fingerprintSha256, createdBy,
-                    createdAt, null, createdBy, false);
-        }
     }
+
+    public record ReportDeliveryView(String id, String status, String channel, String recipient,
+                                     int attempts, boolean retryAllowed) {}
 
     public record OccurrenceView(
             Long id,
@@ -226,7 +162,8 @@ public final class RuntimeAutomationViews {
             String startedAt,
             String completedAt,
             String createdAt,
-            List<AttemptView> attempts, boolean retryAllowed, String reviewedBy, String reviewNote) {
+            List<AttemptView> attempts, boolean retryAllowed, String reviewedBy, String reviewNote,
+            List<ReportDeliveryView> deliveries) {
     }
 
     public record AttemptView(

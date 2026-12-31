@@ -11,7 +11,7 @@ import {
 } from '@/views/registry/projectBackground'
 import { ElMessage } from 'element-plus'
 import type { ScanProject, ScanProjectUpsertRequest } from '@/types/scanProject'
-import type { RegistryEnrollmentToken, RegistryProjectRegisterRequest, RegistrySdkLanguage } from '@/types/registry'
+import type { RegistryEnrollmentToken, RegistryEnrollmentRequest, RegistrySdkLanguage } from '@/types/registry'
 
 const mocks = vi.hoisted(() => ({
   getScanProjects: vi.fn(),
@@ -20,12 +20,23 @@ const mocks = vi.hoisted(() => ({
   getSdkArtifactManifest: vi.fn(),
   issueRegistryEnrollment: vi.fn(),
   push: vi.fn(),
+  query: {} as Record<string, string>,
   copy: vi.fn(),
   projectStore: undefined as any,
+  sessionUser: {
+    value: {
+      userId: 1,
+      username: 'admin',
+      displayName: 'Admin',
+      roles: ['PLATFORM_ADMIN'],
+      permissions: ['*'],
+      permissionGrants: [{ permissionCode: '*', scopeType: 'GLOBAL', scopeValue: '*' }],
+    } as any,
+  },
 }))
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: mocks.push }),
+  useRouter: () => ({ push: mocks.push, currentRoute: { value: { query: mocks.query } } }),
 }))
 
 vi.mock('@/api/scanProject', () => ({
@@ -55,7 +66,7 @@ vi.mock('@/composables/useTheme', () => ({
   useTheme: () => ({ theme: 'light' }),
 }))
 
-vi.mock('@/auth/usePlatformCan', () => ({ usePlatformCan: () => ({ can: () => true }) }))
+vi.mock('@/auth/platformSession', () => ({ platformSessionUser: mocks.sessionUser }))
 
 vi.mock('@/composables/useCollapsiblePageHeader', () => ({
   useCollapsiblePageHeader: () => ({
@@ -71,7 +82,7 @@ function createProject(id: number, projectCode: string): ScanProject {
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }
@@ -122,11 +133,29 @@ function mountProjectList() {
 describe('RegistryProjectList project catalog boundary', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.query = {}
     mocks.projectStore = {
       projects: [createProject(1, 'project-a'), createProject(2, 'project-b')],
       currentProjectId: 1,
     }
+    mocks.sessionUser.value = {
+      userId: 1,
+      username: 'admin',
+      displayName: 'Admin',
+      roles: ['PLATFORM_ADMIN'],
+      permissions: ['*'],
+      permissionGrants: [{ permissionCode: '*', scopeType: 'GLOBAL', scopeValue: '*' }],
+    }
     mocks.getScanProjects.mockResolvedValue({ data: [createProject(1, 'project-a')] })
+  })
+
+  it('does not offer market integration through project selection', async () => {
+    mocks.query = { pickApiMarket: 'integrations' }
+    const wrapper = mountProjectList()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('API 市场')
+    expect(mocks.push).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('keeps server-filtered page results local and does not overwrite the global catalog', async () => {
@@ -180,10 +209,27 @@ describe('RegistryProjectList project catalog boundary', () => {
     expect(mocks.projectStore.currentProjectId).toBe(currentProjectIdBeforeFailure)
     wrapper.unmount()
   })
+
+  it('requires global platform:write grant for creating new projects rather than project-only write', async () => {
+    mocks.sessionUser.value = {
+      userId: 2,
+      username: 'dev',
+      displayName: 'Dev',
+      roles: ['PROJECT_DEVELOPER'],
+      permissions: ['platform:read', 'platform:write'],
+      permissionGrants: [
+        { permissionCode: 'platform:write', scopeType: 'PROJECT', scopeValue: 'project-a' },
+      ],
+    }
+    const wrapper = mountProjectList()
+    await flushPromises()
+    expect(wrapper.find('header').findAllComponents({ name: 'LiquidGlassButton' })).toHaveLength(0)
+    wrapper.unmount()
+  })
 })
 
 interface EnrollmentState {
-  sdkForm: RegistryProjectRegisterRequest & { sdkLanguage: RegistrySdkLanguage; projectBackground: string }
+  sdkForm: RegistryEnrollmentRequest & { name: string; baseUrl: string; sdkLanguage: RegistrySdkLanguage; projectBackground: string }
   scanForm: ScanProjectUpsertRequest
   projects: ScanProject[]
   saving: boolean
@@ -194,13 +240,13 @@ interface EnrollmentState {
   enrollmentDialogMode: 'ai' | 'manual'
   enrollmentRegistered: boolean
   issuedEnrollment: RegistryEnrollmentToken | null
-  enrollmentProject: RegistryProjectRegisterRequest | null
+  enrollmentProject: RegistryEnrollmentRequest | null
   enrollmentLanguage: RegistrySdkLanguage
   enrollmentTokenVisible: boolean
   enrollmentSnippet: string
   enrollmentError: string
   retryEnrollmentError: string
-  openAccessDialog: (target?: 'ai' | 'sdk' | 'scan') => void
+  openAccessDialog: () => void
   switchAccessDialogMode: (mode: 'ai' | 'manual', tab?: 'sdk' | 'scan') => void
   saveSdkProject: () => Promise<void>
   saveScanProject: () => Promise<void>
@@ -232,6 +278,14 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.sessionUser.value = {
+      userId: 1,
+      username: 'admin',
+      displayName: 'Admin',
+      roles: ['PLATFORM_ADMIN'],
+      permissions: ['*'],
+      permissionGrants: [{ permissionCode: '*', scopeType: 'GLOBAL', scopeValue: '*' }],
+    }
     mocks.getScanProjects.mockResolvedValue({ data: [] })
     mocks.issueRegistryEnrollment.mockResolvedValue({ data: enrollment })
     mocks.getSdkArtifactManifest.mockResolvedValue({
@@ -247,7 +301,8 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
   function prepareForm() {
     const wrapper = mountProjectList()
     const state = wrapper.vm as unknown as EnrollmentState
-    state.openAccessDialog('sdk')
+    state.openAccessDialog()
+    state.switchAccessDialogMode('manual', 'sdk')
     Object.assign(state.sdkForm, {
       projectCode: ' bzjs21 ',
       name: ' 班组建设21 ',
@@ -289,6 +344,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
       'base-url: "http://127.0.0.1:8080"',
       'context-path: "/teams"',
       'scan-mode: ANNOTATED_ONLY',
+      'sync-on-startup: false',
     ]) expect(state.enrollmentSnippet).toContain(line)
     expect(state.accessDialogVisible).toBe(false)
     expect(state.enrollmentDialogVisible).toBe(true)
@@ -372,7 +428,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
     const handoffPanel = enrollmentDialog.findComponent(AiHandoffPanel)
     expect(handoffPanel.exists()).toBe(true)
-    expect(handoffPanel.props('scenario')).toBe('project-workbench-onboarding')
+    expect(handoffPanel.props('scenario')).toBe('project-onboarding')
     expect(handoffPanel.props('active')).toBe(true)
     expect(handoffPanel.props('context')).toEqual({ projectCode: 'bzjs21' })
     expect(enrollmentDialog.find('[data-testid="enrollment-switch-manual"]').exists()).toBe(true)
@@ -403,6 +459,8 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     await flushPromises()
 
     expect(state.statusLabel(state.projects[0])).toBe('已注册')
+    expect(state.statusLabel({ ...registered, projectKind: 'REGISTERED', sdkRegistrationStatus: null,
+      registryStatusSummary: 'REGISTERED' })).toBe('注册状态未知')
     state.goDetail(state.projects[0])
     expect(mocks.push).toHaveBeenCalledWith('/registry/projects/bzjs21')
     expect(state.enrollmentDialogVisible).toBe(false)
@@ -458,7 +516,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     const headerActions = wrapper.find('header').findAllComponents({ name: 'LiquidGlassButton' })
     expect(headerActions).toHaveLength(1)
 
-    state.openAccessDialog('ai')
+    state.openAccessDialog()
     await flushPromises()
 
     const accessDialog = wrapper.findAllComponents({ name: 'AppDialog' })[0]
@@ -489,7 +547,7 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
     const enrollmentDialog = wrapper.findAllComponents({ name: 'AppDialog' })[1]
     const enrollmentHandoff = enrollmentDialog.findComponent(AiHandoffPanel)
     expect(enrollmentHandoff.exists()).toBe(true)
-    expect(enrollmentHandoff.props('scenario')).toBe('project-workbench-onboarding')
+    expect(enrollmentHandoff.props('scenario')).toBe('project-onboarding')
     expect(enrollmentHandoff.props('context')).toEqual({ projectCode: 'bzjs21' })
 
     state.enrollmentDialogMode = 'manual'
@@ -518,7 +576,8 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
 
     // Reject >3000 UTF-16 code units on SDK creation
     mocks.issueRegistryEnrollment.mockClear()
-    state.openAccessDialog('sdk')
+    state.openAccessDialog()
+    state.switchAccessDialogMode('manual', 'sdk')
     Object.assign(state.sdkForm, {
       projectCode: 'over-limit',
       name: '超长项目',
@@ -531,7 +590,8 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
 
     // OpenAPI creation: omit blank projectBackground
     mocks.createScanProject.mockResolvedValue({ data: createProject(30, 'legacy-crm') })
-    state.openAccessDialog('scan')
+    state.openAccessDialog()
+    state.switchAccessDialogMode('manual', 'scan')
     Object.assign(state.scanForm, {
       name: 'Legacy CRM',
       projectCode: 'legacy-crm',
@@ -546,7 +606,9 @@ describe('RegistryProjectList SDK enrollment handoff', () => {
 
     // OpenAPI creation: include non-blank projectBackground
     mocks.createScanProject.mockClear()
-    state.openAccessDialog('scan')
+    state.openAccessDialog()
+    expect(state.scanForm).toMatchObject({ specFile: '', specContent: '', projectBackground: '' })
+    state.switchAccessDialogMode('manual', 'scan')
     Object.assign(state.scanForm, {
       name: 'Legacy CRM 2',
       projectCode: 'legacy-crm-2',

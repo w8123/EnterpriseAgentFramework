@@ -74,8 +74,9 @@ class SupervisorWorkflowCancellationTest {
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), config(false), List.of(tool),
-                        Map.of("message", "查询", "sessionId", "s-pre", "projectCode", "qmssmp"),
-                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation));
+                        Map.of("message", "查询", "sessionId", "s-pre", "projectCode", "demoqa"),
+                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertFalse(result.success());
         assertEquals("SUPERVISOR_CANCELLED", result.code());
@@ -109,8 +110,9 @@ class SupervisorWorkflowCancellationTest {
         Thread runner = new Thread(() -> resultRef.set(adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), config(false), List.of(tool),
-                        Map.of("message", "查询班组", "sessionId", "s-mid", "projectCode", "qmssmp"),
-                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation))));
+                        Map.of("message", "查询班组", "sessionId", "s-mid", "projectCode", "demoqa"),
+                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null))));
         runner.start();
         assertTrue(inWorkflow.await(5, TimeUnit.SECONDS));
         cancellation.cancel();
@@ -152,8 +154,9 @@ class SupervisorWorkflowCancellationTest {
         Thread runner = new Thread(() -> adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), config(true), List.of(teamTool, ownerTool),
-                        Map.of("message", "并行查询", "sessionId", "s-par", "projectCode", "qmssmp"),
-                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation)));
+                        Map.of("message", "并行查询", "sessionId", "s-par", "projectCode", "demoqa"),
+                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null)));
         runner.start();
         assertTrue(bothStarted.await(5, TimeUnit.SECONDS), "both parallel workflows should start");
         cancellation.cancel();
@@ -176,8 +179,9 @@ class SupervisorWorkflowCancellationTest {
         SupervisorRuntimeAdapter.SupervisorResult result = adapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         agent(), config(false), List.of(tool),
-                        Map.of("message", "查询", "sessionId", "s-done", "projectCode", "qmssmp"),
-                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation));
+                        Map.of("message", "查询", "sessionId", "s-done", "projectCode", "demoqa"),
+                        null, RuntimeAgentExecutionEventSink.NOOP, cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertTrue(result.success());
         org.mockito.Mockito.verify(memory).recordTurn(
@@ -238,7 +242,8 @@ class SupervisorWorkflowCancellationTest {
             result = adapter(model).execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                     agent(), config, List.of(tool), Map.of("message", "query", "sessionId", "s-timeout"),
                     null, RuntimeAgentExecutionEventSink.NOOP, cancellation,
-                    WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "qmssmp", "user-a")));
+                    WorkflowExecutionIdentity.fromAgent("tenant-a", 7L, "demoqa", "user-a"),
+                List.of(), null, List.of(), List.of(), null, null, null, null));
         } finally {
             releaseGraph.countDown();
             awaitWorkflowReturn(graphThread.get());
@@ -300,7 +305,8 @@ class SupervisorWorkflowCancellationTest {
             result = adapter(model).execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                     agent(), config(false).toBuilder().workflowTimeoutMs(1_000).build(), List.of(tool),
                     Map.of("message", "query", "sessionId", "s-retry"), null,
-                    RuntimeAgentExecutionEventSink.NOOP, new RuntimeAgentExecutionCancellation()));
+                    RuntimeAgentExecutionEventSink.NOOP, new RuntimeAgentExecutionCancellation(),
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
         } finally {
             releaseFirstGraph.countDown();
             awaitWorkflowReturn(firstThread.get());
@@ -360,7 +366,8 @@ class SupervisorWorkflowCancellationTest {
             result = adapter(model).execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                     agent(), config(false).toBuilder().workflowTimeoutMs(1_000).build(), List.of(tool),
                     Map.of("message", "query", "sessionId", "s-phase-order"), null, sink,
-                    new RuntimeAgentExecutionCancellation()));
+                    new RuntimeAgentExecutionCancellation(),
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
         } finally {
             releaseStarted.countDown();
             awaitWorkflowReturn(phaseThread.get());
@@ -390,7 +397,7 @@ class SupervisorWorkflowCancellationTest {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
             boolean running = java.util.Arrays.stream(thread.getStackTrace()).anyMatch(frame ->
-                    frame.getClassName().equals(AgentScopeSupervisorRuntimeAdapter.class.getName() + "$RunState")
+                    frame.getClassName().equals(SupervisorWorkflowToolRunner.class.getName())
                             && frame.getMethodName().equals("runWorkflow"));
             if (!running) return;
             java.util.concurrent.locks.LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(5));
@@ -488,17 +495,18 @@ class SupervisorWorkflowCancellationTest {
     private AgentScopeSupervisorRuntimeAdapter adapterWithMemory(RuntimeModelServiceClient modelClient,
                                                                  RuntimeSessionMemoryService memory) {
         SupervisorExecutionTraceService.TraceHandle handle =
-                new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-1", 1L, LocalDateTime.now());
-        when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
+                new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-1", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("demoqa", "tenant-a", "demoqa", "AGENTSCOPE"));
         when(traceService.begin(any(), any(), any(), any(), any())).thenReturn(handle);
-        when(traceService.beginOrResume(any(), any(), any(), any())).thenReturn(handle);
         when(traceService.beginOrResume(any(), any(), any(), any(), any())).thenReturn(handle);
         SupervisorToolPolicyService policy = new SupervisorToolPolicyService(
                 org.mockito.Mockito.mock(com.enterprise.ai.runtime.runops.RuntimeGuardDecisionWriter.class), mock(SupervisorApprovalInteractionService.class), objectMapper);
         var adapter = new AgentScopeSupervisorRuntimeAdapter(
                 modelClient, null, null, new com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionReader(workflowMapper, versionMapper), graphExecutor,
                 interactionSessionService,
-                memory, policy, traceService, objectMapper, null, null);
+                memory, policy, traceService, objectMapper, null, null,
+            new SupervisorMiddlewarePipeline(objectMapper, null),
+            new SupervisorWorkspaceToolbox(objectMapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
@@ -516,7 +524,7 @@ class SupervisorWorkflowCancellationTest {
         version.setWorkflowId(tool.getWorkflowId());
         version.setVersion("1.0.0");
         version.setStatus("ACTIVE");
-        version.setSnapshotJson("{\"defaultModelInstanceId\":null}");
+        version.setSnapshotJson("{\"id\":\"" + version.getWorkflowId() + "\",\"defaultModelInstanceId\":null}");
         version.setGraphSpecSnapshotJson("{\"entryNodeId\":\"a\",\"nodes\":[{\"id\":\"a\",\"type\":\"ANSWER\"}]}");
         when(workflowMapper.selectById(tool.getWorkflowId())).thenReturn(workflow);
         when(versionMapper.selectById(version.getId())).thenReturn(version);
@@ -554,7 +562,7 @@ class SupervisorWorkflowCancellationTest {
 
     private RuntimeAgentView agent() {
         return new RuntimeAgentView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
                 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
     }

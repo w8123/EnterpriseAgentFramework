@@ -5,11 +5,13 @@ import com.enterprise.ai.embedding.EmbeddingService;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.PipelineException;
 import com.enterprise.ai.pipeline.PipelineStep;
+import com.enterprise.ai.pipeline.document.DocumentChunkSource;
 import com.enterprise.ai.repository.KnowledgeBaseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollectionName;
@@ -17,11 +19,7 @@ import static com.enterprise.ai.domain.KnowledgeBaseSettings.requireVectorCollec
 /**
  * 步骤五：文本向量化 — 对所有 chunk 进行批量 Embedding。
  *
- * <p>调用 {@link EmbeddingService#embedBatch(List)} 将文本块转换为向量，
- * 结果写入 {@link PipelineContext#setVectors(List)}。</p>
- *
- * <p>EmbeddingService 是可扩展接口，当前使用通义实现，
- * 可随时切换为 OpenAI、BGE 等模型。</p>
+ * <p>使用知识库绑定的模型实例批量向量化，并将结果写入上下文。</p>
  */
 @Slf4j
 @Component
@@ -44,11 +42,12 @@ public class EmbeddingStep implements PipelineStep {
                 || !Objects.equals(requireVectorCollectionName(kb), context.getVectorCollectionName())) {
             throw new PipelineException(getName(), context.getFileId(), "导入知识库身份已失效");
         }
-        if (kb == null || kb.getEmbeddingModelInstanceId() == null || kb.getEmbeddingModelInstanceId().isBlank()) {
+        if (kb.getEmbeddingModelInstanceId() == null || kb.getEmbeddingModelInstanceId().isBlank()) {
             throw new PipelineException(getName(), context.getFileId(), "embeddingModelInstanceId is required");
         }
 
-        List<List<Float>> vectors = embeddingService.embedBatch(kb.getEmbeddingModelInstanceId(), chunks);
+        List<String> embeddingInputs = buildEmbeddingInputs(chunks, context.getChunkSources());
+        List<List<Float>> vectors = embeddingService.embedBatch(kb.getEmbeddingModelInstanceId(), embeddingInputs);
 
         if (vectors.size() != chunks.size()) {
             throw new PipelineException(getName(), context.getFileId(),
@@ -64,5 +63,35 @@ public class EmbeddingStep implements PipelineStep {
     @Override
     public String getName() {
         return "EMBEDDING";
+    }
+
+    static List<String> buildEmbeddingInputs(List<String> chunks, List<DocumentChunkSource> sources) {
+        if (sources == null || sources.isEmpty()) {
+            return chunks;
+        }
+        List<String> inputs = new ArrayList<>(chunks.size());
+        for (int i = 0; i < chunks.size(); i++) {
+            DocumentChunkSource source = i < sources.size() ? sources.get(i) : null;
+            inputs.add(contextualEmbeddingText(source == null ? null : source.getSectionPath(), chunks.get(i)));
+        }
+        return inputs;
+    }
+
+    /**
+     * Prepends section heading hierarchy to the embedding input (without mutating stored chunk content)
+     * when a sectionPath exists and is not already part of the chunk text.
+     */
+    public static String contextualEmbeddingText(String sectionPath, String content) {
+        if (content == null) {
+            return "";
+        }
+        if (sectionPath == null || sectionPath.isBlank()) {
+            return content;
+        }
+        String trimmedSection = sectionPath.trim();
+        if (content.contains(trimmedSection)) {
+            return content;
+        }
+        return trimmedSection + "\n" + content;
     }
 }

@@ -24,7 +24,7 @@ import java.util.Set;
  */
 public final class TrustedPageActionWorkflowGuard {
     private static final Set<String> ACTION_CONFIG = Set.of("projectCode", "pageKey", "actionKey",
-            "route", "routePattern", "inputMapping", "args", "confirm", "confirmRequired");
+            "routePattern", "inputMapping", "args", "confirm");
     private final ObjectMapper mapper = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     public record TrustedActionDeclaration(Long approvalId, long revision, Long pageId, Long actionId,
@@ -168,10 +168,7 @@ public final class TrustedPageActionWorkflowGuard {
         if (node.getInputs() != null && !node.getInputs().isEmpty()) return false;
         if (!sameLiteral(config.get("pageKey"), d.pageKey()) || !sameLiteral(config.get("actionKey"), d.actionKey())) return false;
         if (config.containsKey("projectCode") && !sameLiteral(config.get("projectCode"), d.projectCode())) return false;
-        if (config.containsKey("route") && !sameLiteral(config.get("route"), d.routePattern())) return false;
         if (config.containsKey("routePattern") && !sameLiteral(config.get("routePattern"), d.routePattern())) return false;
-        if (config.containsKey("route") && config.containsKey("routePattern")
-                && !config.get("route").equals(config.get("routePattern"))) return false;
         if (!(config.get("inputMapping") instanceof Map<?, ?> mapping)) return false;
         if (config.containsKey("args") && (!(config.get("args") instanceof Map<?, ?> args) || !args.isEmpty())) return false;
         JsonNode properties = schema.get("properties");
@@ -183,7 +180,6 @@ public final class TrustedPageActionWorkflowGuard {
                     || !("params." + field).equals(mapping.get(field))) return false;
         }
         if (config.containsKey("confirm") && !(config.get("confirm") instanceof Boolean)) return false;
-        if (config.containsKey("confirmRequired") && !(config.get("confirmRequired") instanceof Boolean)) return false;
         return !dynamicSchema(mapper.valueToTree(node.getInputSchema()))
                 && !dynamicSchema(mapper.valueToTree(node.getOutputSchema()));
     }

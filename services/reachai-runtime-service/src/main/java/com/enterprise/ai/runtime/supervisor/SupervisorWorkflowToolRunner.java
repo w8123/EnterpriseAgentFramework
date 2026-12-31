@@ -16,10 +16,8 @@ import org.springframework.util.StringUtils;
 import reactor.core.publisher.Mono;
 
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.Lock;
 
@@ -34,40 +32,63 @@ final class SupervisorWorkflowToolRunner {
     private SupervisorWorkflowToolRunner() {
     }
 
+    record ToolReceipt(boolean ok, String text) {
+        static ToolReceipt error(String text) { return new ToolReceipt(false, text); }
+        static ToolReceipt text(String text) { return new ToolReceipt(true, text); }
+    }
+
     static Mono<ToolResultBlock> executeWorkflow(SupervisorRunState state, RuntimeAgentWorkflowToolSnapshot tool,
+                                                 RuntimeResolvedWorkflowTarget target, Map<String,Object> args) {
+        return dispatch(state, tool, target, args).map(receipt -> receipt.ok()
+                ? ToolResultBlock.text(receipt.text()) : ToolResultBlock.error(receipt.text()));
+    }
+
+    static Mono<ToolReceipt> dispatch(SupervisorRunState state, RuntimeAgentWorkflowToolSnapshot tool,
                                                   RuntimeResolvedWorkflowTarget target,
                                                   Map<String, Object> args) {
-        if (state.unconfirmedOutcomeCode != null) return Mono.just(state.unconfirmedOutcomeError());
+        if (state.policyTerminal || !state.policies.allows(tool.getWorkflowId()))
+            return Mono.just(ToolReceipt.error("The workflow is outside the active plan"));
+        if (state.unconfirmedOutcomeCode != null) return Mono.just(ToolReceipt.error("An operation outcome is unconfirmed"));
         if (state.confirmationPending()) {
-            return Mono.just(ToolResultBlock.error(
+            return Mono.just(ToolReceipt.error(
                     "A Workflow tool is waiting for user confirmation; do not call another tool"));
         }
         String toolName = tool == null ? null : tool.getToolName();
         if (StringUtils.hasText(toolName) && state.executionPlan.isBlocked(toolName)
                 && !state.executionPlan.isCompleted(toolName)) {
-            return Mono.just(ToolResultBlock.error(
+            return Mono.just(ToolReceipt.error(
                     "Workflow tool is non-retryable after an ambiguous side-effect failure: " + toolName));
         }
         if (StringUtils.hasText(toolName) && state.executionPlan.isCompleted(toolName)
                 && (state.executionPlan.isBlocked(toolName) || state.adapter.repeatableReadPolicy == null
                     || !state.adapter.repeatableReadPolicy.isRepeatable(tool, target))) {
-            return Mono.just(ToolResultBlock.error(
+            return Mono.just(ToolReceipt.error(
                     "Workflow tool already completed in this run; do not re-execute: " + toolName));
         }
         if (state.executionPlan.planCount() == 0) {
-            ToolResultBlock admitted = state.admitDirectFlow(toolName);
-            if (admitted != null) return Mono.just(admitted);
+            var admitted = state.admitDirectFlow(toolName);
+            if (admitted != null) return Mono.just(ToolReceipt.error(toolOutputText(admitted)));
         }
         if (state.executionPlan.failed()) {
-            return Mono.just(ToolResultBlock.error("The previous Workflow failed; record a revised plan before continuing"));
+            return Mono.just(ToolReceipt.error("The previous Workflow failed; record a revised plan before continuing"));
         }
-        Map<String, Object> safeArgs = args == null ? Map.of() : new LinkedHashMap<>(args);
+        Map<String, Object> safeArgs;
+        try {
+            boolean approved = state.request.approvalGrant() != null && !state.approvalConsumed;
+            safeArgs = state.sopPlan != null && !approved ? state.sopPlan.arguments(state, toolName)
+                    : args == null ? Map.of() : new LinkedHashMap<>(args);
+            if (state.sopPlan != null && !approved && args != null && !args.isEmpty()
+                    && !safeArgs.equals(args)) throw new IllegalArgumentException("SOP input changed");
+        } catch (IllegalArgumentException invalid) {
+            return blocked(state, tool, "SOP_INPUT_UNAVAILABLE", "前序流程未提供符合约定的输入，已停止后续执行。");
+        }
         try {
             if (state.adapter.businessMethodRiskGuard == null) throw new IllegalArgumentException("BUSINESS_METHOD_WORKFLOW_RISK_UNVERIFIED");
             state.adapter.businessMethodRiskGuard.requireCompatible(tool, target);
         } catch (IllegalArgumentException denied) {
             state.guardDenyCount.incrementAndGet();
-            return Mono.just(ToolResultBlock.error("业务方法风险无法验证或与只读配置不符，请管理员校验并重新发布 Workflow 和 Agent。"));
+            return blocked(state, tool, "BUSINESS_METHOD_WORKFLOW_RISK_UNVERIFIED",
+                    "业务方法风险无法验证或与只读配置不符，请管理员校验并重新发布 Workflow 和 Agent。");
         }
         var approvalGrant = state.approvalConsumed ? null : state.request.approvalGrant();
         boolean hadDraftApproval = approvalGrant != null && approvalGrant.approvedPagePin() != null
@@ -80,7 +101,7 @@ final class SupervisorWorkflowToolRunner {
         // predecessors are still running. Trusted page drafts also always require approval.
         if (draftPin.isPresent() || hadDraftApproval || state.adapter.policyService.requiresWorkflowConfirmation(state.request.config(), tool)) {
             String orderError = state.executionPlan.approvedStepError(toolName);
-            if (orderError != null) return Mono.just(ToolResultBlock.error(orderError));
+            if (orderError != null) return Mono.just(ToolReceipt.error(orderError));
         }
         SupervisorToolPolicyService.PolicyDecision decision = assessment.reviewed() || hadDraftApproval
                 ? state.adapter.policyService.evaluateTrustedPageDraft(state.trace, state.request.agent(), state.request.config(), tool,
@@ -94,16 +115,7 @@ final class SupervisorWorkflowToolRunner {
             } else {
                 state.guardDenyCount.incrementAndGet();
             }
-            Map<String, Object> policyDetail = new LinkedHashMap<>();
-            policyDetail.put("toolName", tool.getToolName());
-            policyDetail.put("decision", decision.decision());
             String reason = decision.reason();
-            if (StringUtils.hasText(reason) && reason.length() <= 120) {
-                policyDetail.put("reason", reason);
-            }
-            if (decision.interactionId() != null) {
-                policyDetail.put("interactionId", decision.interactionId());
-            }
             String policyState = decision.confirmationRequired() ? "waiting" : "failed";
             state.phases.emit("policy-" + tool.getToolName(), "policy", policyState, "runtime_lifecycle",
                     decision.confirmationRequired() ? "等待人工确认" : "策略拒绝",
@@ -114,7 +126,7 @@ final class SupervisorWorkflowToolRunner {
                 state.pendingInteractionKind = "APPROVAL";
                 state.pendingReason = decision.reason();
                 state.pendingUiRequest = decision.uiRequest();
-                return Mono.just(ToolResultBlock.error(
+                return Mono.just(ToolReceipt.error(
                         "Workflow policy is waiting for user confirmation. Stop and return the confirmation state.request."));
             }
             // A denied planned path is a recoverable Workflow failure. Mark the current plan as
@@ -123,18 +135,20 @@ final class SupervisorWorkflowToolRunner {
             // recordPlan rejects the replan while every alternative tool is also rejected as
             // being outside the still-active plan, leaving the run to exhaust max iterations.
             state.executionPlan.fail(null);
-            return Mono.just(ToolResultBlock.error(
+            if (state.policies.workflows().containsKey(tool.getWorkflowId()) || state.externalEngine())
+                return blocked(state, tool, "SUPERVISOR_WORKFLOW_DENIED", "工作流未通过执行策略检查，本轮已停止。");
+            return Mono.just(ToolReceipt.error(
                     "Workflow policy denied: " + decision.reason()
                             + ". Record a revised plan before calling another Workflow tool."));
         }
         String reservationError = state.reservePlannedWorkflow(toolName);
         if (reservationError != null) {
-            return Mono.just(ToolResultBlock.error(reservationError));
+            return Mono.just(ToolReceipt.error(reservationError));
         }
         int callNo = state.beginPlannedCall(state.workflowCallCount);
         if (callNo == 0) {
             state.releasePlannedWorkflow(toolName);
-            return Mono.just(ToolResultBlock.error("Supervisor planned tool call limit exceeded"));
+            return blocked(state, tool, "SUPERVISOR_WORKFLOW_LIMIT", "已达到本轮工作流调用上限。");
         }
         state.phases.emit("policy-" + toolName, "policy", "completed", "runtime_lifecycle",
                 "策略通过", decision.decision(), Map.of("toolName", toolName, "decision", decision.decision()));
@@ -149,22 +163,35 @@ final class SupervisorWorkflowToolRunner {
                     if (isCancellation(ex) || state.request.cancellation().isCancelled()) {
                         return Mono.error(toCancellationSignal(ex));
                     }
+                    boolean timeout = ex instanceof java.util.concurrent.TimeoutException;
                     return Mono.just(failedWorkflow(state, callNo, tool, target, safeArgs,
-                            "SUPERVISOR_WORKFLOW_TIMEOUT", rootMessage(ex),
+                            timeout ? "SUPERVISOR_WORKFLOW_TIMEOUT" : "SUPERVISOR_WORKFLOW_FAILED",
+                            timeout ? "工作流执行超时。" : "工作流执行异常。",
                             state.request.config().getWorkflowTimeoutMs()));
                 });
     }
 
-    private static ToolResultBlock runWorkflow(SupervisorRunState state, int callNo,
+    private static Mono<ToolReceipt> blocked(SupervisorRunState state, RuntimeAgentWorkflowToolSnapshot tool,
+                                             String code, String message) {
+        if (state.policies.workflows().containsKey(tool.getWorkflowId()) || state.externalEngine()) {
+            state.delivery = new WorkflowDelivery(false, code, message, null);
+            state.policyTerminal = true;
+        }
+        return Mono.just(ToolReceipt.error(message));
+    }
+
+    private static ToolReceipt runWorkflow(SupervisorRunState state, int callNo,
                                         RuntimeAgentWorkflowToolSnapshot tool,
                                         RuntimeResolvedWorkflowTarget target,
                                         Map<String, Object> args,
                                         SupervisorWorkflowExecutionScope scope,
                                         Map<String, Object> acceptedDraftPin) {
-        if (state.unconfirmedOutcomeCode != null) return state.unconfirmedOutcomeError();
+        if (state.unconfirmedOutcomeCode != null) return ToolReceipt.error("An operation outcome is unconfirmed");
         RuntimeGraphSpecExecutionCancellation workflowCancel = scope.cancellation();
         state.activeWorkflowCancellations.add(workflowCancel);
-        try {
+        var policy = state.policies.workflows().get(tool.getWorkflowId());
+        try (var decisions = policy != null && policy.mode() != com.enterprise.ai.runtime.agent.AgentExecutionPolicies.Mode.STRICT
+                ? new SopDecisions(state, policy, target) : null) {
             // 避免「先 cancel、后加入集合」竞态：加入后再检查一次
             if (state.request.cancellation().isCancelled()) {
                 workflowCancel.cancel();
@@ -231,13 +258,14 @@ final class SupervisorWorkflowToolRunner {
             state.decisionMode = "WORKFLOW";
             state.phases.emit(workflowStepId, "workflow", "started", "workflow_runtime",
                     "调用 Workflow", "正在执行：" + tool.getToolName(), Map.of("toolName", tool.getToolName()));
-            RuntimeGraphSpecExecutionResult result = state.adapter.graphSpecExecutor.execute(
-                    published.graphSpecJson(),
-                    workflowInput,
-                    RuntimeGraphSpecExecutionEventSink.NOOP,
-                    workflowCancel,
-                    identity,
-                    state.request.evalContext());
+            var workflowIdentity = identity.forWorkflow(state.request.agent().projectId() == null
+                    && state.request.agent().projectCode() == null ? target.workflow().getId() : null, target.version().getId());
+            RuntimeGraphSpecExecutionResult result = policy != null
+                    && policy.mode() == com.enterprise.ai.runtime.agent.AgentExecutionPolicies.Mode.SMART
+                    ? state.adapter.graphSpecExecutor.executeSop(published.graphSpecJson(), workflowInput,
+                            RuntimeGraphSpecExecutionEventSink.NOOP, workflowCancel, workflowIdentity, state.request.evalContext(), decisions)
+                    : state.adapter.graphSpecExecutor.execute(published.graphSpecJson(), workflowInput,
+                            RuntimeGraphSpecExecutionEventSink.NOOP, workflowCancel, workflowIdentity, state.request.evalContext());
             if ("HTTP_API_WORKFLOW_RESULT_UNCONFIRMED".equals(result.code())
                     || "PAGE_BRIDGE_RESULT_UNCONFIRMED".equals(result.code())) {
                 state.unconfirmedOutcomeCode = result.code();
@@ -250,6 +278,7 @@ final class SupervisorWorkflowToolRunner {
             }
             long elapsed = (System.nanoTime() - started) / 1_000_000L;
             if (result.isWaitingUser()) {
+                WorkflowDelivery.receive(state, target, result, decisions);
                 RuntimeWorkflowInteractionSessionService.WaitingSession session = persistWorkflowInteractionWait(state, tool, target, workflowInput, result);
                 state.pendingInteractionId = session.interactionId();
                 state.pendingInteractionKind = "WORKFLOW_INTERACTION";
@@ -266,9 +295,14 @@ final class SupervisorWorkflowToolRunner {
                 state.phases.emit(workflowStepId, "workflow", "waiting", "workflow_runtime",
                         "等待用户交互", "等待交互：" + tool.getToolName(), Map.of("toolName", tool.getToolName()));
                 // 不将计划标记为失败，避免 Supervisor 把等待当成 Workflow 失败并重规划
-                return ToolResultBlock.text(
+                return ToolReceipt.text(
                         "Workflow is waiting for user interaction. Stop and return the uiRequest. interactionId="
                                 + session.interactionId());
+            }
+            boolean projectable = state.request.ui() != null && result.success() && result.uiRequest() == null
+                    && state.adapter.repeatableReadPolicy != null && state.adapter.repeatableReadPolicy.isRepeatable(tool, target);
+            if (projectable) {
+                state.request.ui().received(state.adapter.objectMapper, result.answer());
             }
             if (result.success() && result.uiRequest() != null) {
                 // PRESENT_OUTPUT is non-blocking, so it must survive the Supervisor's final-answer
@@ -276,6 +310,10 @@ final class SupervisorWorkflowToolRunner {
                 state.displayUiRequest = result.uiRequest();
             }
             Map<String, Object> payload = workflowPayload(state, callNo, tool, target, args, result);
+            if (projectable) {
+                var paths = state.request.ui().projections();
+                if (!paths.isEmpty()) payload.put("_uiPaths", paths);
+            }
             state.rememberWorkflowResultSummary(schemaFromObject(payload.get("resultSummary")));
             if (callNo == 1) {
                 state.knowledgeNoEvidenceCandidate = SupervisorKnowledgeTerminalAnswer.from(result, Boolean.TRUE.equals(tool.getReadOnly()),
@@ -289,6 +327,7 @@ final class SupervisorWorkflowToolRunner {
                     target.workflow().getId(), target.version().getId(), target.version().getVersion(), args,
                     result.success(), result.code(), result.answer(), elapsed, payload, identity);
             // 公开阶段事件仅安全摘要，禁止塞入 args/answer/workflowSteps
+            if (result.hasBusinessDataEvidence()) state.workflowBusinessData = true;
             state.phases.emit(workflowStepId, "workflow",
                     result.success() ? "completed" : "failed",
                     "workflow_runtime",
@@ -307,6 +346,21 @@ final class SupervisorWorkflowToolRunner {
             } else if (StringUtils.hasText(tool.getToolName())) {
                 state.completePlannedWorkflow(tool.getToolName());
             }
+            WorkflowDelivery.receive(state, target, result, decisions);
+            if (state.sopPlan != null && result.success() && state.hasUnfinishedPlannedWorkflows()) {
+                if (state.unconfirmedOutcomeCode != null || state.delivery != null && state.delivery.outcome() != null
+                        && !"SUCCESS".equals(state.delivery.outcome())) {
+                    state.delivery = new WorkflowDelivery(false, "SOP_STEP_INCOMPLETE",
+                            "前序流程未完整执行，已停止后续步骤。", state.delivery == null ? null : state.delivery.outcome());
+                    state.policyTerminal = true;
+                } else {
+                    state.sopPlan.completed(state, target, result.answer());
+                    return ToolReceipt.text(json(state.adapter.objectMapper,
+                            state.sopPlan.progress(state.executionPlan.snapshot().cursor())));
+                }
+            }
+            if (state.policyTerminal) return result.success() ? ToolReceipt.text("Workflow receipt delivered")
+                    : ToolReceipt.error("Workflow did not complete");
             // The server-owned result states the exact requested field subset and the
             // non-submission boundary. Deliver it directly once the plan is complete;
             // another model round must not claim unsupported fields were saved.
@@ -335,8 +389,8 @@ final class SupervisorWorkflowToolRunner {
                         "生成最终回答", state.directFlow ? "正在整理业务查询结果" : "正在交付知识检索结果");
             }
             return result.success()
-                    ? ToolResultBlock.text(json(state.adapter.objectMapper, payload))
-                    : ToolResultBlock.error(json(state.adapter.objectMapper, payload));
+                    ? ToolReceipt.text(json(state.adapter.objectMapper, payload))
+                    : ToolReceipt.error(json(state.adapter.objectMapper, payload));
         } finally {
             state.activeWorkflowCancellations.remove(workflowCancel);
         }
@@ -348,13 +402,17 @@ final class SupervisorWorkflowToolRunner {
             Map<String, Object> workflowInput,
             RuntimeGraphSpecExecutionResult result) {
         WorkflowExecutionIdentity ownerIdentity = resolveTrustedIdentity(state.request);
-        String appId = firstText(state.request.agent().projectCode());
+        var agent = state.request.agent();
+        String appId = firstText(agent.projectCode());
+        if (appId == null && agent.projectId() == null && ownerIdentity.source() == WorkflowExecutionIdentity.Source.AGENT) {
+            appId = "AGENT:" + agent.id();
+        }
         String tenantId = ownerIdentity.tenantId();
         String ownerSessionId = state.sessionId();
         String ownerUserId = ownerIdentity.canResolveUserAcl() ? ownerIdentity.userId() : null;
         if (!StringUtils.hasText(appId) || !StringUtils.hasText(ownerSessionId) || !StringUtils.hasText(ownerUserId)) {
             throw new IllegalStateException(
-                    "Workflow interaction session requires an Agent project, session and trusted user before WAITING_USER");
+                    "Workflow interaction session requires an Agent scope, session and trusted user before WAITING_USER");
         }
         String interactionId = firstText(result.interactionId(),
                 WorkflowInteractionCodes.ID_PREFIX + UUID.randomUUID().toString().replace("-", ""));
@@ -364,35 +422,21 @@ final class SupervisorWorkflowToolRunner {
             ttl = number.intValue();
         }
         Map<String, Object> continuation = new LinkedHashMap<>();
+        WorkflowTurnEvidence.save(state, continuation);
         continuation.put("agentId", state.request.agent().id());
         continuation.put("agentConfigVersionId", state.request.config().getId());
-        continuation.put("toolName", tool.getToolName());
+        if (state.request.config().getModelInstanceId() != null)
+            continuation.put("modelInstanceId", state.request.config().getModelInstanceId());
         continuation.put("waitingToolName", tool.getToolName());
         continuation.put("workflowId", target.workflow().getId());
         continuation.put("workflowVersionId", target.version().getId());
-        continuation.put("originalInput", continuitySafeInput(state.request.input()));
+        var originalInput = continuitySafeInput(state.request.input());
+        originalInput.remove("__supervisorContinuation");
+        continuation.put("originalInput", originalInput);
         continuation.put("runId", firstText(text(workflowInput.get("runId")), state.trace.traceId()));
         continuation.put("traceId", state.trace.traceId());
         continuation.put("executionCallCounts", state.callCounts().snapshot());
-        SupervisorExecutionPlanState.Snapshot planSnapshot = state.executionPlan.snapshot();
-        Set<String> repeatable = state.adapter.repeatableToolNames(state.targets);
-        boolean positional = new LinkedHashSet<>(planSnapshot.plannedToolNames()).size()
-                != planSnapshot.plannedToolNames().size()
-                || planSnapshot.completedToolNames().stream().anyMatch(name -> repeatable.contains(name)
-                        && planSnapshot.plannedToolNames().contains(name));
-        continuation.put("continuationSchemaVersion", positional
-                ? SupervisorWorkflowContinuation.POSITION_SCHEMA_VERSION : SupervisorWorkflowContinuation.SCHEMA_VERSION);
-        if (positional) {
-            continuation.put("completedPlanPositions", planSnapshot.completedPlanPositions());
-            continuation.put("blockedWorkflowToolNames", planSnapshot.blockedToolNames());
-        }
-        continuation.put("planNo", planSnapshot.planCount());
-        continuation.put("completedWorkflowToolNames", planSnapshot.completedToolNames());
-        continuation.put("plannedWorkflowToolNames", planSnapshot.plannedToolNames());
-        continuation.put("plannedWorkflowCursor", planSnapshot.cursor());
-        if (planSnapshot.recordedPlan() != null) {
-            continuation.put("recordedPlan", planSnapshot.recordedPlan());
-        }
+        state.executionPlan.snapshot().writeTo(continuation);
         continuation.put("appId", appId);
         continuation.put("tenantId", tenantId);
         continuation.put("sessionId", ownerSessionId);
@@ -477,7 +521,7 @@ final class SupervisorWorkflowToolRunner {
         return new RuntimeAgentExecutionCancellation.CancellationSignal();
     }
 
-    private static ToolResultBlock failedWorkflow(SupervisorRunState state, int callNo,
+    private static ToolReceipt failedWorkflow(SupervisorRunState state, int callNo,
                                            RuntimeAgentWorkflowToolSnapshot tool,
                                            RuntimeResolvedWorkflowTarget target,
                                            Map<String, Object> args,
@@ -493,7 +537,13 @@ final class SupervisorWorkflowToolRunner {
         state.phases.emit("workflow-" + callNo, "workflow", "failed", "workflow_runtime",
                 "调用 Workflow", "失败：" + firstText(code, tool.getToolName()), Map.of("toolName", tool.getToolName()));
         state.executionPlan.fail(Boolean.TRUE.equals(tool.getReadOnly()) ? null : tool.getToolName());
-        return ToolResultBlock.error(json(state.adapter.objectMapper, payload));
+        if (state.policies.workflows().containsKey(tool.getWorkflowId()) || state.externalEngine()) {
+            if (!Boolean.TRUE.equals(tool.getReadOnly())) {
+                state.unconfirmedOutcomeCode = code;
+            }
+            WorkflowDelivery.receive(state, target, result, null);
+        }
+        return ToolReceipt.error(json(state.adapter.objectMapper, payload));
     }
 
     private static Map<String, Object> workflowPayload(SupervisorRunState state, int callNo,

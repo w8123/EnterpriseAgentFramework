@@ -2,6 +2,7 @@ package com.enterprise.ai.control.pageworkbench.api;
 
 import com.enterprise.ai.control.pageworkbench.application.PageAnalysisApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageCatalogApplicationService;
+import com.enterprise.ai.control.pageworkbench.application.PageReviewStatusPort;
 import com.enterprise.ai.control.pageworkbench.application.PageMapSummaryApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchPublishedApplicationService;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchPageReadinessApplicationService;
@@ -13,6 +14,7 @@ import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageMapSummaryView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageIntegrationReadinessView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageAccessCenterOverviewView;
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageActionReferenceView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PublishedWorkflowView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowDeliveryView;
@@ -41,6 +43,7 @@ import java.util.List;
 public class PageWorkbenchConsoleController {
 
     private final PageCatalogApplicationService pageCatalog;
+    private final PageReviewStatusPort reviewStatus;
     private final PageAnalysisApplicationService pageAnalysis;
     private final PageMapSummaryApplicationService pageMapSummaryService;
     private final PageWorkbenchPublishedApplicationService publishedService;
@@ -58,10 +61,10 @@ public class PageWorkbenchConsoleController {
     }
 
     @GetMapping("/pages")
-    public ResponseEntity<List<PageView>> pages(
+    public ResponseEntity<List<PageReviewStatusPort.ReviewedPage>> pages(
             @PathVariable String projectCode,
             @RequestParam(defaultValue = "false") boolean includeArchived) {
-        return ResponseEntity.ok(pageCatalog.listPages(projectCode, includeArchived));
+        return ResponseEntity.ok(reviewStatus.withReviewStatuses(projectCode, pageCatalog.listPages(projectCode, includeArchived)));
     }
 
     @GetMapping("/pages/{pageId}")
@@ -84,8 +87,15 @@ public class PageWorkbenchConsoleController {
 
     @PostMapping("/pages")
     public ResponseEntity<PageView> createPage(
+            HttpServletRequest request,
             @PathVariable String projectCode,
             @RequestBody ManualPageCommand command) {
+        Object actor = request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+        if (!(actor instanceof PlatformAuthenticatedSession session)
+                || !session.hasResourcePermission(PlatformPermissions.PLATFORM_READ, "PROJECT", null, projectCode)
+                || !session.hasResourcePermission(PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, projectCode)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "登记页面需要当前项目的读取和维护权限");
+        }
         return ResponseEntity.ok(pageCatalog.createManualPage(projectCode, command));
     }
 
@@ -104,14 +114,20 @@ public class PageWorkbenchConsoleController {
 
     @PatchMapping("/findings/{findingId}/status")
     public ResponseEntity<FindingView> updateFindingStatus(
+            HttpServletRequest httpRequest,
             @PathVariable String projectCode,
             @PathVariable Long findingId,
             @RequestBody FindingStatusRequest request) {
+        Object identity = httpRequest.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+        if (!(identity instanceof PlatformAuthenticatedSession session) || session.user() == null
+                || !org.springframework.util.StringUtils.hasText(session.user().getUsername())) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "authenticated reviewer is required");
+        }
+        if (!session.hasResourcePermission(PlatformPermissions.PLATFORM_WRITE, "PROJECT", null, projectCode)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "需要当前项目维护权限");
+        }
         return ResponseEntity.ok(pageAnalysis.updateStatus(
-                projectCode,
-                findingId,
-                request == null ? null : request.status(),
-                request == null ? null : request.reviewedBy()));
+                projectCode, findingId, request == null ? null : request.status(), session.user().getUsername()));
     }
 
     @GetMapping("/published")
@@ -119,6 +135,17 @@ public class PageWorkbenchConsoleController {
             @PathVariable String projectCode,
             @RequestParam(required = false) String pageKey) {
         return ResponseEntity.ok(publishedService.list(projectCode, pageKey));
+    }
+
+    @GetMapping("/pages/{pageKey}/actions/{actionKey}/references")
+    public ResponseEntity<List<PageActionReferenceView>> actionReferences(
+            @PathVariable String projectCode,
+            @PathVariable String pageKey,
+            @PathVariable String actionKey) {
+        if (pageCatalog.findAction(projectCode, pageKey, actionKey).isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok(publishedService.listActionReferences(projectCode, pageKey, actionKey));
     }
 
     /**
@@ -153,7 +180,7 @@ public class PageWorkbenchConsoleController {
         return session;
     }
 
-    public record FindingStatusRequest(String status, String reviewedBy) {
+    public record FindingStatusRequest(String status) {
     }
 
 }

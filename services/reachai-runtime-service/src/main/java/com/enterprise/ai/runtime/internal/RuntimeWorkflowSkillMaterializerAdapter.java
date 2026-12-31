@@ -24,6 +24,12 @@ public class RuntimeWorkflowSkillMaterializerAdapter implements RuntimeWorkflowS
 
     @Override
     public MaterializedWorkflowSkill prepare(AttestedSkillSnapshot snapshot, String workflowProjectCode) {
+        return prepareForWorkflow(snapshot, workflowProjectCode, null);
+    }
+
+    @Override
+    public MaterializedWorkflowSkill prepareForWorkflow(AttestedSkillSnapshot snapshot, String workflowProjectCode,
+                                                        String workflowId) {
         if (snapshot == null) {
             throw new IllegalArgumentException("Skill 节点缺少受控版本绑定快照");
         }
@@ -48,7 +54,9 @@ public class RuntimeWorkflowSkillMaterializerAdapter implements RuntimeWorkflowS
                 .priority(0)
                 .build();
 
-        PreparedSkills prepared = repositoryFactory.prepare(List.of(binding), workflowProjectCode);
+        PreparedSkills prepared = workflowId == null
+                ? repositoryFactory.prepare(List.of(binding), workflowProjectCode)
+                : repositoryFactory.prepareForApplication(List.of(binding), workflowProjectCode, "WORKFLOW", workflowId);
         try {
             String identity = snapshot.identity();
             Path skillRoot = prepared.materializedSkillRoots().get(identity);

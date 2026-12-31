@@ -78,6 +78,29 @@ class PlatformAiConnectionServiceTest {
     }
 
     @Test
+    void managedReviewRequiresBothAnOriginalAndACurrentProjectWriteGrant() throws Exception {
+        Fixture fixture = fixture();
+        var connection = connection(19L, 7L);
+        connection.setGrantsJson(fixture.json.writeValueAsString(List.of(
+                grant(PlatformPermissions.WORKFLOW_WRITE, "PROJECT", "orders"))));
+        when(fixture.mapper.selectById(19L)).thenReturn(connection);
+        var user = user(7L, "ACTIVE");
+        when(fixture.userMapper.selectById(7L)).thenReturn(user);
+        when(fixture.authorization.authenticatedSession(eq(user), any())).thenReturn(session(7L,
+                List.of(grant(PlatformPermissions.WORKFLOW_WRITE, "GLOBAL", "*")), List.of()));
+
+        assertTrue(fixture.service.permitsManagedReview(19L, 7L, "orders"));
+        assertFalse(fixture.service.permitsManagedReview(19L, 8L, "orders"));
+        assertFalse(fixture.service.permitsManagedReview(19L, 7L, "billing"));
+        when(fixture.authorization.authenticatedSession(eq(user), any())).thenReturn(session(7L,
+                List.of(grant(PlatformPermissions.WORKFLOW_READ, "GLOBAL", "*")), List.of()));
+        assertFalse(fixture.service.permitsManagedReview(19L, 7L, "orders"));
+        connection.setStatus("REVOKED");
+        assertFalse(fixture.service.permitsManagedReview(19L, 7L, "orders"));
+        verify(fixture.mapper, never()).update(any(), any());
+    }
+
+    @Test
     void authenticatesOnlyLiveOwnerAndIntersectsOriginalAndCurrentPermissions() throws Exception {
         Fixture fixture = fixture();
         String token = "rpi_" + "a".repeat(64);

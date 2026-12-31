@@ -44,7 +44,8 @@ class KnowledgeWorkflowInternalAuthFilterTest {
     void enforcesFailClosedHmacCallerSourceAndReplayProtectionForDocumentsAndWorkflowFiles() throws Exception {
         try (var db = new KnowledgeQueryTestDatabase(List.of("knowledge_internal_auth_nonce"))) {
             var nonceStore = new KnowledgeInternalNonceStore(db.jdbc());
-            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, KnowledgeInternalAuthFilter.WORKFLOW_DOCUMENT_MAX_BODY_BYTES, nonceStore);
+            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, 104_857_600, 10_485_760, nonceStore,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
 
             DocumentParseRouter router = mock(DocumentParseRouter.class);
             when(router.parse(any())).thenReturn(DocumentParseResult.builder()
@@ -163,7 +164,8 @@ class KnowledgeWorkflowInternalAuthFilterTest {
     void stripsAiServletContextPrefixWhenVerifyingCanonicalPathAndPreservesBody() throws Exception {
         try (var db = new KnowledgeQueryTestDatabase(List.of("knowledge_internal_auth_nonce"))) {
             var nonceStore = new KnowledgeInternalNonceStore(db.jdbc());
-            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, KnowledgeInternalAuthFilter.WORKFLOW_DOCUMENT_MAX_BODY_BYTES, nonceStore);
+            var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300L, 104_857_600, 10_485_760, nonceStore,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
 
             String normalizedPath = "/internal/knowledge/workflow-files/upload";
             byte[] payload = "{\"workflowId\":\"wf_ctx\",\"base64\":\"dGVzdA==\"}".getBytes(StandardCharsets.UTF_8);

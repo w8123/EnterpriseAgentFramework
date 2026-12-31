@@ -4,6 +4,7 @@ import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalM
 import com.enterprise.ai.control.memory.PersonalMemoryService.ForgetView;
 import com.enterprise.ai.control.memory.PersonalMemoryService.MemoryView;
 import com.enterprise.ai.control.memory.PersonalMemoryService.UpdateCommand;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -14,32 +15,24 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
 import java.util.Set;
 
-/** Deletes only own or currently linked personal memories; link validation and delete share a transaction. */
+/** Edit only a verified linked personal layer, rechecking both owners and the link in the write transaction. */
 @Service
 public class PersonalMemorySharedMutationService {
     private final PersonalMemoryService memories;
     private final PersonalMemoryIdentityLinkLookup links;
     private final JdbcTemplate jdbc;
+    private PersonalMemoryWriteGuard guard;
+
+    @Autowired
+    void useGuard(PersonalMemoryWriteGuard guard) {
+        this.guard = guard;
+    }
 
     public PersonalMemorySharedMutationService(PersonalMemoryService memories,
             PersonalMemoryIdentityLinkLookup links, JdbcTemplate jdbc) {
         this.memories = memories;
         this.links = links;
         this.jdbc = jdbc;
-    }
-
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public ForgetView forget(PersonalMemoryPrincipal owner, long memoryId, Set<String> allowedProjects) {
-        if (owner == null || memoryId <= 0) throw notFound();
-        if (memories.isOwnedBy(owner, memoryId)) return memories.forgetInProjects(owner, memoryId, allowedProjects);
-        if (PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(owner.ownerDomain())) throw notFound();
-        for (var peer : links.linkedOwners(owner)) {
-            if (!memories.isOwnedBy(peer.owner(), memoryId)) continue;
-            lockAndValidate(owner, peer);
-            // Empty project set permits the peer's personal layer only, checked while locking the memory row.
-            return memories.forgetInProjects(peer.owner(), memoryId, Set.of());
-        }
-        throw notFound();
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -50,19 +43,27 @@ public class PersonalMemorySharedMutationService {
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public ForgetView forgetLinked(PersonalMemoryPrincipal owner, long linkId, long memoryId) {
+    public ForgetView forgetLinked(PersonalMemoryPrincipal owner, long linkId, long memoryId, String expectedRevision) {
         var peer = requirePeer(owner, linkId);
         lockAndValidate(owner, peer);
-        return memories.forgetInProjects(peer.owner(), memoryId, Set.of());
+        return memories.forgetInProjects(peer.owner(), memoryId, Set.of(), expectedRevision);
     }
 
     private PersonalMemoryIdentityLinkLookup.LinkedOwner requirePeer(PersonalMemoryPrincipal owner, long linkId) {
-        if (owner == null || linkId <= 0 || PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(owner.ownerDomain())) throw notFound();
+        if (owner == null || linkId <= 0 || !PersonalMemorySharedQueryService.supportsSharing(owner)) throw notFound();
         return links.linkedOwners(owner).stream().filter(link -> link.linkId() == linkId).findFirst().orElseThrow(
                 PersonalMemorySharedMutationService::notFound);
     }
 
     private void lockAndValidate(PersonalMemoryPrincipal owner, PersonalMemoryIdentityLinkLookup.LinkedOwner peer) {
+        // Lock both sharing settings in the same order in either direction.
+        List.of(owner, peer.owner()).stream()
+                .sorted(java.util.Comparator.comparing(PersonalMemoryWriteGuard::ownerKey))
+                .forEach(guard::lock);
+        if (PersonalMemoryIdentityLinkLookup.isPersonnelLink(peer.linkId())) {
+            lockAndValidatePersonnelLink(owner, peer);
+            return;
+        }
         List<Pair> rows = jdbc.query("""
                 SELECT left_binding_id, right_binding_id, state, active_marker
                 FROM control_personal_memory_identity_link WHERE id=? FOR UPDATE
@@ -72,6 +73,23 @@ public class PersonalMemorySharedMutationService {
         Pair pair = rows.get(0);
         lockAccount(Math.min(pair.left(), pair.right()));
         lockAccount(Math.max(pair.left(), pair.right()));
+        if (!links.linkedOwnerForUpdate(owner, peer.linkId()).contains(peer)) throw notFound();
+    }
+
+    private void lockAndValidatePersonnelLink(PersonalMemoryPrincipal owner, PersonalMemoryIdentityLinkLookup.LinkedOwner peer) {
+        Long platformUserId = owner.platformUserId();
+        if (PersonalMemoryIdentityLinkLookup.isPersonnelPlatformLink(peer.linkId())) {
+            platformUserId = peer.linkId() - PersonalMemoryIdentityLinkLookup.PERSONNEL_PLATFORM_LINK_BASE;
+        }
+        if (platformUserId != null && platformUserId > 0) {
+            List<Long> lockedUsers = jdbc.query(
+                    "SELECT id FROM control_platform_user WHERE id = ? AND status = 'ACTIVE' FOR UPDATE",
+                    (rs, row) -> rs.getLong(1), platformUserId);
+            if (lockedUsers.size() != 1) throw notFound();
+        }
+        if (peer.bindingId() > 0) {
+            lockAccount(peer.bindingId());
+        }
         if (!links.linkedOwnerForUpdate(owner, peer.linkId()).contains(peer)) throw notFound();
     }
 

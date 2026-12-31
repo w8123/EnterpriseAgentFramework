@@ -5,12 +5,12 @@
         <div class="employee-portal__brand">
           <div class="brand-mark">R</div>
           <div>
-            <h1>{{ isMobilePortal ? 'ReachAI 移动助手' : 'AI 工具接入' }}</h1>
+            <h1>{{ isMobilePortal ? 'ReachAI 移动助手' : '业务 AI 工具' }}</h1>
             <p v-if="me">{{ me.userName || me.account }} · {{ me.systemName }}</p>
           </div>
         </div>
         <div v-if="me" class="employee-portal__head-actions">
-          <a v-if="workbenchHandoffEnabled && !isMobilePortal" class="employee-portal__workbench-link" href="/me?connect=business">在工作台中使用</a>
+          <a v-if="!isMobilePortal" class="employee-portal__workbench-link" href="/me?connect=business">在工作台中使用</a>
           <LiquidGlassButton source="wallpaper" :loading="signingOut" @click="signOut">退出</LiquidGlassButton>
         </div>
       </header>
@@ -28,12 +28,12 @@
 
       <template v-else>
         <p v-if="!isMobilePortal" class="employee-portal__intro">
-          用你习惯的 AI 工具，在已接入的业务系统中查询信息、协助办理业务。AI 以你的业务身份使用已开放的能力；业务写操作按管理员设置审批。连接还允许 AI 工具读取、保存和删除你的个人记忆；连接时会发送你的相关偏好，记忆操作不经过业务写审批。
+          用你习惯的 AI 工具，在已接入的业务系统中查询信息、协助办理业务。AI 以你的业务身份使用已开放的能力。写操作按配置直接执行、由本人确认或提交审批。连接还允许 AI 工具读取、保存和删除你的个人记忆。连接时会发送你的相关偏好，记忆操作不经过业务写审批。
         </p>
 
         <AiAccessStatusBar v-if="!isMobilePortal" :items="statusItems" />
 
-        <nav class="employee-portal__tabs" role="tablist" :aria-label="isMobilePortal ? '移动助手导航' : 'AI 工具接入'">
+        <nav class="employee-portal__tabs" role="tablist" :aria-label="isMobilePortal ? '移动助手导航' : '业务 AI 工具'">
           <button
             v-for="item in visibleTabs"
             :key="item.key"
@@ -44,7 +44,7 @@
             :aria-selected="tab === item.key"
             :data-portal-tab="item.key"
             @click="tab = item.key"
-          >{{ item.label }}<span v-if="item.key === 'approvals' && pendingApprovals" class="employee-portal__count">{{ pendingApprovals }}</span></button>
+          >{{ item.label }}<span v-if="item.key === 'approvals' && pendingApprovals && !approvalsLoading && !approvalsError" class="employee-portal__count" aria-label="最近 20 条中的待审批数">{{ pendingApprovals }}</span></button>
         </nav>
 
         <div v-show="tab === 'setup'">
@@ -62,7 +62,11 @@
             @done="installPrompt = null"
           >
             <template #scope>
-              <p v-if="!systemsLoading && !systems.length" class="employee-portal__muted">暂时没有可以接入的系统，请联系管理员开通。</p>
+              <p v-if="systemsLoading" role="status">正在读取可接入的系统…</p>
+              <p v-else-if="systemsError" role="alert" class="employee-portal__error">{{ systemsError }}
+                <LiquidGlassButton link @click="loadSystems">重试</LiquidGlassButton>
+              </p>
+              <p v-else-if="!systems.length" class="employee-portal__muted">暂时没有可以接入的系统，请联系管理员开通。</p>
               <label v-for="system in systems" :key="system.projectCode" class="employee-portal__check">
                 <input v-model="picked" type="checkbox" :value="system.projectCode" :disabled="creating">
                 <span>{{ system.name }}</span>
@@ -104,6 +108,7 @@
         </LiquidGlassCard>
 
         <LiquidGlassCard v-show="tab === 'records'" class="employee-portal__card">
+          <p class="employee-portal__muted">仅统计最近 50 条调用记录。</p>
           <AiCallRecords
             :records="callRecords"
             :loading="loadingCalls"
@@ -114,11 +119,17 @@
         </LiquidGlassCard>
 
         <LiquidGlassCard v-show="tab === 'approvals'" class="employee-portal__card" data-testid="portal-approvals">
-          <p v-if="approvalsError" class="employee-portal__error" role="alert">{{ approvalsError }}</p>
+          <p class="employee-portal__muted">仅显示最近 20 条审批记录。
+            <LiquidGlassButton link :loading="approvalsLoading" data-testid="refresh-approvals" @click="loadApprovals">
+              {{ approvalsError ? '重试' : '刷新' }}
+            </LiquidGlassButton>
+          </p>
+          <p v-if="approvalsLoading" role="status">正在读取审批记录…</p>
+          <p v-else-if="approvalsError" class="employee-portal__error" role="alert">{{ approvalsError }}</p>
           <LiquidGlassEmptyState
             v-else-if="!approvals.length"
             title="还没有提交过审批"
-            description="AI 替你办写操作（如新建客户）时，会先提交审批，进度显示在这里。"
+            description="需要审批的写操作会在这里显示进度。直接执行或只需本人确认的操作不会出现在这里。"
           />
           <ul v-else class="employee-portal__approvals">
             <li v-for="item in approvals" :key="item.approvalId" data-testid="approval-item">
@@ -146,7 +157,7 @@
         </LiquidGlassCard>
 
         <LiquidGlassCard v-if="tab === 'memories'" class="employee-portal__card" data-testid="portal-memories">
-          <MemoryWorkspace :api="memoryApi" system-scoped />
+          <MemoryWorkspace :api="memoryApi" system-scoped @settings-changed="sharedMemoryPanel?.loadSystems()" />
           <MemoryIdentityBinding :api="memoryIdentityApi" @linked="sharedMemoryPanel?.loadSystems()" />
           <SharedMemoryPanel ref="sharedMemoryPanel" :api="sharedMemoryApi" :identity-api="memoryIdentityApi" />
         </LiquidGlassCard>
@@ -157,11 +168,13 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { EMPLOYEE_PORTAL_TOKEN_KEY } from '@/api/employeePortal'
-import { isWorkbenchAssistantEnabled } from '@/views/me/myWorkbench'
+import {
+  EMPLOYEE_PORTAL_TOKEN_KEY, EmployeePortalError, readEmployeePortalResult,
+  type EmployeeProfile as Me, type EmployeeCall as CallView,
+  type EmployeeCapabilities as SystemCapabilities, type EmployeeApproval as Approval,
+} from '@/api/employeePortal'
 import { isMobileShellForced, isMobileUserAgent, provideMobileShell } from '@/utils/mobileShell'
 
-const workbenchHandoffEnabled = computed(() => isWorkbenchAssistantEnabled())
 const isMobilePortal = computed(() => isMobileUserAgent() || isMobileShellForced())
 provideMobileShell(isMobilePortal)
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassEmptyState } from '@/components/common/liquid-glass'
@@ -177,22 +190,10 @@ import AiCapabilityList from '@/components/ai-access/AiCapabilityList.vue'
 import AiCredentialTable from '@/components/ai-access/AiCredentialTable.vue'
 import AiCallRecords from '@/components/ai-access/AiCallRecords.vue'
 import {
-  aiToolLabel, buildInstallPrompt, isToday,
+  aiToolLabel, buildInstallPrompt,
   type AiCallRecord, type AiCapabilityGroup, type AiCredentialRow, type AiToolKind,
 } from '@/components/ai-access/aiAccess'
 
-interface Me { userName?: string; account: string; projectCode: string; systemName: string }
-interface CallView {
-  id: number
-  connectionId?: number | null
-  toolKind?: string | null
-  toolName?: string | null
-  businessSystem?: string | null
-  success: boolean
-  latencyMs?: number | null
-  errorCategory?: string | null
-  createdAt?: string | null
-}
 interface SystemOption { projectCode: string; name: string; toolCount: number; current: boolean }
 interface Connection {
   id: number
@@ -208,13 +209,6 @@ interface Created {
   connection: Connection
   setup: { endpointUrl: string; kind: string; content: string; hint: string }
 }
-interface SystemCapabilities {
-  projectCode: string
-  name: string
-  current: boolean
-  tools: { name: string; description?: string | null; readOnly: boolean; approvalRequired: boolean }[]
-}
-interface Approval { approvalId: number; approvalStatus: string; tool: string; businessSystem: string; comment?: string }
 interface EmployeeSkill {
   skillId: number
   name: string
@@ -268,6 +262,7 @@ const callsError = ref('')
 const signingOut = ref(false)
 const systems = ref<SystemOption[]>([])
 const systemsLoading = ref(false)
+const systemsError = ref('')
 const picked = ref<string[]>([])
 const toolKind = ref<AiToolKind>('CLAUDE_CODE')
 const creating = ref(false)
@@ -282,11 +277,11 @@ const capabilitiesLoading = ref(false)
 const capabilitiesError = ref('')
 const approvals = ref<Approval[]>([])
 const approvalsError = ref('')
+const approvalsLoading = ref(false)
 const skills = ref<EmployeeSkill[]>([])
 const downloadingId = ref<number | null>(null)
 let token = ''
 
-class SessionExpired extends Error {}
 
 const toolDescriptions = computed(() => {
   const descriptions = new Map<string, string>()
@@ -336,11 +331,17 @@ const callRecords = computed<AiCallRecord[]>(() => calls.value.map(call => ({
 
 const pendingApprovals = computed(() => approvals.value.filter(item => item.approvalStatus === 'PENDING').length)
 
+function statusItem(label: string, loading: boolean, error: string, count: number, warn = false) {
+  if (loading) return { label, value: '读取中' }
+  if (error) return { label, value: '暂不可用', tone: 'danger' as const }
+  return { label, value: count, tone: warn && count ? 'warn' as const : undefined }
+}
+
 const statusItems = computed(() => [
-  { label: 'AI 接入服务', value: '运行正常', tone: 'ok' as const, dot: true },
-  { label: '使用中的凭据', value: connections.value.filter(item => item.state === 'ACTIVE').length },
-  { label: '今日调用', value: `${calls.value.filter(call => isToday(call.createdAt)).length} 次` },
-  { label: '等待审批', value: pendingApprovals.value, tone: pendingApprovals.value ? 'warn' as const : undefined },
+  statusItem('可接入系统', systemsLoading.value, systemsError.value, systems.value.length),
+  statusItem('使用中的凭据', connectionsLoading.value, connectionsError.value, connections.value.filter(item => item.state === 'ACTIVE').length),
+  statusItem('调用记录（最近 50 条）', loadingCalls.value, callsError.value, calls.value.length),
+  statusItem('等待审批（最近 20 条）', approvalsLoading.value, approvalsError.value, pendingApprovals.value, true),
 ])
 
 const tryPhrases = computed(() => {
@@ -377,12 +378,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   })
-  const payload = await response.json().catch(() => ({}))
-  if (response.status === 401) throw new SessionExpired(payload.message || '登录已过期')
-  if (!response.ok || (payload.code && payload.code !== 200 && payload.code !== 0)) {
-    throw new Error(payload.message || '请求失败，请稍后重试')
-  }
-  return payload.data as T
+  return readEmployeePortalResult<T>(response, response.status === 401 ? '登录已过期' : '请求失败，请稍后重试')
 }
 
 function getToken() {
@@ -407,7 +403,7 @@ async function guarded(action: () => Promise<void>, onError: (message: string) =
   try {
     await action()
   } catch (failure) {
-    if (failure instanceof SessionExpired) signedOut(failure.message)
+    if (failure instanceof EmployeePortalError && failure.status === 401) signedOut(failure.message)
     else onError(failure instanceof Error ? failure.message : fallback)
   }
 }
@@ -448,14 +444,16 @@ async function signIn() {
 }
 
 async function loadSystems() {
+  if (systemsLoading.value) return
   systemsLoading.value = true
+  systemsError.value = ''
   await guarded(async () => {
     systems.value = await request<SystemOption[]>('/ai-tool-connections/options')
     if (!picked.value.length) {
       const current = systems.value.find(system => system.current) ?? systems.value[0]
       if (current) picked.value = [current.projectCode]
     }
-  }, () => { systems.value = [] }, '')
+  }, (message) => { systems.value = []; systemsError.value = message }, '系统列表加载失败')
   systemsLoading.value = false
 }
 
@@ -487,10 +485,13 @@ async function loadCapabilities() {
 }
 
 async function loadApprovals() {
+  if (approvalsLoading.value) return
+  approvalsLoading.value = true
   approvalsError.value = ''
   await guarded(async () => {
     approvals.value = await request<Approval[]>('/ai-tool-connections/approvals')
   }, (message) => { approvalsError.value = message }, '审批加载失败')
+  approvalsLoading.value = false
 }
 
 async function loadSkills() {
@@ -537,7 +538,7 @@ async function downloadSkill(skill: EmployeeSkill) {
     const response = await fetch(`${API}/ai-tool-connections/skills/${skill.skillId}/package`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-    if (response.status === 401) throw new SessionExpired('登录已过期')
+    if (response.status === 401) throw new EmployeePortalError('登录已过期', 401)
     if (!response.ok) throw new Error('下载失败')
     const url = URL.createObjectURL(await response.blob())
     const link = document.createElement('a')
@@ -546,7 +547,7 @@ async function downloadSkill(skill: EmployeeSkill) {
     link.click()
     URL.revokeObjectURL(url)
   } catch (failure) {
-    if (failure instanceof SessionExpired) signedOut(failure.message)
+    if (failure instanceof EmployeePortalError && failure.status === 401) signedOut(failure.message)
   } finally {
     downloadingId.value = null
   }

@@ -128,6 +128,8 @@ class ReachAiActivityTest {
             ReachAiActivityRecorder recorder = context.getBean(ReachAiActivityRecorder.class);
             recorder.flush();
             assertTrue(recorder.isPaused());
+            recorder.applyResponse("{\"data\":{\"enabled\":true}}");
+            assertTrue(recorder.isPaused());
             mvc.perform(get("/erp/customer/page").header("Origin", "https://erp.example.com"));
             assertEquals(0, recorder.pending());
         });

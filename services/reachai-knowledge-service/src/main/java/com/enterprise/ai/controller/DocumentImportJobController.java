@@ -28,6 +28,11 @@ public class DocumentImportJobController {
 
     private final DocumentImportJobService documentImportJobService;
 
+    @GetMapping("/personal-work")
+    public ApiResult<java.util.List<DocumentImportJobService.PersonalJob>> personalWork(HttpServletRequest request) {
+        return ApiResult.ok(documentImportJobService.personalWork(identity(request)));
+    }
+
     @GetMapping("/knowledge-bases/{knowledgeBaseCode}/scope")
     public ApiResult<DocumentImportResourceScope> knowledgeBaseScope(
             HttpServletRequest request,
@@ -109,7 +114,7 @@ public class DocumentImportJobController {
         return ApiResult.ok(documentImportJobService.describeFileScope(fileId));
     }
 
-    @PostMapping({"/files/{fileId}/reparse", "/files/{fileId}/reparse-preview"})
+    @PostMapping("/files/{fileId}/reparse-preview")
     public ApiResult<DocumentImportJobResponse> reparse(
             HttpServletRequest request,
             @PathVariable String fileId,

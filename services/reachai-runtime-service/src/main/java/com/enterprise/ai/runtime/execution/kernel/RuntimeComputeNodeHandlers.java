@@ -67,7 +67,7 @@ final class RuntimeComputeNodeHandlers {
     }
 
     RuntimeGraphSpecExecutionResult executeCode(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        Map<String, Object> config = merged(node, "codeConfig");
+        Map<String, Object> config = node.configOrEmpty();
         Map<String, Object> context = execution.variables();
         String executionMode = WorkflowSandboxNodeContract.normalizeCodeExecutionMode(config.get("executionMode"));
         if (config.containsKey("pluginProcess") && (!Boolean.TRUE.equals(config.get("pluginProcess"))
@@ -91,10 +91,8 @@ final class RuntimeComputeNodeHandlers {
             }
             return executeExpressionCode(node, config, context);
         }
-        boolean isJavascript = "javascript".equalsIgnoreCase(language) || "js".equalsIgnoreCase(language);
-        boolean isPython = "python".equalsIgnoreCase(language)
-                || "python3".equalsIgnoreCase(language)
-                || "py".equalsIgnoreCase(language);
+        boolean isJavascript = "javascript".equalsIgnoreCase(language);
+        boolean isPython = "python".equalsIgnoreCase(language);
         if (!isJavascript && !isPython) {
             return failure("RUNTIME_GRAPH_CODE_LANGUAGE_INVALID",
                     "代码节点只支持 javascript、python 或 expression，不支持：" + language, node.getId(), "CODE");
@@ -297,8 +295,15 @@ final class RuntimeComputeNodeHandlers {
                     "executorProvider", provider, "status", job.status()));
             return new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", serialize(result),
                     node.getId(), "CODE", List.of(Map.of("name", "submit-analysis", "detail", job.executionId())), meta);
-        } catch (RuntimeManagedAnalysisPort.ManagedSubmissionException error) {
-            return failure(error.code(), error.getMessage(), node.getId(), "CODE");
+        } catch (RuntimeException error) {
+            var failed = error instanceof RuntimeManagedAnalysisPort.ManagedSubmissionException rejected
+                    ? failure(rejected.code(), rejected.getMessage(), node.getId(), "CODE")
+                    : failure("GRAPH_MANAGED_SUBMISSION_FAILED", "托管任务提交结果未知", node.getId(), "CODE");
+            var meta = new LinkedHashMap<>(failed.metadata());
+            meta.put("nonRecoverableWrite", true);
+            meta.put("retryableFailure", false);
+            meta.put("dispatchStage", "UNKNOWN");
+            return failed.withMetadata(meta);
         }
     }
 
@@ -503,7 +508,7 @@ final class RuntimeComputeNodeHandlers {
     }
 
     RuntimeGraphSpecExecutionResult executeListOperator(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        Map<String, Object> config = merged(node, "listConfig");
+        Map<String, Object> config = node.configOrEmpty();
         Map<String, Object> context = execution.variables();
         String source = text(config.get("source"));
         if (!StringUtils.hasText(source)) {
@@ -655,18 +660,6 @@ final class RuntimeComputeNodeHandlers {
         }
     }
 
-    private Map<String, Object> merged(GraphSpec.Node node, String nestedKey) {
-        Map<String, Object> config = node.getConfig() == null ? Map.of() : node.getConfig();
-        Map<String, Object> merged = new LinkedHashMap<>();
-        if (config.get(nestedKey) instanceof Map<?, ?> nested) {
-            nested.forEach((key, value) -> merged.put(String.valueOf(key), value));
-        }
-        config.forEach((key, value) -> {
-            if (!nestedKey.equals(key) && value != null) merged.put(key, value);
-        });
-        return merged;
-    }
-
     private static long longValue(Object value, long fallback) {
         if (value instanceof Number number) return number.longValue();
         if (value != null) {
@@ -689,7 +682,7 @@ final class RuntimeComputeNodeHandlers {
     }
 
     RuntimeGraphSpecExecutionResult executeFileInput(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        Map<String, Object> config = merged(node, "fileConfig");
+        Map<String, Object> config = node.configOrEmpty();
         var context = execution.variables();
         String expression = text(config.get("sourceExpression"));
         Object ref = StringUtils.hasText(expression) ? valueResolver.resolveContextValue(expression, context) : null;
@@ -711,9 +704,12 @@ final class RuntimeComputeNodeHandlers {
     }
 
     RuntimeGraphSpecExecutionResult executeDocumentExtract(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
-        Map<String, Object> config = merged(node, "documentExtractConfig");
+        Map<String, Object> config = node.configOrEmpty();
         Map<String, Object> context = execution.variables();
-        String sourceExpr = firstText(text(config.get("sourceExpression")), text(config.get("source")), "lastOutput");
+        String sourceExpr = text(config.get("sourceExpression"));
+        if (!StringUtils.hasText(sourceExpr)) {
+            return failure("GRAPH_DOCUMENT_SOURCE_REQUIRED", "文档抽取需要配置 sourceExpression", node.getId(), "DOCUMENT_EXTRACT");
+        }
         String format = firstText(text(config.get("format")), "text").toLowerCase(Locale.ROOT);
         Object resolved = valueResolver.resolveContextValue(sourceExpr, context);
         List<?> fields = config.get("fields") instanceof List<?> list ? list : List.of();

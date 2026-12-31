@@ -2,7 +2,6 @@ package com.enterprise.ai.runtime.client.capability;
 
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 
-import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
 import com.enterprise.ai.common.capability.CapabilityInvocationResponse;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
 import com.enterprise.ai.common.capability.ConsoleCapabilityInvocationContracts;
@@ -33,16 +32,7 @@ public interface RuntimeCapabilityCatalogClient {
 
     Map<String, Object> getToolDefinition(String qualifiedName);
 
-    Map<String, Object> executeTool(String qualifiedName, Map<String, Object> request);
-
-    /**
-     * Runtime Kernel V2 typed port. The default adapter keeps existing in-process implementations
-     * source-compatible; the production gateway overrides this and transports Contract V1.
-     */
-    default CapabilityInvocationResponse invokeTool(String qualifiedName, Map<String, Object> request) {
-        CapabilityInvocationRequest invocation = CapabilityInvocationRequest.fromRuntime(qualifiedName, request);
-        return CapabilityInvocationResponse.fromLegacy(invocation, executeTool(qualifiedName, request));
-    }
+    CapabilityInvocationResponse invokeTool(String qualifiedName, Map<String, Object> request);
 
     Map<String, Object> getProject(String projectCode);
 
@@ -52,35 +42,26 @@ public interface RuntimeCapabilityCatalogClient {
 
     Map<String, Object> projectReadinessFacts(Long projectId);
 
-    default HttpApiConsoleContracts.ExecutionContext getHttpApiExecutionContext(
-            Long apiId, String projectCode) {
-        throw new UnsupportedOperationException("HTTP API owner execution context is unavailable");
-    }
+    HttpApiConsoleContracts.ExecutionContext getHttpApiExecutionContext(Long apiId, String projectCode);
 
-    default ConsoleCapabilityInvocationContracts.InvocationContext getBusinessMethodExecutionContext(
-            String qualifiedName, String projectCode) {
-        throw new UnsupportedOperationException("Business method owner execution context is unavailable");
-    }
+    HttpApiConsoleContracts.McpExecutionContext getHttpApiMcpExecutionContext(String qualifiedName, String projectCode);
 
-    default <T> T withBusinessMethodDraftScope(WorkflowReadOnlyTrialPolicy.BusinessMethodTrialScope scope,
-                                             BooleanSupplier currentDraft, Supplier<T> execution) {
-        throw new UnsupportedOperationException("Business method draft scope is unavailable");
-    }
+    ConsoleCapabilityInvocationContracts.InvocationContext getBusinessMethodExecutionContext(String qualifiedName,
+                                                                                           String projectCode);
+
+    <T> T withBusinessMethodDraftScope(WorkflowReadOnlyTrialPolicy.BusinessMethodTrialScope scope,
+                                      BooleanSupplier currentDraft, Supplier<T> execution);
 
     /**
      * Thread-confined execution scope (read-only trial draft pins) captured on the calling thread so that
      * parallel branches, parallel iterations and timed node attempts keep exactly the same authority.
      * Returns null when no scope is active.
      */
-    default Object captureThreadScope() {
-        return null;
-    }
+    Object captureThreadScope();
 
     /** Installs a scope captured by {@link #captureThreadScope()} on a worker thread. */
-    default void installThreadScope(Object captured) {
-    }
+    void installThreadScope(Object captured);
 
     /** Removes any scope installed on the current worker thread. */
-    default void clearThreadScope() {
-    }
+    void clearThreadScope();
 }

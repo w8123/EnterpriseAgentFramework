@@ -23,15 +23,23 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import static com.enterprise.ai.control.runtime.ControlRuntimeGovernanceSupport.normalizedLong;
+import static com.enterprise.ai.control.runtime.ControlRuntimeGovernanceSupport.normalizedText;
+import static com.enterprise.ai.control.runtime.ControlRuntimeGovernanceSupport.stringKeyMap;
+
 /** Attests Agent bindings and sandbox privileges before draft saves, copies, publication and project migration. */
 @org.springframework.stereotype.Component
+@lombok.RequiredArgsConstructor
 final class RuntimeAgentBindingGuard {
 
     private static final String SCRIPT_APPROVE_PERMISSION = "skill:script:approve";
     private static final Pattern SANDBOX_ENV_ID = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,47}$");
     private static final Set<String> SANDBOX_FIELDS = Set.of(
-            "enabled", "environmentId", "python", "javascript", "readFiles", "writeFiles", "reuseFiles");
-    private static final ObjectMapper JSON = new ObjectMapper();
+            "enabled", "environmentId", "python", "javascript", "visionEnabled", "readFiles", "writeFiles", "reuseFiles");
+    // Sandbox attestation may rewrite configJson. Never collapse duplicate planner choices before Runtime validates them.
+    private static final ObjectMapper JSON = new ObjectMapper()
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+            .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private static final List<String> AGENT_SKILL_ATTESTED_FIELDS = List.of(
             "skillId", "skillVersionId", "publisher", "name", "visibility", "projectCode",
@@ -45,44 +53,17 @@ final class RuntimeAgentBindingGuard {
 
     private final RuntimeProxyClient runtimeProxyClient;
     private final AgentSkillBindingSnapshotAssembler agentSkillBindingSnapshotAssembler;
-    private A2aRemoteBindingSnapshotAssembler a2aRemoteBindingSnapshotAssembler;
-    private AgentPluginCatalog plugins;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void setAgentPluginCatalog(AgentPluginCatalog plugins) {
-        this.plugins = plugins;
-    }
-
+    private final A2aRemoteBindingSnapshotAssembler a2aRemoteBindingSnapshotAssembler;
+    private final AgentPluginCatalog plugins;
     private void checkPlugins(HttpServletRequest request, Map<String, Object> changes) {
-        if (plugins == null) return;
         Object session = request == null ? null : request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
         plugins.validate(session instanceof PlatformAuthenticatedSession actor ? actor : null, changes);
     }
 
-    RuntimeAgentBindingGuard(RuntimeProxyClient runtimeProxyClient,
-                             AgentSkillBindingSnapshotAssembler agentSkillBindingSnapshotAssembler) {
-        this.runtimeProxyClient = runtimeProxyClient;
-        this.agentSkillBindingSnapshotAssembler = agentSkillBindingSnapshotAssembler;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void setA2aRemoteBindingSnapshotAssembler(A2aRemoteBindingSnapshotAssembler assembler) {
-        this.a2aRemoteBindingSnapshotAssembler = assembler;
-    }
-
     Map<String, Object> assembleDraft(HttpServletRequest request, String agentId, Map<String, Object> body) {
-        Map<String, Object> runtimeBody;
-        if (agentSkillBindingSnapshotAssembler == null) {
-            runtimeBody = body;
-        } else {
-            String agentProjectCode = body != null && body.containsKey("skills")
-                    ? resolveAgentProjectCode(agentId) : null;
-            runtimeBody = agentSkillBindingSnapshotAssembler.assemble(request, body, agentProjectCode);
-        }
-        if (a2aRemoteBindingSnapshotAssembler != null) {
-            runtimeBody = a2aRemoteBindingSnapshotAssembler.assemble(
-                    request, runtimeBody, agentId);
-        }
+        String agentProjectCode = body != null && body.containsKey("skills") ? resolveAgentProjectCode(agentId) : null;
+        Map<String, Object> runtimeBody = assembleSkills(request, body, agentProjectCode, agentId);
+        runtimeBody = a2aRemoteBindingSnapshotAssembler.assemble(request, runtimeBody, agentId);
         checkPlugins(request, runtimeBody);
         return attestSandbox(request, runtimeBody);
     }
@@ -125,7 +106,7 @@ final class RuntimeAgentBindingGuard {
     }
 
     void requireProjectMigrationAllowed(String agentId, Map<String, Object> body) {
-        if (agentSkillBindingSnapshotAssembler == null || body == null
+        if (body == null
                 || (!body.containsKey("projectId") && !body.containsKey("projectCode"))) {
             return;
         }
@@ -176,6 +157,13 @@ final class RuntimeAgentBindingGuard {
         return false;
     }
 
+    private Map<String, Object> assembleSkills(HttpServletRequest request, Map<String, Object> body,
+                                               String projectCode, String id) {
+        return StringUtils.hasText(projectCode)
+                ? agentSkillBindingSnapshotAssembler.assemble(request, body, projectCode)
+                : agentSkillBindingSnapshotAssembler.assembleForApplication(request, body, null, "AGENT", id);
+    }
+
     private String resolveAgentProjectCode(String agentId) {
         ResponseEntity<Object> response = runtimeProxyClient.getAgent(agentId);
         if (response == null || !response.getStatusCode().is2xxSuccessful()
@@ -191,10 +179,6 @@ final class RuntimeAgentBindingGuard {
     void revalidateForPublish(HttpServletRequest request,
                               String agentId,
                               Long configVersionId) {
-        if (agentSkillBindingSnapshotAssembler == null
-                && a2aRemoteBindingSnapshotAssembler == null && plugins == null) {
-            return;
-        }
         var response = runtimeProxyClient.agentVersion(agentId, configVersionId);
         if (response == null || !response.getStatusCode().is2xxSuccessful()
                 || !(response.getBody() instanceof Map<?, ?> value)
@@ -205,7 +189,7 @@ final class RuntimeAgentBindingGuard {
         var target = stringKeyMap(value);
         checkPlugins(request, target);
         attestSandbox(request, target);
-        if (agentSkillBindingSnapshotAssembler != null && target.containsKey("skills")) {
+        if (target.containsKey("skills")) {
             Object rawSkills = target.get("skills");
             if (!(rawSkills instanceof Collection<?> skills)) {
                 throw new ResponseStatusException(
@@ -213,8 +197,8 @@ final class RuntimeAgentBindingGuard {
                         "Agent config returned an invalid Skill binding snapshot");
             }
             if (!skills.isEmpty()) {
-                Map<String, Object> canonical = agentSkillBindingSnapshotAssembler.assemble(
-                        request, target, resolveAgentProjectCode(agentId));
+                Map<String, Object> canonical = assembleSkills(
+                        request, target, resolveAgentProjectCode(agentId), agentId);
                 requireAttestedSkillSnapshots(skills, canonical.get("skills"));
             }
         }
@@ -225,7 +209,7 @@ final class RuntimeAgentBindingGuard {
             HttpServletRequest request,
             String agentId,
             Map<String, Object> target) {
-        if (a2aRemoteBindingSnapshotAssembler == null || !target.containsKey("remoteAgents")) return;
+        if (!target.containsKey("remoteAgents")) return;
         Object persistedValue = target.get("remoteAgents");
         if (!(persistedValue instanceof Collection<?> persisted)) {
             throw new ResponseStatusException(
@@ -294,24 +278,4 @@ final class RuntimeAgentBindingGuard {
         }
     }
 
-    private Map<String, Object> stringKeyMap(Map<?, ?> source) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        source.forEach((key, value) -> result.put(String.valueOf(key), value));
-        return result;
-    }
-
-    private String normalizedText(Object value) {
-        String text = value == null ? null : String.valueOf(value).trim();
-        return StringUtils.hasText(text) ? text : null;
-    }
-
-    private Long normalizedLong(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        try {
-            return value == null || !StringUtils.hasText(String.valueOf(value))
-                    ? null : Long.parseLong(String.valueOf(value).trim());
-        } catch (NumberFormatException ignored) {
-            return null;
-        }
-    }
 }

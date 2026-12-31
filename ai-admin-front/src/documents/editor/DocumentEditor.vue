@@ -25,7 +25,6 @@ import EditorToolbar, { type ToolbarFormatState } from './EditorToolbar.vue'
 import FindReplaceBar from './FindReplaceBar.vue'
 import ImageBlockEditor from './ImageBlockEditor.vue'
 import {
-  acceptSuggestion,
   applyInlineFormat,
   clearFormat,
   createBlockId,
@@ -36,7 +35,6 @@ import {
   isTextEditableKind,
   mergeBlockWithPrevious,
   pasteTextAtRange,
-  rejectSuggestion,
   removeBlock,
   removeTableColumn,
   removeTableRow,
@@ -63,14 +61,12 @@ const props = withDefaults(
     content: DocContent
     readOnly: boolean
     title: string
-    focusId?: string
     highlights?: Anchor[]
     showRevisions: boolean
   }>(),
   {
     readOnly: false,
     title: '',
-    focusId: undefined,
     showRevisions: true,
   },
 )
@@ -82,6 +78,7 @@ const emit = defineEmits<{
   (e: 'comment', anchor: Anchor): void
   (e: 'ask', anchor: Anchor): void
   (e: 'issue', id: string): void
+  (e: 'decide', ids: string[], accept: boolean): void
   (e: 'undo'): void
   (e: 'redo'): void
 }>()
@@ -332,8 +329,6 @@ function syncLayoutMeasurements(allowRepaginate = true): LayoutInfo {
     currentLayout.value = nextInfo
     lastEmittedLayout = nextInfo
     emit('layout', nextInfo)
-  } else if (currentLayout.value.layoutId === 'layout-init') {
-    currentLayout.value = layout
   }
 
   if (currentPage.value > layout.pages) {
@@ -426,7 +421,7 @@ function handleCanvasBackgroundClick(event: MouseEvent) {
 }
 
 // Text block editing handlers
-function handleTextChange(payload: { blockId: string; text: string; caretOffset: number }) {
+function handleTextChange(payload: { blockId: string; text: string }) {
   if (props.readOnly) return
   const next = updateBlockText(props.content, payload.blockId, payload.text)
   emitContentChange(next)
@@ -568,7 +563,7 @@ function handleSetLineHeight(lineHeight: number) {
   emitContentChange(updateBlockProps(props.content, id, { lineHeight }))
 }
 
-async function handleInsertBlock(kind: Extract<BlockKind, 'paragraph' | 'heading' | 'table' | 'image' | 'pageBreak'>) {
+async function handleInsertBlock(kind: Extract<BlockKind, 'paragraph' | 'table' | 'image' | 'pageBreak'>) {
   if (props.readOnly) return
   const afterId = ensureTargetBlockId()
   let newBlock: Block
@@ -601,7 +596,7 @@ async function handleInsertBlock(kind: Extract<BlockKind, 'paragraph' | 'heading
     }
   } else {
     newBlock = {
-      id: createBlockId(kind === 'heading' ? 'h' : 'p'),
+      id: createBlockId('p'),
       kind,
       text: '',
     }
@@ -688,12 +683,12 @@ function handleEmitIssue(id: string) {
 
 function handleAcceptSuggestion(suggestionId: string) {
   if (props.readOnly) return
-  emitContentChange(acceptSuggestion(props.content, suggestionId))
+  emit('decide', [suggestionId], true)
 }
 
 function handleRejectSuggestion(suggestionId: string) {
   if (props.readOnly) return
-  emitContentChange(rejectSuggestion(props.content, suggestionId))
+  emit('decide', [suggestionId], false)
 }
 
 let issueCycleCursor = 0
@@ -1025,16 +1020,6 @@ watch(
   },
 )
 
-watch(
-  () => props.focusId,
-  async (nextFocusId) => {
-    if (!nextFocusId) return
-    await nextTick()
-    locate(nextFocusId)
-  },
-  { immediate: false },
-)
-
 onMounted(() => {
   measureViewportWidth()
   syncLayoutMeasurements(true)
@@ -1048,12 +1033,6 @@ onMounted(() => {
     if (rootRef.value) resizeObserver.observe(rootRef.value)
   }
   window.addEventListener('resize', handleWindowResize)
-
-  if (props.focusId) {
-    void nextTick(() => {
-      if (props.focusId) locate(props.focusId)
-    })
-  }
 })
 
 onBeforeUnmount(() => {

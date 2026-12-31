@@ -7,7 +7,6 @@ import {
   markStreamInterrupted,
   mergeToolCallDelta,
   parseSseBuffer,
-  parseSseFrame,
   reduceModelStreamEvent,
 } from './modelStream'
 import { MODEL_STREAM_INTERRUPTED } from '@/types/model'
@@ -42,6 +41,9 @@ describe('modelStream SSE parsing', () => {
       completionTokens: 2,
       totalTokens: 3,
     })
+    expect(decodeModelStreamEvent({ type: 'usage', usage: {
+      prompt_tokens: 1, completion_tokens: 2, total_tokens: 3,
+    } })?.usage).toBeNull()
   })
 
   it('preserves trailing CR across chunks so CR/LF split does not false-split a frame', () => {
@@ -74,8 +76,8 @@ describe('modelStream SSE parsing', () => {
   })
 
   it('supports real multiline data and ignores comments', () => {
-    const frame = parseSseFrame(
-      ': keep-alive\nevent: message\ndata: {"type":"content.delta",\ndata: "text":"x"}\n',
+    const { frames: [frame] } = parseSseBuffer(
+      ': keep-alive\nevent: message\ndata: {"type":"content.delta",\ndata: "text":"x"}\n\n',
     )
     expect(frame).not.toBeNull()
     expect(frame!.rawData).toBe('{"type":"content.delta",\n"text":"x"}')
@@ -97,7 +99,7 @@ describe('modelStream SSE parsing', () => {
   })
 
   it('marks invalid JSON as structured error event', () => {
-    const frame = parseSseFrame('data: {not-json}\n')
+    const { frames: [frame] } = parseSseBuffer('data: {not-json}\n\n')
     const event = decodeModelStreamEvent(frame!.data)
     expect(event?.type).toBe('error')
     expect(event?.code).toBe('MODEL_STREAM_INVALID_JSON')
@@ -219,7 +221,7 @@ describe('useModelStream fetch lifecycle', () => {
     const { useModelStream } = await import('./useModelStream')
     const stream = useModelStream()
     await stream.start(
-      { messages: [{ role: 'user', content: 'hi' }] },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'hi' }] },
       {
         onTerminal: (state) => terminals.push(state.terminal || ''),
       },
@@ -255,7 +257,7 @@ describe('useModelStream fetch lifecycle', () => {
     )
     const { useModelStream } = await import('./useModelStream')
     const stream = useModelStream()
-    const done = stream.start({ messages: [{ role: 'user', content: 'hi' }] })
+    const done = stream.start({ modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'hi' }] })
     await Promise.resolve()
     stream.stop()
     await done
@@ -311,7 +313,7 @@ describe('useModelStream fetch lifecycle', () => {
     }
 
     await stream.start(
-      { messages: [{ role: 'user', content: 'hi' }] },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'hi' }] },
       { onTerminal: (s) => terminals.push(s.terminal || '') },
     )
 
@@ -346,7 +348,7 @@ describe('useModelStream fetch lifecycle', () => {
     const { useModelStream } = await import('./useModelStream')
     const stream = useModelStream()
     await stream.start(
-      { messages: [{ role: 'user', content: 'hi' }] },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'hi' }] },
       { onTerminal: (s) => terminals.push(s.terminal || '') },
     )
     expect(terminals).toEqual(['error'])

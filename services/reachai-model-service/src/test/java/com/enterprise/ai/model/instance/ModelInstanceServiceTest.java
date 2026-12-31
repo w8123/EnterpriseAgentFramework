@@ -369,7 +369,7 @@ class ModelInstanceServiceTest {
     }
 
     @Test
-    void updateMergesMaskedConnection() {
+    void updatePreservesOmittedCredentialWithoutEchoingIt() {
         ModelInstanceEntity existing = savedLlm("id-1", "LLM One");
         when(mapper.selectById("id-1")).thenReturn(existing);
 
@@ -378,7 +378,6 @@ class ModelInstanceServiceTest {
         request.setModelType(ModelType.LLM);
         Map<String, Object> connection = new LinkedHashMap<>();
         connection.put("baseUrl", "https://api.openai.com/v1");
-        connection.put("apiKey", "sk-li******efgh");
         request.setConnection(connection);
 
         ModelInstanceResponse response = service.update("id-1", request);
@@ -563,8 +562,7 @@ class ModelInstanceServiceTest {
         byModel.setName("LLM One");
         byModel.setModelName("gpt-4.1-mini");
         byModel.setConnection(Map.of(
-                "baseUrl", "https://api.openai.com/v1",
-                "apiKey", "sk-l******efgh"));
+                "baseUrl", "https://api.openai.com/v1"));
 
         service.update("id-1", byModel);
         assertEquals(ModelTestStatus.UNKNOWN.name(), existing.getLastTestStatus());
@@ -576,8 +574,7 @@ class ModelInstanceServiceTest {
         ModelInstanceRequest byOptions = new ModelInstanceRequest();
         byOptions.setName("LLM One");
         byOptions.setConnection(Map.of(
-                "baseUrl", "https://api.openai.com/v1",
-                "apiKey", "sk-l******efgh"));
+                "baseUrl", "https://api.openai.com/v1"));
         byOptions.setDefaultOptions(Map.of("temperature", 0.2));
 
         service.update("id-1", byOptions);
@@ -586,21 +583,20 @@ class ModelInstanceServiceTest {
     }
 
     @Test
-    void updateKeepsLastTestWhenMaskedCredentialUnchanged() {
+    void updateKeepsLastTestWhenCredentialIsOmitted() {
         ModelInstanceEntity existing = savedLlmWithSuccess("id-1", "LLM One");
         when(mapper.selectById("id-1")).thenReturn(existing);
 
         ModelInstanceRequest request = new ModelInstanceRequest();
         request.setName("LLM One");
         request.setConnection(Map.of(
-                "baseUrl", "https://api.openai.com/v1",
-                "apiKey", "sk-l******efgh"));
+                "baseUrl", "https://api.openai.com/v1"));
 
         service.update("id-1", request);
 
         assertEquals(ModelTestStatus.SUCCESS.name(), existing.getLastTestStatus());
         assertEquals(42L, existing.getLastTestLatencyMs());
-        assertEquals("ok", existing.getLastTestError());
+        assertNull(existing.getLastTestError());
     }
 
     @Test
@@ -614,8 +610,7 @@ class ModelInstanceServiceTest {
         request.setStatus(ModelInstanceStatus.DISABLED);
         request.setProjectCode("proj-a");
         request.setConnection(Map.of(
-                "baseUrl", "https://api.openai.com/v1",
-                "apiKey", "sk-l******efgh"));
+                "baseUrl", "https://api.openai.com/v1"));
 
         service.update("id-1", request);
 
@@ -696,7 +691,7 @@ class ModelInstanceServiceTest {
         entity.setLastTestStatus(ModelTestStatus.SUCCESS.name());
         entity.setLastTestAt(java.time.LocalDateTime.now().minusMinutes(5));
         entity.setLastTestLatencyMs(42L);
-        entity.setLastTestError("ok");
+        entity.setLastTestError(null);
         return entity;
     }
 

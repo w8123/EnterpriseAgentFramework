@@ -101,12 +101,44 @@ public final class ExecutorReleaseStore {
         return next;
     }
 
+    private static final long RESERVATION_TTL_MILLIS = 7L * 24 * 3600 * 1000;
+
     void reserve(String id, Pin pin) {
         validatePin(pin, true);
         Path file = reservation(id, true);
+        sweepExpiredReservationsQuietly(file.getParent());
         if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw SandboxAdminException.conflict("执行器已锁定");
         atomicReplace(file.getParent(), file, ".reserve-", "执行器版本记录异常",
                 temp -> Files.write(temp, mapper.writeValueAsBytes(pin), StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING));
+    }
+
+    void release(String id) {
+        if (id == null || !id.matches("mex_[a-f0-9]{32}")) {
+            return;
+        }
+        Path jobsDir = childDir("jobs", false, null);
+        if (jobsDir == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(jobsDir.resolve(id + ".json"));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void sweepExpiredReservationsQuietly(Path jobsDir) {
+        if (jobsDir == null) return;
+        long cutoff = System.currentTimeMillis() - RESERVATION_TTL_MILLIS;
+        try (var stream = Files.newDirectoryStream(jobsDir, "mex_*.json")) {
+            for (Path candidate : stream) {
+                BasicFileAttributes attrs = readAttrs(candidate);
+                if (attrs != null && attrs.isRegularFile() && !attrs.isSymbolicLink()
+                        && attrs.lastModifiedTime().toMillis() < cutoff) {
+                    Files.deleteIfExists(candidate);
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     Pin reserved(String id) {
@@ -197,7 +229,11 @@ public final class ExecutorReleaseStore {
         try {
             temp = Files.createTempFile(dir, prefix, ".tmp");
             writer.write(temp);
-            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
             moved = true;
         } catch (IOException e) { throw SandboxAdminException.unavailable("原子写入存储文件失败"); }
         finally { if (!moved && temp != null) { try { Files.deleteIfExists(temp); } catch (IOException ignored) {} } }

@@ -1,11 +1,7 @@
 import type { ConversationEventEnvelope } from '../conversationEvents'
-import { createEvent } from '../conversationEvents'
+import { createEvent, unconfirmedTurn } from '../conversationEvents'
 import { isBlockingUiRequest } from '../normalizeUiRequest'
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  return value as Record<string, unknown>
-}
+import { asPayload as asRecord, completionProblem, isCompletion } from './streamOutcome'
 
 function textFromDelta(data: unknown): string {
   const record = asRecord(data)
@@ -24,15 +20,6 @@ export function extractEmbedPublicMetadata(
   if (!completion) return undefined
   const nested = asRecord(completion.metadata)
   if (nested) return { ...nested }
-  // 兼容：若调用方已传入纯 metadata 对象（无 answer/uiRequest 信封）
-  if (
-    !('answer' in completion)
-    && !('uiRequest' in completion)
-    && !('sessionId' in completion)
-    && !('toolCalls' in completion)
-  ) {
-    return { ...completion }
-  }
   return undefined
 }
 
@@ -79,6 +66,13 @@ export function adaptEmbedEvent(
     case 'page.action.requested':
       return createEvent('page.action.requested', data, { sessionId })
     case 'message.completed': {
+      if (!isCompletion(record)) return unconfirmedTurn(sessionId, 'EMBED_OUTCOME_UNCONFIRMED')
+      const meta = asRecord(record.metadata) || {}
+      const problem = completionProblem(record, meta)
+      if (problem === 'unconfirmed') return unconfirmedTurn(sessionId, 'EMBED_OUTCOME_UNCONFIRMED')
+      if (problem === 'failed') {
+        return adaptEmbedEvent('error', { code: record.code || meta.code, message: record.message || record.answer }, { sessionId })
+      }
       const answer = record?.answer != null ? String(record.answer) : undefined
       const uiRequest = record?.uiRequest
       const payload = completionPayload(record, data, sessionId, answer)
@@ -90,23 +84,19 @@ export function adaptEmbedEvent(
       }
       return createEvent('turn.completed', payload, { sessionId })
     }
-    case 'error':
-    case 'execution.error': {
+    case 'error': {
       const rawMessage = record?.message != null
         ? String(record.message)
         : (typeof data === 'string' ? data : 'Embed 对话失败')
       const message = rawMessage === '助手暂时无法完成请求，请稍后重试或联系管理员'
         ? '助手未能完成请求，请先核对业务记录，再决定是否重试。'
         : rawMessage
-      return createEvent('turn.failed', { message, error: message, code: record?.code, retryable: false }, { sessionId })
+      return createEvent('turn.failed', {
+        message, error: message, code: record?.code, retryable: record?.code === 'AGENT_INPUT_INVALID',
+      }, { sessionId })
     }
-    case 'execution.started':
-      return createEvent('turn.started', record || {}, { sessionId })
     case 'turn.progress':
       return createEvent('turn.progress', record || {}, { sessionId })
-    case 'execution.completed': {
-      return adaptEmbedEvent('message.completed', data, extras)
-    }
     case 'supervisor.step':
     case 'reasoning.delta':
       return null

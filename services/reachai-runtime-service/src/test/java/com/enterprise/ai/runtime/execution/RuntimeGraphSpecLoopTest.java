@@ -37,7 +37,7 @@ class RuntimeGraphSpecLoopTest {
                 new WorkflowHttpClient(
                         objectMapper,
                         WorkflowHttpEgressPolicy.permissiveForTests(),
-                        mock(RuntimeWorkflowCredentialService.class)));
+                        mock(RuntimeWorkflowCredentialService.class)), null);
     }
 
     @Test
@@ -70,7 +70,7 @@ class RuntimeGraphSpecLoopTest {
         assertFalse(trace.contains(markerA));
         assertFalse(trace.contains(markerB));
         assertFalse(trace.contains(markerC));
-        assertTrue(trace.contains("collectionSize=3") || trace.contains("\"collectionSize\":3"));
+        assertEquals(3, ((Map<?, ?>) result.metadata().get("traceSummary")).get("collectionSize"));
     }
 
     @Test
@@ -246,12 +246,15 @@ class RuntimeGraphSpecLoopTest {
                   "edges":[]
                 }
                 """;
-        RuntimeGraphSpecExecutionResult result = executor.execute(
-                graph,
-                Map.of("var", Map.of("items", List.of("a", "b"))),
+        var hundred = java.util.stream.IntStream.range(0, 100).mapToObj(Integer::toString).toList();
+        var result = executor.execute(graph, Map.of("var", Map.of("items", hundred)),
                 WorkflowExecutionIdentity.untrustedDebug());
         assertTrue(result.success(), result::answer);
-        assertEquals(List.of("a", "b"), result.metadata().get("structuredOutput"));
+        assertEquals(hundred, result.metadata().get("structuredOutput"));
+        var excess = executor.execute(graph, Map.of("var", Map.of("items", java.util.Collections.nCopies(101, "x"))),
+                WorkflowExecutionIdentity.untrustedDebug());
+        assertFalse(excess.success());
+        assertEquals("RUNTIME_GRAPH_LOOP_MAX_ITERATIONS", excess.code());
     }
 
     private String loopGraph(String collection, int maxIterations) {

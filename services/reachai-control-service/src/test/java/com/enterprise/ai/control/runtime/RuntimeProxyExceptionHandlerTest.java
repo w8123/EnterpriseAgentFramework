@@ -66,6 +66,8 @@ class RuntimeProxyExceptionHandlerTest {
     void preservesStructuredNotFoundForRepeatedAgentDeletion() throws Exception {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
         byte[] body = "{\"code\":\"AGENT_NOT_FOUND\"}".getBytes(StandardCharsets.UTF_8);
+        when(runtimeClient.getAgent("deleted-agent")).thenReturn(org.springframework.http.ResponseEntity.ok(
+                Map.of("id", "deleted-agent", "projectCode", "orders")));
         when(runtimeClient.deleteAgent("deleted-agent")).thenThrow(new FeignException.NotFound(
                 "upstream-private-address", Request.create(Request.HttpMethod.DELETE,
                 "/api/agents/deleted-agent", Map.of(), null, StandardCharsets.UTF_8, null), body,
@@ -83,6 +85,8 @@ class RuntimeProxyExceptionHandlerTest {
     void preservesRuntimeConflictForWorkflowWorkingCopySave() throws Exception {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
         Map<String, Object> request = Map.of("baseRevision", "revision-1");
+        when(runtimeClient.getWorkflow("wf-1")).thenReturn(org.springframework.http.ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectCode", "orders")));
         when(runtimeClient.saveWorkflowWorkingCopy("wf-1", request))
                 .thenThrow(conflict(Request.HttpMethod.PUT, "/api/workflows/wf-1/working-copy"));
 
@@ -119,6 +123,8 @@ class RuntimeProxyExceptionHandlerTest {
     void reportsRuntimeReadTimeoutAsActionableGatewayTimeout() throws Exception {
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
         Map<String, Object> request = Map.of("workflowId", "wf-1");
+        when(runtimeClient.getWorkflow("wf-1")).thenReturn(org.springframework.http.ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectCode", "orders")));
         when(runtimeClient.debugWorkflowRun(request))
                 .thenThrow(new RetryableException(
                         500,
@@ -146,7 +152,7 @@ class RuntimeProxyExceptionHandlerTest {
 
     private static MockMvc mockMvc(RuntimeProxyClient runtimeClient) {
         return MockMvcBuilders
-                .standaloneSetup(new ControlRuntimePublicController(runtimeClient))
+                .standaloneSetup(new RuntimeControllerFixture(runtimeClient).build())
                 .setControllerAdvice(new GlobalExceptionHandler(), new RuntimeProxyExceptionHandler())
                 .build();
     }

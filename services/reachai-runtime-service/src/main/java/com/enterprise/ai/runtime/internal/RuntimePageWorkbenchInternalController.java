@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.internal;
 
 import com.enterprise.ai.runtime.internal.RuntimePageWorkbenchPublishedQueryService;
+import com.enterprise.ai.runtime.internal.RuntimePageWorkbenchPublishedQueryService.PageActionReferenceView;
 import com.enterprise.ai.runtime.internal.RuntimePageWorkbenchPublishedQueryService.PublishedWorkflowView;
 import com.enterprise.ai.runtime.workflow.RuntimePageWorkbenchExecutionReadinessService;
 import com.enterprise.ai.runtime.workflow.RuntimePageWorkbenchExecutionReadinessService.ExecutionReadinessView;
@@ -67,6 +68,14 @@ public class RuntimePageWorkbenchInternalController {
             @PathVariable String projectCode,
             @RequestParam(required = false) String pageKey) {
         return ResponseEntity.ok(queryService.list(projectCode, pageKey));
+    }
+
+    @GetMapping("/internal/runtime/page-workbench/projects/{projectCode}/action-references")
+    public ResponseEntity<List<PageActionReferenceView>> actionReferences(
+            @PathVariable String projectCode,
+            @RequestParam String pageKey,
+            @RequestParam String actionKey) {
+        return ResponseEntity.ok(queryService.listActionReferences(projectCode, pageKey, actionKey));
     }
 
     @GetMapping("/internal/runtime/page-workbench/projects/{projectCode}/release-readiness")

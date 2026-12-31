@@ -25,7 +25,7 @@ public final class EgressIpPolicy {
 
     /** Default ReachAI platform service ports (including sandbox-worker 18608) that must never be reached by SSRF egress. */
     private static final Set<Integer> REACHAI_INTERNAL_PORTS = Set.of(
-            18601, 18602, 18603, 18604, 18605, 18608);
+            18601, 18602, 18603, 18604, 18605, 18608, 18609);
 
     private EgressIpPolicy() {
     }

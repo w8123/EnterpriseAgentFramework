@@ -57,13 +57,11 @@ import {
   testStatusLabel,
   testStatusTone,
   type ModelInstanceDraft,
-  readModelApiPayload,
   validateDraftForSave,
 } from './modelCenterUi'
-import { usePlatformCan } from '@/auth/usePlatformCan'
-import { PLATFORM_PERMISSION_MODEL_MANAGE } from '@/auth/platformAccess'
-const { can } = usePlatformCan()
-const canManageModels = computed(() => can(PLATFORM_PERMISSION_MODEL_MANAGE))
+import { platformSessionUser } from '@/auth/platformSession'
+import { allowsModelAction } from './modelCenterUi'
+import { confirmModelDisable } from './modelReferences'
 
 const route = useRoute()
 const router = useRouter()
@@ -71,6 +69,11 @@ const router = useRouter()
 const loading = ref(false)
 const loadError = ref('')
 const instance = ref<ModelInstance | null>(null)
+const permits = (action: 'WRITE' | 'DELETE' | 'REUSE') => !!instance.value &&
+  allowsModelAction(platformSessionUser.value?.permissionGrants, instance.value, action)
+const canManageModels = computed(() => permits('WRITE'))
+const canArchive = computed(() => permits('DELETE'))
+const canReuse = computed(() => permits('REUSE'))
 const editing = ref(false)
 const draft = ref<ModelInstanceDraft | null>(null)
 const apiKey = ref('')
@@ -118,7 +121,7 @@ async function loadDetail() {
   loadError.value = ''
   try {
     const { data } = await getModelInstance(instanceId.value)
-    instance.value = readModelApiPayload<ModelInstance>(data)
+    instance.value = data
     if (!editing.value) {
       draft.value = null
       apiKey.value = ''
@@ -135,7 +138,7 @@ async function loadDetail() {
 }
 
 function enterEdit() {
-  if (!instance.value || archived.value) return
+  if (!canManageModels.value || !instance.value || archived.value) return
   const next = draftFromInstance(instance.value)
   draft.value = next
   apiKey.value = ''
@@ -166,9 +169,9 @@ function syncFormDraft(): ModelInstanceDraft | null {
 
 async function handleDraftTest() {
   const current = syncFormDraft()
-  if (!current || !instance.value) return
+  if (!canManageModels.value || !current || !instance.value) return
   draft.value = current
-  const error = validateDraftForSave(current, apiKey.value, { mode: 'update' })
+  const error = validateDraftForSave(current, apiKey.value)
   if (error) {
     ElMessage.warning(error)
     return
@@ -177,7 +180,7 @@ async function handleDraftTest() {
   try {
     const payload = buildDraftTestRequest(current, apiKey.value, { instanceId: instance.value.id })
     const { data } = await testModelInstanceDraft(payload)
-    const result = readModelApiPayload<ModelInstanceTestResult>(data)
+    const result = data
     draftTestResult.value = result
     draftTestStale.value = false
     if (result.success) ElMessage.success('草稿测试通过')
@@ -191,7 +194,7 @@ async function handleDraftTest() {
 }
 
 async function handleSavedTest() {
-  if (!instance.value || archived.value) return
+  if (!canManageModels.value || !instance.value || archived.value) return
   if (instance.value.modelType === 'ASR') {
     await router.push({ name: 'ModelPlayground', query: { mode: 'probe', instance: instance.value.id } })
     return
@@ -199,7 +202,7 @@ async function handleSavedTest() {
   testing.value = true
   try {
     const { data } = await testModelInstance(instance.value.id)
-    const result = readModelApiPayload<ModelInstanceTestResult>(data)
+    const result = data
     if (result.success) {
       ElMessage.success('测试通过')
     } else {
@@ -215,9 +218,9 @@ async function handleSavedTest() {
 
 async function handleSave() {
   const current = syncFormDraft()
-  if (!current || !instance.value) return
+  if (!canManageModels.value || !current || !instance.value) return
   draft.value = current
-  const error = validateDraftForSave(current, apiKey.value, { mode: 'update' })
+  const error = validateDraftForSave(current, apiKey.value)
   if (error) {
     ElMessage.warning(error)
     return
@@ -226,7 +229,7 @@ async function handleSave() {
   try {
     const payload = buildUpdateRequest(current, apiKey.value)
     const { data } = await updateModelInstance(instance.value.id, payload)
-    instance.value = readModelApiPayload<ModelInstance>(data)
+    instance.value = data
     editing.value = false
     dirty.value = false
     draft.value = null
@@ -243,7 +246,8 @@ async function handleSave() {
 }
 
 async function handleToggle() {
-  if (!instance.value || archived.value) return
+  if (!instance.value || archived.value || !canManageModels.value) return
+  const target = instance.value
   const nextStatus = instance.value.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
   if (nextStatus === 'ACTIVE' && instance.value.lastTestStatus !== 'SUCCESS') {
     try {
@@ -256,13 +260,15 @@ async function handleToggle() {
       return
     }
   }
+  if (nextStatus === 'DISABLED' && !await confirmModelDisable(target)) return
+  if (!canManageModels.value || instance.value !== target || archived.value) return
   toggling.value = true
   try {
     const { data } = await updateModelInstance(
       instance.value.id,
       buildStatusUpdateRequest(instance.value, nextStatus),
     )
-    instance.value = readModelApiPayload<ModelInstance>(data)
+    instance.value = { ...target, ...data }
     ElMessage.success(nextStatus === 'ACTIVE' ? '已启用' : '已停用')
   } catch (err) {
     ElMessage.error(err instanceof Error ? err.message : '更新状态失败')
@@ -272,7 +278,8 @@ async function handleToggle() {
 }
 
 async function handleArchive() {
-  if (!instance.value || archived.value) return
+  if (!instance.value || archived.value || !canArchive.value) return
+  const target = instance.value
   try {
     await ElMessageBox.confirm(`模型「${instance.value.name}」：${ARCHIVE_CONFIRM_MESSAGE}`, '删除模型（归档）', {
       type: 'warning',
@@ -282,6 +289,7 @@ async function handleArchive() {
   } catch {
     return
   }
+  if (!canArchive.value || instance.value !== target || archived.value) return
   archiving.value = true
   try {
     await archiveModelInstance(instance.value.id)
@@ -302,12 +310,22 @@ function ensureEditingDraft() {
 }
 
 async function handleSelectReplaceTemplate(template: ModelTemplate) {
+  if (!canReuse.value || !instance.value) return
+  if (instance.value.providerAccountId && template.provider !== instance.value.provider) {
+    ElMessage.warning('账号模型只能选择同一厂商的模型')
+    return
+  }
   ensureEditingDraft()
   if (!draft.value) return
   if (template.modelType === 'EMBEDDING' || draft.value.modelType === 'EMBEDDING') {
     await ElMessageBox.alert(EMBEDDING_REPLACE_WARNING, '向量模型更换提示', { type: 'warning' })
   }
-  draft.value = applyTemplateToDraft(draft.value, template)
+  if (!canReuse.value || !instance.value) return
+  const previous = draft.value
+  const replacement = applyTemplateToDraft(previous, template)
+  draft.value = instance.value.providerAccountId
+    ? { ...replacement, connection: previous.connection, apiKeyConfigured: previous.apiKeyConfigured }
+    : replacement
   apiKey.value = ''
   replaceVisible.value = false
   markDirty()
@@ -315,6 +333,7 @@ async function handleSelectReplaceTemplate(template: ModelTemplate) {
 }
 
 async function handleSelectCustomReplace() {
+  if (!canReuse.value) return
   ensureEditingDraft()
   if (!draft.value) return
   customReplace.value = {
@@ -332,7 +351,10 @@ async function confirmCustomReplace() {
   if (draft.value.modelType === 'EMBEDDING') {
     await ElMessageBox.alert(EMBEDDING_REPLACE_WARNING, '向量模型更换提示', { type: 'warning' })
   }
-  draft.value = applyCustomUpstreamToDraft(draft.value, customReplace.value)
+  if (!canReuse.value || !instance.value) return
+  draft.value = instance.value.providerAccountId
+    ? { ...draft.value, modelName: customReplace.value.modelName.trim() }
+    : applyCustomUpstreamToDraft(draft.value, customReplace.value)
   apiKey.value = ''
   customReplaceVisible.value = false
   markDirty()
@@ -420,14 +442,14 @@ onBeforeUnmount(() => {
         <template #actions>
           <LiquidGlassButton source="wallpaper" :icon="Refresh" :loading="loading" @click="loadDetail">刷新</LiquidGlassButton>
           <LiquidGlassButton source="wallpaper"
-            v-if="canManageModels && !archived && !editing"
+            v-if="canManageModels && !archived && !editing && instance?.capabilityMode !== 'DECISION'"
             :loading="testing"
             @click="handleSavedTest"
           >
             测试
           </LiquidGlassButton>
           <LiquidGlassButton source="wallpaper"
-            v-if="canManageModels && !archived && !editing && !instance.providerAccountId"
+            v-if="canReuse && !archived && !editing && !instance.providerAccountId"
             @click="connectionReuseVisible = true"
           >使用此连接添加模型</LiquidGlassButton>
           <LiquidGlassButton source="wallpaper"
@@ -447,12 +469,12 @@ onBeforeUnmount(() => {
             编辑配置
           </LiquidGlassButton>
           <LiquidGlassButton source="wallpaper"
-            v-if="canManageModels && !archived"
+            v-if="canReuse && !archived"
             @click="replaceVisible = true"
           >
             更换上游模型
           </LiquidGlassButton>
-          <LiquidGlassButton v-if="canManageModels && !archived && !editing" source="wallpaper"
+          <LiquidGlassButton v-if="canArchive && !archived && !editing" source="wallpaper"
             :icon="Delete" :loading="archiving" @click="handleArchive">
             删除（归档）
           </LiquidGlassButton>
@@ -536,12 +558,12 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div v-if="canManageModels && !archived" class="panel-actions">
-            <el-button :loading="testing" @click="handleSavedTest">测试当前已保存配置</el-button>
+            <el-button v-if="instance.capabilityMode !== 'DECISION'" :loading="testing" @click="handleSavedTest">测试当前已保存配置</el-button>
           </div>
         </WorkbenchPanel>
         </div>
 
-        <WorkbenchPanel v-if="canManageModels && !archived" class="glass-workspace-adaptive model-detail__danger" title="删除模型" density="comfortable">
+        <WorkbenchPanel v-if="canArchive && !archived" class="glass-workspace-adaptive model-detail__danger" title="删除模型" density="comfortable">
           <div class="model-detail__danger-content">
             <p>删除会将模型归档，归档后无法恢复。已有业务引用不会自动移除，继续调用可能失败。</p>
             <el-button type="danger" plain :icon="Delete" :loading="archiving" @click="handleArchive">
@@ -551,7 +573,7 @@ onBeforeUnmount(() => {
         </WorkbenchPanel>
       </div>
 
-      <div v-else-if="draft" class="model-detail__edit">
+      <div v-else-if="draft && canManageModels" class="model-detail__edit">
         <LiquidGlassNotice
           source="wallpaper"
           title="编辑模式下可修改名称、modelName、连接配置与默认参数。模型类型不可变；供应商请通过「更换上游模型」调整。"
@@ -561,12 +583,9 @@ onBeforeUnmount(() => {
             ref="formRef"
             :draft="draft"
             :api-key="apiKey"
-            mode="update"
+            :can-replace="canReuse"
             :instance-id="instance?.id"
             :account-name="instance?.providerAccountName || undefined"
-            lock-model-type
-            lock-provider
-            :show-enable-toggle="false"
             @update:draft="draft = $event; markDirty()"
             @update:api-key="apiKey = $event; markDirty()"
             @runtime-changed="markDirty"
@@ -582,7 +601,7 @@ onBeforeUnmount(() => {
       </div>
     </template>
 
-    <ModelConnectionReuseDialog v-model:open="connectionReuseVisible" :source="instance"
+    <ModelConnectionReuseDialog v-if="instance && canReuse && !instance.providerAccountId" v-model:open="connectionReuseVisible" :source="instance"
       @created="router.push({ name: 'ModelInstanceDetail', params: { id: $event } })" />
 
     <AppDialog
@@ -609,15 +628,15 @@ onBeforeUnmount(() => {
     >
       <el-form label-position="top">
         <el-form-item label="供应商" required>
-          <el-input v-model="customReplace.provider" />
+          <el-input :disabled="!!instance?.providerAccountId" v-model="customReplace.provider" />
         </el-form-item>
         <el-form-item label="上游 modelName" required>
           <el-input v-model="customReplace.modelName" />
         </el-form-item>
-        <el-form-item label="Base URL" required>
+        <el-form-item v-if="!instance?.providerAccountId" label="Base URL" required>
           <el-input v-model="customReplace.baseUrl" />
         </el-form-item>
-        <el-form-item label="接口 Path">
+        <el-form-item v-if="!instance?.providerAccountId" label="接口 Path">
           <el-input v-model="customReplace.path" />
         </el-form-item>
       </el-form>

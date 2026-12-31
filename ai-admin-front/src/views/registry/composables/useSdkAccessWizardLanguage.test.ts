@@ -104,13 +104,13 @@ describe('C# SDK access', () => {
     const language = ref<SdkAccessLanguage>('go')
     const project = ref({ id: 27 } as ScanProject)
     mocks.getManifest.mockResolvedValueOnce({ data: { sdkArtifacts: [
-      { language: 'go', packageName: 'github.com/w8123/EnterpriseAgentFramework/reachai-go', downloadUrl: '/go.zip', integritySha256: 'd'.repeat(64), installCommandTemplate: 'go mod edit' },
+      { language: 'go', packageName: 'github.com/w8123/EnterpriseAgentFramework/reachai-go/v2', downloadUrl: '/go.zip', integritySha256: 'd'.repeat(64), installCommandTemplate: 'go mod edit' },
     ] } })
     const wizard = useSdkAccessWizardLanguage(language, project)
     await vi.waitFor(() => expect(wizard.goArtifactReady.value).toBe(true))
     expect(mocks.getManifest).toHaveBeenCalledWith(27, 'go')
     mocks.getManifest.mockResolvedValueOnce({ data: { sdkArtifacts: [
-      { language: 'go', packageName: 'github.com/w8123/EnterpriseAgentFramework/reachai-go', downloadUrl: '/go.zip', integritySha256: null, installCommandTemplate: 'go mod edit' },
+      { language: 'go', packageName: 'github.com/w8123/EnterpriseAgentFramework/reachai-go/v2', downloadUrl: '/go.zip', integritySha256: null, installCommandTemplate: 'go mod edit' },
     ] } })
     await wizard.loadGoManifest()
     expect(wizard.goArtifactReady.value).toBe(false)

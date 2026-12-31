@@ -28,41 +28,65 @@ final class ControlRuntimeGovernanceSupport {
 
 
     static PlatformAuthenticatedSession requireRuntimePermission(ControlRuntimePublicController c, String permission) {
-        return c.runtimeManagementAccess == null ? null : c.runtimeManagementAccess.require(permission);
+        return c.runtimeManagementAccess.require(permission);
     }
 
     static PlatformAuthenticatedSession requireRuntimeProject(ControlRuntimePublicController c,
                                                               String permission,
                                                               Long projectId,
                                                               String projectCode) {
-        return c.runtimeManagementAccess == null
-                ? null
-                : c.runtimeManagementAccess.requireProject(permission, projectId, projectCode);
+        return c.runtimeManagementAccess.requireProject(permission, projectId, projectCode);
     }
 
     static void requireRuntimeBodyProject(ControlRuntimePublicController c,
                                           PlatformAuthenticatedSession session,
                                           String permission,
                                           Map<String, Object> body) {
-        if (c.runtimeManagementAccess != null) {
-            c.runtimeManagementAccess.requireBodyProject(session, permission, body);
-        }
+        c.runtimeManagementAccess.requireBodyProject(session, permission, body);
     }
 
     static void requireRuntimeResponseProject(ControlRuntimePublicController c,
                                               PlatformAuthenticatedSession session,
                                               String permission,
                                               ResponseEntity<?> response) {
-        if (c.runtimeManagementAccess != null) {
-            c.runtimeManagementAccess.requireResponseProject(session, permission, response);
+        c.runtimeManagementAccess.requireResponseProject(session, permission, response);
+    }
+
+    static List<String> resolveRunOpsOverviewProjects(ControlRuntimePublicController c, String requestedProjectCode) {
+        return resolveOverviewProjects(c, PlatformPermissions.RUNOPS_READ, requestedProjectCode);
+    }
+
+    /** Only a global grant omits the Runtime project constraint. */
+    static List<String> resolveOverviewProjects(ControlRuntimePublicController c, String permission,
+                                                        String requestedProjectCode) {
+        if (StringUtils.hasText(requestedProjectCode)) {
+            String trimmed = requestedProjectCode.trim();
+            requireRuntimeProject(c, permission, null, trimmed);
+            return List.of(trimmed);
         }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, permission);
+        if (session.hasGlobalPermission(permission)) {
+            return null;
+        }
+        List<String> allowed = session.permissionGrants().stream()
+                .filter(grant -> ("*".equals(grant.permissionCode())
+                        || permission.equals(grant.permissionCode()))
+                        && "PROJECT".equalsIgnoreCase(grant.scopeType())
+                        && StringUtils.hasText(grant.scopeValue()))
+                .map(grant -> grant.scopeValue().trim())
+                .distinct()
+                .toList();
+        if (allowed.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "platform permission is required for the Runtime project: " + permission);
+        }
+        return allowed;
     }
 
     static void requireWorkflowPayload(ControlRuntimePublicController c,
                                        PlatformAuthenticatedSession session,
                                        String permission,
                                        Map<String, Object> body) {
-        if (c.runtimeManagementAccess == null) return;
         String workflowId = normalizedText(body == null ? null : body.get("workflowId"));
         if (StringUtils.hasText(workflowId)) {
             requireRuntimeResponseProject(c, session, permission, c.runtimeProxyClient.getWorkflow(workflowId));
@@ -75,7 +99,6 @@ final class ControlRuntimeGovernanceSupport {
                                     PlatformAuthenticatedSession session,
                                     String permission,
                                     Map<String, Object> body) {
-        if (c.runtimeManagementAccess == null) return;
         String agentId = normalizedText(body == null ? null : body.get("targetId"));
         if (!StringUtils.hasText(agentId)) {
             agentId = normalizedText(body == null ? null : body.get("agentId"));
@@ -88,9 +111,7 @@ final class ControlRuntimeGovernanceSupport {
     }
 
     static void requireExistingWorkflowWrite(ControlRuntimePublicController c,
-                                             String workflowId,
-                                             Map<String, Object> optionalMigrationBody) {
-        if (c.runtimeManagementAccess == null) return;
+                                             String workflowId) {
         PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
         ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(workflowId);
         requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
@@ -99,41 +120,41 @@ final class ControlRuntimeGovernanceSupport {
     static ResponseEntity<Object> updateWorkflow(ControlRuntimePublicController c,
                                                  String id,
                                                  Map<String, Object> body) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-            if (body != null && (body.containsKey("projectId") || body.containsKey("projectCode"))) {
-                requireRuntimeBodyProject(c, session, PlatformPermissions.WORKFLOW_WRITE, body);
-            }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
+        ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
+        requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
+        if (body != null && (body.containsKey("projectId") || body.containsKey("projectCode"))) {
+            c.runtimeManagementAccess.checkAssignment(session, PlatformPermissions.WORKFLOW_WRITE, current.getBody(), body);
         }
-        return c.runtimeProxyClient.updateWorkflow(id, c.guardWorkflow(body, body, false));
+        body = c.guardWorkflow(body, current.getBody(), false, id);
+        return c.runtimeProxyClient.updateWorkflow(id, body);
     }
 
     static ResponseEntity<Object> applySdkParamOverrides(ControlRuntimePublicController c,
                                                          String id,
                                                          Map<String, Object> body) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
-            if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_WRITE);
+        ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
+        requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_WRITE, current);
+        if (!current.getStatusCode().is2xxSuccessful()) return current;
         return c.runtimeProxyClient.applySdkParamOverrides(id, body);
     }
 
     static ResponseEntity<Object> deleteWorkflow(ControlRuntimePublicController c, String id) {
-        if (c.runtimeManagementAccess != null) {
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_DELETE);
-            ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(id);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_DELETE, current);
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_DELETE);
+        String workflowId = id.trim();
+        ResponseEntity<Object> response = c.workflowExternalApiAccessService.deleteWorkflow(workflowId, () -> {
+            ResponseEntity<Object> current = c.runtimeProxyClient.getWorkflow(workflowId);
+            if (current == null) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Missing workflow response");
             if (!current.getStatusCode().is2xxSuccessful()) return current;
-        }
-        ResponseEntity<Object> response = c.runtimeProxyClient.deleteWorkflow(id);
-        if (response != null && response.getStatusCode().is2xxSuccessful() && c.workflowExternalApiAccessService != null) {
-            c.workflowExternalApiAccessService.deleteForWorkflow(id);
-        }
+            if (!(current.getBody() instanceof Map<?, ?> owner) || !workflowId.equals(owner.get("id"))) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Workflow identity mismatch");
+            }
+            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_DELETE, current);
+            return c.runtimeProxyClient.deleteWorkflow(workflowId);
+        });
+        c.runtimeManagementAccess.retire("WORKFLOW", workflowId, response);
         return response;
     }
 
@@ -141,9 +162,6 @@ final class ControlRuntimeGovernanceSupport {
                                                                          String workflowId,
                                                                          Map<String, Object> body,
                                                                          String pageToken) {
-        if (c.runtimeManagementAccess == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "workflow authorization is unavailable");
-        }
         var actor = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_DEBUG);
         var workflow = c.runtimeProxyClient.getWorkflow(workflowId);
         if (workflow == null || !workflow.getStatusCode().is2xxSuccessful()) {
@@ -192,7 +210,7 @@ final class ControlRuntimeGovernanceSupport {
                                                            Long id,
                                                            Map<String, Object> body) {
         PlatformAuthenticatedSession session = authorizeExistingWorkflowCredential(c, id);
-        if (session != null && body != null) {
+        if (body != null) {
             requireRuntimeBodyProject(c, session, PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE, body);
         }
         return c.runtimeProxyClient.updateWorkflowCredential(id, body);
@@ -205,9 +223,6 @@ final class ControlRuntimeGovernanceSupport {
 
     private static PlatformAuthenticatedSession authorizeExistingWorkflowCredential(ControlRuntimePublicController c,
                                                                                     Long id) {
-        if (c.runtimeManagementAccess == null) {
-            return null;
-        }
         PlatformAuthenticatedSession session = requireRuntimePermission(
                 c, PlatformPermissions.WORKFLOW_CREDENTIAL_MANAGE);
         ResponseEntity<Object> existing = c.runtimeProxyClient.getWorkflowCredentialInternal(id);
@@ -229,21 +244,19 @@ final class ControlRuntimeGovernanceSupport {
     }
 
     static ResponseEntity<Object> getAgentWorkflowFreshness(ControlRuntimePublicController c, String agentId) {
-        PlatformAuthenticatedSession session = null;
-        if (c.runtimeManagementAccess != null) {
-            session = requireRuntimePermission(c, PlatformPermissions.AGENT_READ);
-            ResponseEntity<Object> agent = c.runtimeProxyClient.getAgent(agentId);
-            if (agent == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
-            requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_READ, agent);
-            if (!agent.getStatusCode().is2xxSuccessful()) return agent;
-        }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.AGENT_READ);
+        ResponseEntity<Object> agent = c.runtimeProxyClient.getAgent(agentId);
+        if (agent == null) return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_READ, agent);
+        if (!agent.getStatusCode().is2xxSuccessful()) return agent;
         ResponseEntity<Object> freshness = c.runtimeProxyClient.getAgentWorkflowFreshness(agentId);
-        if (c.runtimeManagementAccess != null && freshness != null && freshness.getStatusCode().is2xxSuccessful()) {
+        if (freshness != null && freshness.getStatusCode().is2xxSuccessful()) {
             if (!(freshness.getBody() instanceof Map<?, ?> body) || !agentId.equals(body.get("agentId"))
                     || !body.containsKey("projectId") || !body.containsKey("projectCode")) {
                 return ResponseEntity.status(HttpStatus.BAD_GATEWAY).build();
             }
-            requireRuntimeResponseProject(c, session, PlatformPermissions.AGENT_READ, freshness);
+            c.runtimeManagementAccess.requireAction(session, PlatformPermissions.AGENT_READ, agentId,
+                    normalizedLong(body.get("projectId")), normalizedText(body.get("projectCode")));
         }
         return freshness;
     }
@@ -276,45 +289,56 @@ final class ControlRuntimeGovernanceSupport {
         String kbCode = normalizedText(body == null ? null : body.get("knowledgeBaseCode"));
         String verifiedPublishedBy = null;
         Long expectedBaseId = null;
-        if (c.runtimeManagementAccess != null) {
-            String agentPermission = attachToAgent ? PlatformPermissions.AGENT_PUBLISH : PlatformPermissions.AGENT_WRITE;
-            PlatformAuthenticatedSession session = requireRuntimePermission(c, agentPermission);
-            ResponseEntity<Object> agent = c.runtimeProxyClient.getAgent(agentId);
-            requireRuntimeResponseProject(c, session, agentPermission, agent);
-            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_PUBLISH, agent);
-            requireRuntimePermission(c, PlatformPermissions.KNOWLEDGE_READ);
-            if (c.knowledgeCatalogPort == null || kbCode == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法确认知识库使用范围");
-            }
-            {
-                ResponseEntity<?> kbRead = c.knowledgeCatalogPort.read(
-                        session,
-                        com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.BASE_DETAIL,
-                        Map.of("kbCode", kbCode));
-                if (kbRead == null || !kbRead.getStatusCode().is2xxSuccessful()) {
-                    throw new org.springframework.web.server.ResponseStatusException(
-                            kbRead == null ? org.springframework.http.HttpStatus.BAD_GATEWAY : kbRead.getStatusCode(),
-                            "knowledge base is not readable in caller scope");
-                }
-                String project = c.runtimeManagementAccess.projectCode(agent.getBody());
-                if (!(kbRead.getBody() instanceof com.fasterxml.jackson.databind.JsonNode kb)
-                        || !kbCode.equals(kb.path("code").asText()) || !kb.path("id").canConvertToLong()
-                        || kb.path("status").asInt() != 1
-                        || !new com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope(project, null).allows(
-                            kb.path("id").asLong(), kb.path("scope").asText(),
-                            kb.path("workspaceId").asText(null), kb.path("projectCode").asText(null))) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "目标 Agent 所属项目无法使用该知识库");
-                }
-                expectedBaseId = kb.path("id").asLong();
-            }
-            if (session.user() != null) {
-                verifiedPublishedBy = normalizedText(session.user().getDisplayName());
-                if (verifiedPublishedBy == null) {
-                    verifiedPublishedBy = normalizedText(session.user().getUsername());
-                }
-            }
+        PlatformAuthenticatedSession creator = null;
+        String agentPermission = attachToAgent ? PlatformPermissions.AGENT_PUBLISH : PlatformPermissions.AGENT_WRITE;
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, agentPermission);
+        ResponseEntity<Object> agent = c.runtimeProxyClient.getAgent(agentId);
+        requireRuntimeResponseProject(c, session, agentPermission, agent);
+        if (!agent.getStatusCode().is2xxSuccessful()) return agent;
+        if (c.runtimeManagementAccess.independent(agent.getBody())) {
+            creator = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_PUBLISH);
+            c.runtimeManagementAccess.requireCreate(session, PlatformPermissions.WORKFLOW_WRITE, Map.of());
+            c.runtimeManagementAccess.requireManage(session, "AGENT", agentId);
         } else {
-            verifiedPublishedBy = normalizedText(body == null ? null : body.get("publishedBy"));
+            requireRuntimeResponseProject(c, session, PlatformPermissions.WORKFLOW_PUBLISH, agent);
+        }
+        requireRuntimePermission(c, PlatformPermissions.KNOWLEDGE_READ);
+        if (c.knowledgeCatalogPort == null || kbCode == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法确认知识库使用范围");
+        }
+        {
+            ResponseEntity<?> kbRead = c.knowledgeCatalogPort.read(
+                    session,
+                    com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation.BASE_DETAIL,
+                    Map.of("kbCode", kbCode));
+            if (kbRead == null || !kbRead.getStatusCode().is2xxSuccessful()) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        kbRead == null ? org.springframework.http.HttpStatus.BAD_GATEWAY : kbRead.getStatusCode(),
+                        "knowledge base is not readable in caller scope");
+            }
+            String project = c.runtimeManagementAccess.projectCode(agent.getBody());
+            if (!(kbRead.getBody() instanceof com.fasterxml.jackson.databind.JsonNode kb)
+                    || !kbCode.equals(kb.path("code").asText()) || !kb.path("id").canConvertToLong()
+                    || kb.path("status").asInt() != 1
+                    || !new com.enterprise.ai.common.knowledge.WorkflowKnowledgeScope(project,
+                        creator == null ? null : kb.path("id").asLong(), creator != null).allows(
+                        kb.path("id").asLong(), kb.path("scope").asText(),
+                        kb.path("workspaceId").asText(null), kb.path("projectCode").asText(null))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "目标 Agent 所属项目无法使用该知识库");
+            }
+            expectedBaseId = kb.path("id").asLong();
+            if (creator != null) {
+                if (!expectedBaseId.toString().equals(normalizedText(body.get("knowledgeBaseId")))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "知识库身份已变更，请刷新");
+                }
+                c.runtimeManagementAccess.requireManage(session, "KNOWLEDGE", expectedBaseId.toString());
+            }
+        }
+        if (session.user() != null) {
+            verifiedPublishedBy = normalizedText(session.user().getDisplayName());
+            if (verifiedPublishedBy == null) {
+                verifiedPublishedBy = normalizedText(session.user().getUsername());
+            }
         }
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
         runtimeBody.put("attachToAgent", attachToAgent);
@@ -323,162 +347,117 @@ final class ControlRuntimeGovernanceSupport {
         runtimeBody.put("knowledgeBaseName", normalizedText(body == null ? null : body.get("knowledgeBaseName")));
         runtimeBody.put("modelInstanceId", normalizedText(body == null ? null : body.get("modelInstanceId")));
         runtimeBody.put("publishedBy", verifiedPublishedBy);
-        return c.runtimeProxyClient.attachKnowledgeQaWorkflow(agentId, runtimeBody);
-    }
-
-    static ResponseEntity<Object> listPendingLearnedFlows(ControlRuntimePublicController c,
-                                                          String projectCode,
-                                                          Integer days) {
-        String code = normalizedText(projectCode);
-        PlatformAuthenticatedSession session = code == null
-                ? requireRuntimePermission(c, PlatformPermissions.AGENT_READ)
-                : requireRuntimeProject(c, PlatformPermissions.AGENT_READ, null, code);
-        ResponseEntity<Object> response = c.runtimeProxyClient.listPendingLearnedFlows(code, days);
-        if (c.runtimeManagementAccess == null || response == null || !(response.getBody() instanceof Collection<?> rows)) {
-            return response;
-        }
-        List<Object> visible = new ArrayList<>();
-        for (Object row : rows) {
-            String rowProject = row instanceof Map<?, ?> map ? normalizedText(map.get("projectCode")) : null;
-            if (c.runtimeManagementAccess.allowsProject(session, PlatformPermissions.AGENT_READ, rowProject)) {
-                visible.add(row);
+        if (creator != null) {
+            // Resolve the model before any write. Reusing a registered flow needs no new model grant.
+            var inspection = new LinkedHashMap<>(runtimeBody);
+            inspection.put("inspectOnly", true);
+            var checked = c.runtimeProxyClient.attachKnowledgeQaWorkflow(agentId, inspection);
+            if (!checked.getStatusCode().is2xxSuccessful()) return checked;
+            if (!(checked.getBody() instanceof Map<?, ?> candidate)
+                    || !(candidate.get("modelInstanceId") instanceof String model) || model.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "缺少问答模型身份");
             }
+            String flowId = normalizedText(candidate.get("workflowId"));
+            runtimeBody.put("modelInstanceId", model);
+            if (flowId == null) {
+                c.runtimeManagementAccess.requireManage(creator, "MODEL", model);
+                var draft = new LinkedHashMap<>(runtimeBody);
+                draft.put("prepareOnly", true);
+                var prepared = c.runtimeProxyClient.attachKnowledgeQaWorkflow(agentId, draft);
+                if (!prepared.getStatusCode().is2xxSuccessful()) return prepared;
+                if (!(prepared.getBody() instanceof Map<?, ?> row) || !(row.get("workflowId") instanceof String newId)
+                        || !model.equals(row.get("modelInstanceId")) || !Boolean.TRUE.equals(row.get("workflowCreated"))) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "问答流程或模型已变更，请刷新");
+                }
+                flowId = newId;
+                c.runtimeManagementAccess.registerQuestionFlow(creator, agentId, flowId, expectedBaseId.toString(), model);
+            } else {
+                c.runtimeManagementAccess.requireAction(creator, PlatformPermissions.WORKFLOW_PUBLISH, flowId, null, null);
+            }
+            c.runtimeManagementAccess.requireUse("AGENT", agentId, "WORKFLOW", flowId);
+            c.runtimeManagementAccess.requireUse("WORKFLOW", flowId, "KNOWLEDGE", expectedBaseId.toString());
+            c.runtimeManagementAccess.requireUse("WORKFLOW", flowId, "MODEL", model);
+            runtimeBody.put("prepareOnly", false);
+            runtimeBody.put("expectedWorkflowId", flowId);
         }
-        return ResponseEntity.status(response.getStatusCode()).body(visible);
-    }
-
-    static ResponseEntity<Object> draftLearnedFlow(ControlRuntimePublicController c,
-                                                   String agentId,
-                                                   Map<String, Object> body) {
-        requireLearnedFlowAccess(c, agentId, PlatformPermissions.AGENT_WRITE, PlatformPermissions.WORKFLOW_WRITE);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("sourceRef", normalizedText(body == null ? null : body.get("sourceRef")));
-        return c.runtimeProxyClient.draftLearnedFlow(agentId, runtimeBody);
-    }
-
-    static ResponseEntity<Object> enableLearnedFlow(ControlRuntimePublicController c,
-                                                    String agentId,
-                                                    Map<String, Object> body) {
-        PlatformAuthenticatedSession session = requireLearnedFlowAccess(
-                c, agentId, PlatformPermissions.AGENT_PUBLISH, PlatformPermissions.WORKFLOW_PUBLISH);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("sourceRef", normalizedText(body == null ? null : body.get("sourceRef")));
-        String actor = session != null && session.user() != null && StringUtils.hasText(session.user().getUsername())
-                ? session.user().getUsername().trim()
-                : null;
-        if (actor == null) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "platform session is required");
-        }
-        runtimeBody.put("publishedBy", actor);
-        return c.runtimeProxyClient.enableLearnedFlow(agentId, runtimeBody);
+        return c.runtimeProxyClient.attachKnowledgeQaWorkflow(agentId, runtimeBody);
     }
 
     static ResponseEntity<Object> flowEvolutionOverview(ControlRuntimePublicController c,
                                                         String projectCode,
                                                         Integer days,
                                                         Boolean refresh) {
-        String code = normalizedText(projectCode);
-        PlatformAuthenticatedSession session = code == null
-                ? requireRuntimePermission(c, PlatformPermissions.AGENT_READ)
-                : requireRuntimeProject(c, PlatformPermissions.AGENT_READ, null, code);
-        ResponseEntity<Object> response = c.runtimeProxyClient.flowEvolutionOverview(code, days, refresh);
-        if (c.runtimeManagementAccess == null || response == null || !response.getStatusCode().is2xxSuccessful()
-                || !(response.getBody() instanceof Map<?, ?> body)) {
-            return response;
+        List<String> scope = resolveOverviewProjects(c, PlatformPermissions.AGENT_READ, projectCode);
+        if (scope != null && scope.stream().anyMatch(code -> code.contains(",") || "*".equals(code))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid project scope");
         }
-        Map<String, Object> filtered = stringKeyMap(body);
-        if (body.get("projects") instanceof Collection<?> projects) {
-            List<Object> visibleProjects = new ArrayList<>();
-            for (Object item : projects) {
-                String rowProject = item instanceof Map<?, ?> map ? normalizedText(map.get("projectCode")) : null;
-                if (c.runtimeManagementAccess.allowsProject(session, PlatformPermissions.AGENT_READ, rowProject)) {
-                    visibleProjects.add(item);
-                }
-            }
-            filtered.put("projects", visibleProjects);
+        ResponseEntity<Object> response = c.runtimeProxyClient.flowEvolutionOverview(scope, days, refresh);
+        if (scope == null || response == null || !response.getStatusCode().is2xxSuccessful()) return response;
+
+        // Totals and trends precede the hotspot limit, so never recalculate them from the displayed rows.
+        if (!(response.getBody() instanceof Map<?, ?> body)
+                || !(body.get("projects") instanceof Collection<?> projects)
+                || !(body.get("hotspots") instanceof Collection<?> hotspots)
+                || !matchesOverviewScope(projects, scope, true) || !matchesOverviewScope(hotspots, scope, false)
+                || !(body.get("sopSuggestions") instanceof Collection<?> suggestions)
+                || !matchesOverviewScope(suggestions, scope, false)) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "流程改进统计范围与授权项目不一致");
         }
-        if (body.get("hotspots") instanceof Collection<?> hotspots) {
-            List<Object> visibleHotspots = new ArrayList<>();
-            int activeDirect = 0;
-            int pending = 0;
-            int errors = 0;
-            for (Object item : hotspots) {
-                if (!(item instanceof Map<?, ?> map)) continue;
-                String rowProject = normalizedText(map.get("projectCode"));
-                if (!c.runtimeManagementAccess.allowsProject(session, PlatformPermissions.AGENT_READ, rowProject)) {
-                    continue;
-                }
-                visibleHotspots.add(item);
-                String cat = normalizedText(map.get("category"));
-                if ("DIRECT_COOL".equals(cat)) activeDirect++;
-                else if ("REASONING_HOT".equals(cat) || "WRITE_CHAIN".equals(cat)) pending++;
-                else if ("ERROR_HOT".equals(cat)) errors++;
-            }
-            filtered.put("hotspots", visibleHotspots);
-            filtered.put("activeDirectFlowCount", activeDirect);
-            filtered.put("pendingHotspotCount", pending);
-            filtered.put("errorHotspotCount", errors);
+        return response;
+    }
+
+    private static boolean matchesOverviewScope(Collection<?> rows, List<String> scope, boolean requireAll) {
+        var returned = new java.util.HashSet<String>();
+        for (Object item : rows) {
+            if (!(item instanceof Map<?, ?> row) || !(row.get("projectCode") instanceof String code)
+                    || !scope.contains(code)) return false;
+            returned.add(code);
         }
-        return ResponseEntity.status(response.getStatusCode()).body(filtered);
+        return !requireAll || returned.containsAll(scope);
     }
 
     static ResponseEntity<Object> crystallizeFlowEvolution(ControlRuntimePublicController c,
                                                            Map<String, Object> body) {
         Map<String, Object> safe = body == null ? Map.of() : body;
-        String agentId = normalizedText(safe.get("agentId"));
-        if (agentId == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "agentId is required");
+        if (!safe.keySet().equals(Set.of("agentId", "projectCode", "days", "evidenceId", "sourceRefs"))
+                || !(safe.get("agentId") instanceof String agentId) || agentId.isBlank()
+                || !(safe.get("projectCode") instanceof String project) || project.isBlank()
+                || !(safe.get("days") instanceof Integer days) || !Set.of(7, 30, 90).contains(days)
+                || !(safe.get("evidenceId") instanceof String evidence) || !evidence.matches("[0-9a-f]{64}")
+                || !(safe.get("sourceRefs") instanceof List<?> refs) || refs.isEmpty()
+                || refs.stream().anyMatch(value -> !(value instanceof String ref) || ref.isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请在流程改进页重新核对项目、周期和路径证据");
         }
-        boolean autoEnable = Boolean.TRUE.equals(safe.get("autoEnable"));
-        PlatformAuthenticatedSession session = autoEnable
-                ? requireLearnedFlowAccess(c, agentId, PlatformPermissions.AGENT_PUBLISH, PlatformPermissions.WORKFLOW_PUBLISH)
-                : requireLearnedFlowAccess(c, agentId, PlatformPermissions.AGENT_WRITE, PlatformPermissions.WORKFLOW_WRITE);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("agentId", agentId);
-        runtimeBody.put("sourceRefs", safe.get("sourceRefs"));
-        if (safe.get("title") != null) runtimeBody.put("title", safe.get("title"));
-        runtimeBody.put("autoEnable", autoEnable);
-        if (autoEnable) {
-            String actor = session != null && session.user() != null && StringUtils.hasText(session.user().getUsername())
-                    ? session.user().getUsername().trim()
-                    : null;
-            if (actor == null) {
-                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "platform session is required");
-            }
-            runtimeBody.put("publishedBy", actor);
+        var access = c.runtimeManagementAccess;
+        var session = access.requireProject(PlatformPermissions.AGENT_READ, null, project);
+        access.requireProject(session, PlatformPermissions.AGENT_WRITE, null, project);
+        access.requireProject(session, PlatformPermissions.WORKFLOW_WRITE, null, project);
+        var agent = c.runtimeProxyClient.getAgent(agentId);
+        if (agent == null || !agent.getStatusCode().is2xxSuccessful()
+                || !project.equals(access.projectCode(agent.getBody()))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "助手不属于所选项目或已不可用");
         }
-        return c.runtimeProxyClient.crystallizeFlowEvolution(runtimeBody);
+        access.requireResponseProject(session, PlatformPermissions.AGENT_WRITE, agent);
+        access.requireResponseProject(session, PlatformPermissions.WORKFLOW_WRITE, agent);
+        return c.runtimeProxyClient.crystallizeFlowEvolution(Map.of(
+                "agentId", agentId, "projectCode", project, "days", days, "evidenceId", evidence, "sourceRefs", refs));
     }
 
-    static ResponseEntity<Object> updateFlowEvolutionAutoEnable(ControlRuntimePublicController c,
-                                                                HttpServletRequest request,
-                                                                String projectCode,
-                                                                Map<String, Object> body) {
+    static ResponseEntity<Object> updateFlowEvolutionAutoDraft(ControlRuntimePublicController c,
+                                                               HttpServletRequest request,
+                                                               String projectCode,
+                                                               Map<String, Object> body) {
         String code = normalizedText(projectCode);
         if (code == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "projectCode is required");
         }
-        requireRuntimeProject(c, PlatformPermissions.AGENT_EVALUATE, null, code);
-        Map<String, Object> runtimeBody = new LinkedHashMap<>();
-        runtimeBody.put("autoEnableReadonlyFlows", body != null && Boolean.TRUE.equals(body.get("autoEnableReadonlyFlows")));
-        runtimeBody.put("updatedBy", consoleActor(request));
-        return c.runtimeProxyClient.updateFlowEvolutionAutoEnable(code, runtimeBody);
-    }
-
-    static PlatformAuthenticatedSession requireLearnedFlowAccess(ControlRuntimePublicController c,
-                                                                 String agentId,
-                                                                 String agentPermission,
-                                                                 String workflowPermission) {
-        if (c.runtimeManagementAccess == null) {
-            return null;
+        c.runtimeManagementAccess.requireProject(PlatformPermissions.AGENT_PUBLISH, null, code);
+        c.runtimeManagementAccess.requireProject(PlatformPermissions.WORKFLOW_PUBLISH, null, code);
+        if (body == null || body.size() != 1 || !(body.get("autoDraftReadonlyFlows") instanceof Boolean draft)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请确认是否自动生成只读草稿");
         }
-        PlatformAuthenticatedSession session = requireRuntimePermission(c, agentPermission);
-        ResponseEntity<Object> agent = c.runtimeProxyClient.getAgent(agentId);
-        requireRuntimeResponseProject(c, session, agentPermission, agent);
-        if (workflowPermission != null) {
-            requireRuntimeResponseProject(c, session, workflowPermission, agent);
-        }
-        return session;
+        return c.runtimeProxyClient.updateFlowEvolutionAutoDraft(code, Map.of(
+                "autoDraftReadonlyFlows", draft, "updatedBy", consoleActor(request)));
     }
 
     static ResponseEntity<Object> addHttpEgressHost(ControlRuntimePublicController c,
@@ -502,7 +481,7 @@ final class ControlRuntimeGovernanceSupport {
                                                      List<String> knowledgeBaseCodes) {
         PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_READ);
         ResponseEntity<Object> response = c.runtimeProxyClient.listKnowledgeUsage(knowledgeBaseCodes);
-        if (c.runtimeManagementAccess == null || response == null || !response.getStatusCode().is2xxSuccessful()
+        if (response == null || !response.getStatusCode().is2xxSuccessful()
                 || !(response.getBody() instanceof Collection<?> usages)) {
             return response;
         }
@@ -514,8 +493,8 @@ final class ControlRuntimeGovernanceSupport {
             int hidden = 0;
             if (row.get("workflows") instanceof Collection<?> rows) {
                 for (Object candidate : rows) {
-                    if (!(candidate instanceof Map<?, ?> workflow) || !c.runtimeManagementAccess.allowsProject(
-                            session, PlatformPermissions.WORKFLOW_READ, normalizedText(workflow.get("projectCode")))) {
+                    if (!(candidate instanceof Map<?, ?> workflow) || !c.runtimeManagementAccess.allowsReference(
+                                session, PlatformPermissions.WORKFLOW_READ, workflow, "id")) {
                         hidden++;
                         continue;
                     }
@@ -523,8 +502,8 @@ final class ControlRuntimeGovernanceSupport {
                     List<Object> agents = new ArrayList<>();
                     if (workflow.get("agents") instanceof Collection<?> agentRows) {
                         for (Object agent : agentRows) {
-                            if (agent instanceof Map<?, ?> agentRow && c.runtimeManagementAccess.allowsProject(
-                                    session, PlatformPermissions.AGENT_READ, normalizedText(agentRow.get("projectCode")))) {
+                            if (agent instanceof Map<?, ?> agentRow && c.runtimeManagementAccess.allowsReference(
+                                session, PlatformPermissions.AGENT_READ, agentRow, "id")) {
                                 agents.add(agentRow);
                             }
                         }
@@ -541,14 +520,11 @@ final class ControlRuntimeGovernanceSupport {
     }
 
     static ResponseEntity<Object> listWorkflowAgentReferences(ControlRuntimePublicController c, String workflowId) {
-        PlatformAuthenticatedSession session = null;
-        if (c.runtimeManagementAccess != null) {
-            session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_READ);
-            requireRuntimeResponseProject(
-                    c, session, PlatformPermissions.WORKFLOW_READ, c.runtimeProxyClient.getWorkflow(workflowId));
-        }
+        PlatformAuthenticatedSession session = requireRuntimePermission(c, PlatformPermissions.WORKFLOW_READ);
+        requireRuntimeResponseProject(
+                c, session, PlatformPermissions.WORKFLOW_READ, c.runtimeProxyClient.getWorkflow(workflowId));
         ResponseEntity<Object> response = c.runtimeProxyClient.listWorkflowAgentReferences(workflowId);
-        if (c.runtimeManagementAccess == null || response == null || !response.getStatusCode().is2xxSuccessful()
+        if (response == null || !response.getStatusCode().is2xxSuccessful()
                 || !(response.getBody() instanceof Map<?, ?> payload)) {
             return response;
         }
@@ -558,8 +534,8 @@ final class ControlRuntimeGovernanceSupport {
         int stale = 0;
         if (payload.get("agents") instanceof Collection<?> agents) {
             for (Object row : agents) {
-                if (row instanceof Map<?, ?> agent && c.runtimeManagementAccess.allowsProject(
-                        session, PlatformPermissions.AGENT_READ, normalizedText(agent.get("projectCode")))) {
+                if (row instanceof Map<?, ?> agent && c.runtimeManagementAccess.allowsReference(
+                                session, PlatformPermissions.AGENT_READ, agent, "agentId")) {
                     visible.add(agent);
                     if (Boolean.TRUE.equals(agent.get("stale"))) stale++;
                 } else {

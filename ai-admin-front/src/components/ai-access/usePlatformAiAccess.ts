@@ -1,4 +1,4 @@
-import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { computed, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   createPlatformAiConnection,
@@ -15,14 +15,12 @@ import {
   type PlatformAiCapability,
   type PlatformAiConnection,
 } from '@/api/platformAiConnections'
-import { listPlatformAiApprovals } from '@/api/platformAiApprovals'
+import { usePersonalWork } from '@/store/personalWork'
 import { platformSessionUser } from '@/auth/platformSession'
 import type { SidebarWorkspaceKey } from '@/components/common/sidebarWorkspaces'
 import { platformAiSetup } from '@/views/me/platformAiSetup'
 import {
-  aiToolLabel,
   buildInstallPrompt,
-  isToday,
   PLATFORM_AI_TOOL_OPTIONS,
   type AiCallRecord,
   type AiCapabilityGroup,
@@ -35,7 +33,7 @@ export interface UsePlatformAiAccessOptions {
   includeTelemetry?: boolean
   autoLoad?: boolean
   onChanged?: () => void
-  workspaceKey?: Ref<SidebarWorkspaceKey> | ComputedRef<SidebarWorkspaceKey>
+  workspaceKey: Ref<SidebarWorkspaceKey> | ComputedRef<SidebarWorkspaceKey>
 }
 
 export interface AiAccessStatusItem {
@@ -78,35 +76,12 @@ const EXAMPLE_OPTIONS = {
  * Shared state and API orchestration for managing ReachAI platform AI connections.
  * Reused by the full 「AI 工具接入」 page and the inline PlatformAiAccessDialog.
  */
-export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
+export function usePlatformAiAccess(options: UsePlatformAiAccessOptions) {
   const includeTelemetry = options.includeTelemetry ?? true
   const autoLoad = options.autoLoad ?? true
 
   const ownerId = computed(() => platformSessionUser.value?.userId ?? null)
-  const resolvedWorkspaceKey = ref<SidebarWorkspaceKey>('my')
-  let unmounted = false
-  let stopWorkspaceWatch: (() => void) | null = null
-  if (getCurrentScope()) {
-    onScopeDispose(() => {
-      unmounted = true
-      stopWorkspaceWatch?.()
-      stopWorkspaceWatch = null
-    })
-  }
-  if (!options.workspaceKey) {
-    void import('@/composables/useSidebarWorkspace')
-      .then(({ useSidebarWorkspace }) => {
-        if (unmounted) return
-        const { currentWorkspace } = useSidebarWorkspace()
-        stopWorkspaceWatch = watch(() => currentWorkspace.value.key, (key) => {
-          resolvedWorkspaceKey.value = key
-        }, { immediate: true })
-      })
-      .catch(() => {
-        // Fallback to 'my' if workspace sidebar metadata is unavailable in isolated test mocks.
-      })
-  }
-  const activeWorkspaceKey = computed<SidebarWorkspaceKey>(() => options.workspaceKey?.value ?? resolvedWorkspaceKey.value)
+  const activeWorkspaceKey = options.workspaceKey
 
   const connections = ref<PlatformAiConnection[]>([])
   const loading = ref(false)
@@ -134,7 +109,12 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   const calls = ref<PlatformAiCall[]>([])
   const callsLoading = ref(false)
   const callsError = ref('')
-  const pendingApprovals = ref(0)
+  const work = includeTelemetry ? usePersonalWork() : null
+  const pendingApprovals = computed(() => {
+    const summary = work?.summary
+    if (ownerId.value == null || !summary || summary.unavailable.includes('platform')) return undefined
+    return summary.byKind.platform ?? 0
+  })
 
   let requestGeneration = 0
   let ownerGeneration = 0
@@ -184,6 +164,8 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     reachai_trial: '试运行与探测，可能产生真实请求和费用',
     reachai_write_draft: '保存草稿或直接变更平台状态',
     reachai_approval: '提交或执行平台本人审核操作',
+    reachai_review: '查看本人审批卡片',
+    reachai_managed_review: '查看本人托管任务审批卡片',
   }
 
   const toolDescriptions = computed(() => {
@@ -230,10 +212,6 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
   })))
 
   const activeConnections = computed(() => connections.value.filter(item => item.status === 'ACTIVE'))
-  const activeToolNames = computed(() => [
-    ...new Set(activeConnections.value.map(item => item.label?.trim() || aiToolLabel(item.toolKind))),
-  ].join('、'))
-
   const statusItems = computed<AiAccessStatusItem[]>(() => {
     const items: AiAccessStatusItem[] = [
       {
@@ -244,8 +222,10 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     ]
     if (includeTelemetry) {
       items.push(
-        { label: '今日调用', value: `${calls.value.filter(call => isToday(call.createdAt)).length} 次` },
-        { label: '待我审核', value: pendingApprovals.value, tone: pendingApprovals.value ? 'warn' : undefined },
+        { label: '调用记录（最近 200 条）',
+          value: callsLoading.value ? '读取中' : callsError.value ? '暂不可用' : calls.value.length,
+          tone: callsError.value ? 'danger' : undefined },
+        { label: '待我审核', value: pendingApprovals.value ?? '—', tone: pendingApprovals.value ? 'warn' : undefined },
       )
     }
     return items
@@ -323,18 +303,11 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     }
   }
 
-  async function loadPendingApprovals() {
-    if (!includeTelemetry || ownerId.value === null) return
-    await forOwner(listPlatformAiApprovals, (data) => {
-      pendingApprovals.value = data.filter(item => item.status === 'PENDING').length
-    }, () => { pendingApprovals.value = 0 })
-  }
-
   async function loadAll() {
     if (ownerId.value === null) return
     const tasks: Promise<void>[] = [loadConnections(), loadCapabilities()]
     if (includeTelemetry) {
-      tasks.push(loadCalls(), loadPendingApprovals())
+      tasks.push(loadCalls())
     }
     await Promise.all(tasks)
   }
@@ -574,7 +547,6 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     calls.value = []
     callsLoading.value = false
     callsError.value = ''
-    pendingApprovals.value = 0
     if (owner !== null && autoLoad) {
       void loadAll()
     }
@@ -611,14 +583,12 @@ export function usePlatformAiAccess(options: UsePlatformAiAccessOptions = {}) {
     capabilityGroups,
     credentialRows,
     activeConnections,
-    activeToolNames,
     callRecords,
     statusItems,
     tryPhrases,
     loadConnections,
     loadCapabilities,
     loadCalls,
-    loadPendingApprovals,
     loadAll,
     createConnection,
     disconnect,

@@ -2,17 +2,9 @@
 import type { AiCodingTaskEvent } from '@/types/aiCodingTask'
 import { aiCodingExecutionStatusLabel } from '@/utils/aiCodingPresentation'
 
-interface SdkEvidenceEvent {
-  id: string
-  createdAt: string
-  title: string
-  message?: string
-}
-
 const props = withDefaults(defineProps<{
-  events: readonly (AiCodingTaskEvent | SdkEvidenceEvent)[]
+  events: readonly AiCodingTaskEvent[]
   handoffEnabled?: boolean
-  compact?: boolean
 }>(), { handoffEnabled: true })
 
 const eventLabels: Record<string, string> = {
@@ -53,13 +45,12 @@ const dateOptions = {
   minute: '2-digit',
 } as const
 const fullDateTime = new Intl.DateTimeFormat('zh-CN', { ...dateOptions, year: 'numeric', second: '2-digit' })
-const compactDateTime = new Intl.DateTimeFormat('zh-CN', dateOptions)
 
 function formatEventTime(value?: string) {
   if (!value) return '—'
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
-  return (props.compact ? compactDateTime : fullDateTime).format(date)
+  return fullDateTime.format(date)
 }
 
 function eventMessage(event: AiCodingTaskEvent) {
@@ -69,8 +60,8 @@ function eventMessage(event: AiCodingTaskEvent) {
 </script>
 
 <template>
-  <section class="ai-task-events" :class="{ 'is-compact': compact }">
-    <header v-if="!compact" class="ai-task-panel__heading">
+  <section class="ai-task-events">
+    <header class="ai-task-panel__heading">
       <h3 tabindex="-1">任务动态</h3>
       <small v-if="events.length">{{ events.length }} 条</small>
     </header>
@@ -81,17 +72,8 @@ function eventMessage(event: AiCodingTaskEvent) {
         :timestamp="formatEventTime(event.createdAt)"
         placement="top"
       >
-        <template v-if="'eventType' in event">
-          <strong>{{ eventLabels[event.eventType] || event.eventType }}</strong>
-          <p>{{ eventMessage(event) }}</p>
-        </template>
-        <template v-else>
-          <strong>{{ event.title }}</strong>
-          <p v-if="event.message">{{ event.message }}</p>
-        </template>
-      </el-timeline-item>
-      <el-timeline-item v-if="$slots.continuation" class="ai-task-events__continuation" hide-timestamp>
-        <slot name="continuation" />
+        <strong>{{ eventLabels[event.eventType] || event.eventType }}</strong>
+        <p>{{ eventMessage(event) }}</p>
       </el-timeline-item>
     </el-timeline>
     <p v-else class="ai-task-empty">还没有任务动态</p>
@@ -117,38 +99,9 @@ function eventMessage(event: AiCodingTaskEvent) {
   background: var(--brand-primary);
 }
 
-.ai-task-events__continuation :deep(.el-timeline-item__node) {
-  display: none;
-}
-
 .ai-task-events h3:focus-visible {
   outline: 2px solid var(--brand-primary);
   outline-offset: 3px;
 }
 
-.ai-task-events.is-compact {
-  display: grid;
-  min-width: 0;
-  gap: var(--layout-control-gap);
-}
-
-.ai-task-events.is-compact p {
-  margin: 0;
-  overflow-wrap: anywhere;
-  color: var(--text-muted);
-  font-size: 0.78rem;
-  line-height: 1.6;
-}
-
-.ai-task-events.is-compact :deep(.el-timeline) {
-  margin: 0;
-}
-
-.ai-task-events.is-compact :deep(.el-timeline-item:not(:last-child)) {
-  padding-bottom: var(--layout-control-gap);
-}
-
-.ai-task-events.is-compact :deep(.el-timeline-item:last-child) {
-  padding-bottom: 0;
-}
 </style>

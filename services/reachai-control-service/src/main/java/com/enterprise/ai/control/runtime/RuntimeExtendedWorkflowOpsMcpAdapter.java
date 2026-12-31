@@ -13,8 +13,8 @@ import java.util.Map;
 
 /**
  * Owning-module adapter for Runtime-backed Workflow SDK parameter hot-tuning,
- * Workflow external API key revocation, Agent learned-flow draft creation,
- * Flow Evolution overview, and EvalOps v2 evaluator suite creation.
+ * Workflow external API key revocation,
+ * Flow Evolution reads, and EvalOps v2 evaluator suite creation.
  */
 @Component
 @RequiredArgsConstructor
@@ -22,6 +22,7 @@ final class RuntimeExtendedWorkflowOpsMcpAdapter
         implements McpPlatformExtendedWorkflowOpsPort.RuntimeWorkflowOpsDelegate {
 
     private final ControlRuntimePublicController runtimeController;
+    private final ControlSopEvolutionController sopController;
     private final WorkflowExternalApiManagementController externalApiController;
     private final PlatformDelegatedRequestScope scope;
 
@@ -34,7 +35,7 @@ final class RuntimeExtendedWorkflowOpsMcpAdapter
         Map<String, Object> args = arguments == null ? Map.of() : arguments;
         return scope.run(actor, request -> switch (operation) {
             case WORKFLOW_SDK_PARAM_INSPECT -> {
-                ControlRuntimeGovernanceSupport.requireExistingWorkflowWrite(runtimeController, primaryId, null);
+                ControlRuntimeGovernanceSupport.requireExistingWorkflowWrite(runtimeController, primaryId);
                 yield runtimeController.workflowWorkingCopy(primaryId);
             }
             case WORKFLOW_SDK_PARAM_UPDATE -> runtimeController.applySdkParamOverrides(primaryId, args);
@@ -56,11 +57,20 @@ final class RuntimeExtendedWorkflowOpsMcpAdapter
                 yield externalApiController.listKeys(primaryId);
             }
             case WORKFLOW_EXTERNAL_API_KEY_REVOKE -> externalApiController.revokeKey(primaryId, secondaryId);
-            case AGENT_LEARNED_FLOW_DRAFT_CREATE -> runtimeController.draftLearnedFlow(primaryId, args);
             case FLOW_EVOLUTION_OVERVIEW -> runtimeController.flowEvolutionOverview(
                     primaryId,
                     args.get("days") instanceof Number n ? n.intValue() : null,
                     args.get("refresh") instanceof Boolean b ? b : null);
+            case FLOW_EVOLUTION_EXPERIENCE_LIST -> runtimeController.listSopExperience(primaryId);
+            case FLOW_EVOLUTION_SOP_PREVIEW, FLOW_EVOLUTION_SOP_EFFECTS -> {
+                // Keep the console's project, workflow and sample checks. No draft or confirmation fields cross this port.
+                var selection = new ControlSopEvolutionController.Selection(primaryId, (String) args.get("agentId"),
+                        (String) args.get("workflowId"), (Long) args.get("workflowVersionId"), (String) args.get("toolName"),
+                        (String) args.get("nodeId"), (String) args.get("action"), (Integer) args.get("days"), null, null, null);
+                yield operation == Operation.FLOW_EVOLUTION_SOP_PREVIEW
+                        ? ResponseEntity.ok(sopController.preview(selection))
+                        : ResponseEntity.ok(sopController.effects(selection));
+            }
             case EVAL_EVALUATOR_SUITE_CREATE -> runtimeController.createEvalOpsEvaluatorSuite(request, args);
             default -> throw new IllegalArgumentException("Unsupported runtime workflow ops operation: " + operation);
         });

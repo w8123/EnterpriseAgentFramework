@@ -26,10 +26,6 @@ const WORKFLOW_CREATION_CHANNEL_LABELS: Record<string, string> = {
   SYSTEM_SEED: '系统内置',
 }
 
-const WORKFLOW_EXECUTION_ENGINE_LABELS: Record<string, string> = {
-  GRAPH_SPEC: 'GraphSpec',
-}
-
 export const WORKFLOW_KIND_SELECT_OPTIONS = [
   { value: 'GENERAL', label: '通用流程' },
   { value: 'PAGE_ASSISTANT', label: '页面助手' },
@@ -63,10 +59,4 @@ export function formatWorkflowCreationChannelLabel(creationChannel?: string | nu
   if (creationChannel == null || creationChannel === '') return '-'
   const key = creationChannel.toUpperCase()
   return WORKFLOW_CREATION_CHANNEL_LABELS[key] ?? creationChannel
-}
-
-export function formatWorkflowExecutionEngineLabel(executionEngine?: string | null): string {
-  if (executionEngine == null || executionEngine === '') return '-'
-  const key = executionEngine.toUpperCase()
-  return WORKFLOW_EXECUTION_ENGINE_LABELS[key] ?? executionEngine
 }

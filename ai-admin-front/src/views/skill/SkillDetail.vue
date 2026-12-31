@@ -6,6 +6,9 @@
         <LiquidGlassButton source="wallpaper" size="small" :icon="ArrowLeft" @click="router.push('/skills')">
           返回 Skill 列表
         </LiquidGlassButton>
+        <ResourceAccessButton v-if="detail?.skill.visibility === 'INDEPENDENT' && detail.actions?.canManage" resource-type="SKILL" :id="detail.skill.id" :name="detail.skill.displayName" />
+        <LiquidGlassButton v-if="detail?.skill.visibility === 'INDEPENDENT' && detail.actions?.canImport"
+          size="small" @click="openVersionUpload">上传新版本</LiquidGlassButton>
         <code v-if="detail" class="skill-detail-slug">{{ detail.skill.publisher }}/{{ detail.skill.name }}</code>
       </div>
 
@@ -94,7 +97,7 @@
               <LiquidGlassButton
                 size="small"
                 :icon="Download"
-                :loading="downloading"
+                v-if="canDownload" :loading="downloading"
                 @click="downloadVersion(selectedVersion)"
               >
                 下载 ZIP
@@ -214,13 +217,14 @@
                     :key="cap.id"
                     type="button"
                     class="skill-cap-item"
+                    :disabled="insertingCapability"
                     @click="insertCapabilityIntoReadme(cap)"
                   >
                     <div class="skill-cap-item__top">
                       <code>{{ cap.name }}</code>
                       <StatusTag
-                        :label="cap.sideEffect.toUpperCase() === 'READ' ? '只读' : '写操作·需审批'"
-                        :tone="cap.sideEffect.toUpperCase() === 'READ' ? 'success' : 'warning'"
+                        :label="cap.api ? '插入时核实契约' : capabilityEffectLabel(cap.sideEffect)"
+                        :tone="capabilityEffectLabel(cap.sideEffect) === '只读' ? 'success' : 'warning'"
                       />
                     </div>
                     <p>{{ cap.title }}</p>
@@ -269,7 +273,7 @@
                     复制原文
                   </LiquidGlassButton>
                   <LiquidGlassButton
-                    v-if="canAuthorVersion"
+                    v-if="canAuthorVersion && canReadFiles"
                     size="small"
                     type="primary"
                     :icon="EditPen"
@@ -293,14 +297,15 @@
                   </dl>
                   <article class="skill-markdown-prose" v-html="renderedReadmeHtml" />
                 </template>
-                <el-empty v-else description="当前版本暂未包含可预览的 SKILL.md" :image-size="64" />
+                <el-empty v-else :description="canReadFiles ? '当前版本暂未包含可预览的 SKILL.md' : '未获准查看此 Skill 的文件。'" :image-size="64" />
               </div>
             </template>
           </div>
 
           <!-- Tab 2: Package File Explorer -->
           <div v-else-if="activeTab === 'files'">
-            <SkillFileExplorer
+            <p v-if="!canReadFiles">未获准查看此 Skill 的文件。</p>
+            <SkillFileExplorer v-else :can-download="canDownload"
               :files="selectedFiles"
               :selected-path="selectedFilePath"
               :preview="filePreview"
@@ -382,7 +387,7 @@
                   >
                     撤销
                   </LiquidGlassButton>
-                  <LiquidGlassButton size="small" :icon="Download" @click="downloadVersion(ver)">
+                  <LiquidGlassButton v-if="canDownload" size="small" :icon="Download" @click="downloadVersion(ver)">
                     下载
                   </LiquidGlassButton>
                 </div>
@@ -545,10 +550,14 @@
         </LiquidGlassButton>
       </template>
     </AppDialog>
+    <SkillImportDialog v-if="versionUpload && uploadAccess && detail?.skill.visibility === 'INDEPENDENT'"
+      v-model="versionUpload" :scan-projects="[]" :skill-access="uploadAccess" :target-skill="detail.skill"
+      @imported="loadPage($event.versionId)" />
   </LiquidGlassPage>
 </template>
 
 <script setup lang="ts">
+import ResourceAccessButton from '@/components/common/ResourceAccessButton.vue'
 import { formatSandboxRuntimeLabel, parseSkillSandboxContract } from '@/utils/sandboxConsumer'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ArrowLeft, CopyDocument, Download, EditPen } from '@element-plus/icons-vue'
@@ -570,6 +579,7 @@ import {
   downloadAgentSkillPackage,
   editAgentSkillVersionFile,
   getAgentSkill,
+  getAgentSkillAccess,
   getAgentSkillFilePreview,
   getAgentSkillReviews,
   listAgentSkillAgentBindings,
@@ -579,11 +589,13 @@ import {
   setDefaultAgentSkillVersion,
   updateAgentSkillMetadata,
 } from '@/api/skill'
-import { getBusinessMethods } from '@/api/businessMethod'
-import { listHttpApis } from '@/api/httpApi'
+import { listAllBusinessMethods } from '@/api/businessMethod'
+import { getHttpApi, listHttpApis } from '@/api/httpApi'
+import { isSupportedHttpApiSource } from '@/views/workflow/httpApiWorkflow'
 import { getScanProjects } from '@/api/scanProject'
 import type {
   AgentSkillAgentBinding,
+  AgentSkillAccessCapabilities,
   AgentSkillDetail,
   AgentSkillFilePreview,
   AgentSkillReview,
@@ -598,8 +610,10 @@ import {
   skillStatusLabel,
   skillStatusTone,
 } from '@/utils/skillLabels'
+import SkillImportDialog from './components/SkillImportDialog.vue'
 import SkillFileExplorer from './components/SkillFileExplorer.vue'
 import {
+  capabilityEffectLabel,
   formatCapabilityMarkdownSnippet,
   isRootSkillDoc,
   nextPatchVersion,
@@ -637,6 +651,8 @@ const capabilitiesLoading = ref(false)
 const capabilitySearch = ref('')
 const projectCapabilities = ref<SkillInsertableCapability[]>([])
 const loadedCapabilityProjectCode = ref('')
+const insertingCapability = ref(false)
+let capabilityLoadSeq = 0
 
 // File explorer
 const selectedFilePath = ref('')
@@ -644,6 +660,17 @@ const filePreview = ref<AgentSkillFilePreview | null>(null)
 const filePreviewLoading = ref(false)
 
 // Reviews & Agent bindings
+const uploadAccess = ref<AgentSkillAccessCapabilities>()
+const versionUpload = ref(false)
+async function openVersionUpload() {
+  const skill = detail.value?.skill
+  if (skill?.visibility !== 'INDEPENDENT' || !detail.value?.actions?.canImport) return
+  const { data } = await getAgentSkillAccess()
+  if (skill !== detail.value?.skill) return
+  if (!data?.canImport) { ElMessage.warning('没有上传 Skill 的权限'); return }
+  uploadAccess.value = data
+  versionUpload.value = true
+}
 const reviews = ref<AgentSkillReview[]>([])
 const reviewsLoading = ref(false)
 const agentBindings = ref<AgentSkillAgentBinding[]>([])
@@ -660,6 +687,8 @@ const reviewTarget = ref<AgentSkillVersion | null>(null)
 let versionLoadSeq = 0
 let fileLoadSeq = 0
 
+const canDownload = computed(() => detail.value?.actions?.canDownload === true)
+const canReadFiles = computed(() => detail.value?.actions?.canReadFiles === true)
 const canEditMetadata = computed(() => detail.value?.actions?.canEdit === true)
 const canAuthorVersion = computed(() => detail.value?.actions?.canAuthor === true)
 const canReviewSelectedSkill = computed(() => detail.value?.actions?.canReview === true)
@@ -727,6 +756,7 @@ const employeeStatusTitle = computed(() => {
   if (skill.visibility === 'PROJECT') {
     return ver.status === 'PUBLISHED' ? '员工个人页与助手已开放下载' : '员工暂不可见'
   }
+  if (skill.visibility === 'INDEPENDENT') return '按人员、团队和应用独立授权'
   if (skill.visibility === 'PUBLIC') return '全平台公开 · 面向开发者与 Agent'
   if (skill.visibility === 'SHARED') return '平台内部共享'
   return '仅本人私有可见'
@@ -742,6 +772,7 @@ const employeeStatusDesc = computed(() => {
       ? `有权访问「${projectName}」的员工，已在个人页「我能办的事」和助手面板中看到此 Skill（v${skill.defaultVersion || ver.version}）。`
       : `审核发布后，「${projectName}」授权员工将自动在个人页看到并下载，无需逐个转发。`
   }
+  if (skill.visibility === 'INDEPENDENT') return '引用已发布版本、查看文件和下载包需要分别授权。'
   if (skill.visibility === 'PUBLIC') {
     return '全平台公开可见，可直接下载 ZIP 包，也可被全平台 Agent 精确锁定版本引用。'
   }
@@ -832,6 +863,11 @@ async function loadAgentBindings(skillId: number) {
 
 async function selectVersion(version: AgentSkillVersion | null) {
   const seq = ++versionLoadSeq
+  capabilityLoadSeq++
+  capabilitiesLoading.value = false
+  insertingCapability.value = false
+  loadedCapabilityProjectCode.value = ''
+  projectCapabilities.value = []
   selectedVersion.value = version
   editingReadme.value = false
   capabilityPickerVisible.value = false
@@ -842,7 +878,7 @@ async function selectVersion(version: AgentSkillVersion | null) {
   if (!version || !detail.value) return
 
   const skillId = detail.value.skill.id
-  const skillMdFile = selectedFiles.value.find(item => isRootSkillDoc(item.path)) || pickDefaultSkillFile(selectedFiles.value)
+  const skillMdFile = canReadFiles.value && (selectedFiles.value.find(item => isRootSkillDoc(item.path)) || pickDefaultSkillFile(selectedFiles.value))
 
   readmeLoading.value = Boolean(skillMdFile)
   reviewsLoading.value = true
@@ -882,7 +918,7 @@ async function switchVersionAndRead(version: AgentSkillVersion) {
 }
 
 async function loadFilePreview(file: SkillManifestFileRow) {
-  if (!detail.value || !selectedVersion.value || !file?.path) return
+  if (!canReadFiles.value || !detail.value || !selectedVersion.value || !file?.path) return
   const seq = ++fileLoadSeq
   selectedFilePath.value = file.path
   filePreviewLoading.value = true
@@ -939,7 +975,7 @@ async function saveMetadata() {
 }
 
 function startEditReadme() {
-  if (!canAuthorVersion.value) return
+  if (!canAuthorVersion.value || !canReadFiles.value) return
   readmeDraft.value = readmePreview.value?.content || ''
   readmeReleaseNote.value = ''
   editingReadme.value = true
@@ -958,55 +994,93 @@ async function toggleCapabilityPicker() {
   await loadProjectCapabilities(projectCode)
 }
 
+async function loadAcceptedApis(projectId: number): Promise<SkillInsertableCapability[]> {
+  const items: SkillInsertableCapability[] = []
+  const ids = new Set<number>()
+  for (let current = 1; current <= 100; current++) {
+    const { data } = await listHttpApis({ projectId, sourceStatus: 'ACCEPTED', current, size: 100 })
+    if (data.current !== current || !Number.isSafeInteger(data.pages)) break
+    for (const api of data.records) {
+      if (api.projectId !== projectId || ids.has(api.id)) throw new Error('接口目录已变化')
+      ids.add(api.id)
+      if (!isSupportedHttpApiSource(api) || api.sourceStatus !== 'ACCEPTED' || !api.sourceConfirmed || !api.acceptedContractHash) continue
+      const name = api.httpMethod + ' ' + api.routeTemplate
+      items.push({
+        id: 'api:' + api.id,
+        api: { id: api.id, projectId, acceptedContractHash: api.acceptedContractHash },
+        name,
+        title: api.qualifiedName || name,
+        kind: 'HTTP_API',
+        params: [],
+      })
+    }
+    if (current >= data.pages && ids.size === data.total) return items
+    if (current >= data.pages) break
+  }
+  throw new Error('接口目录未完整加载')
+}
+
 async function loadProjectCapabilities(projectCode: string) {
   const project = scanProjects.value.find(item => item.projectCode === projectCode)
   if (!project?.id) return
+  const seq = ++capabilityLoadSeq
   capabilitiesLoading.value = true
   try {
-    const [methodsRes, apisRes] = await Promise.allSettled([
-      getBusinessMethods({ projectId: project.id, enabled: true, current: 1, size: 100 }),
-      listHttpApis({ projectId: project.id, current: 1, size: 100 }),
+    const [methods, apis] = await Promise.allSettled([
+      listAllBusinessMethods(project.id),
+      loadAcceptedApis(project.id),
     ])
+    if (seq !== capabilityLoadSeq || detail.value?.skill.projectCode !== projectCode) return
     const items: SkillInsertableCapability[] = []
-    if (methodsRes.status === 'fulfilled' && Array.isArray(methodsRes.value.data?.records)) {
-      for (const method of methodsRes.value.data.records) {
-        const paramNames = Array.isArray(method.parameters)
-          ? method.parameters.map(param => param?.name).filter((value): value is string => Boolean(value))
-          : []
+    if (methods.status === 'fulfilled') {
+      for (const method of methods.value) {
+        if (method.projectCode !== projectCode || !method.enabled || method.status !== 'ACCEPTED') continue
         items.push({
-          id: `method:${method.assetId || method.name}`,
+          id: 'method:' + method.assetId,
           name: method.name,
           title: method.title || method.description || method.name,
           kind: 'METHOD',
-          sideEffect: String(method.sideEffect || 'READ'),
-          params: paramNames.slice(0, 6),
+          sideEffect: method.sideEffect,
+          params: method.parameters.map(param => param.name).filter(Boolean).slice(0, 6),
         })
       }
     }
-    if (apisRes.status === 'fulfilled' && Array.isArray(apisRes.value.data?.records)) {
-      for (const api of apisRes.value.data.records) {
-        const httpMethod = String(api.httpMethod || 'GET').toUpperCase()
-        items.push({
-          id: `api:${api.id}`,
-          name: `${httpMethod} ${api.routeTemplate}`,
-          title: api.qualifiedName || `${httpMethod} ${api.routeTemplate}`,
-          kind: 'HTTP_API',
-          sideEffect: httpMethod === 'GET' ? 'READ' : 'WRITE',
-          params: [],
-        })
-      }
-    }
+    if (apis.status === 'fulfilled') items.push(...apis.value)
     projectCapabilities.value = items
-    loadedCapabilityProjectCode.value = projectCode
+    if (methods.status === 'fulfilled' && apis.status === 'fulfilled') loadedCapabilityProjectCode.value = projectCode
+    else ElMessage.warning('项目能力目录未完整加载，请收起后重新打开。')
   } finally {
-    capabilitiesLoading.value = false
+    if (seq === capabilityLoadSeq) capabilitiesLoading.value = false
   }
 }
 
-function insertCapabilityIntoReadme(cap: SkillInsertableCapability) {
-  const line = formatCapabilityMarkdownSnippet(cap)
-  readmeDraft.value = `${readmeDraft.value.trimEnd()}\n${line}\n`
-  ElMessage.success(`已插入能力 ${cap.name}`)
+async function insertCapabilityIntoReadme(cap: SkillInsertableCapability) {
+  if (insertingCapability.value || !editingReadme.value) return
+  const seq = capabilityLoadSeq
+  insertingCapability.value = true
+  try {
+    let sideEffect = cap.sideEffect
+    if (cap.api) {
+      const { data } = await getHttpApi(cap.api.id)
+      if (seq !== capabilityLoadSeq || !editingReadme.value || !capabilityPickerVisible.value) return
+      const { summary, acceptedContract } = data
+      if (!isSupportedHttpApiSource(summary) || summary.id !== cap.api.id || summary.projectId !== cap.api.projectId
+        || summary.sourceStatus !== 'ACCEPTED' || !summary.sourceConfirmed
+        || summary.acceptedContractHash !== cap.api.acceptedContractHash || !acceptedContract) {
+        loadedCapabilityProjectCode.value = ''
+        ElMessage.warning('接口契约已变化，请重新加载后再插入。')
+        return
+      }
+      sideEffect = acceptedContract.sideEffect
+    }
+    const line = formatCapabilityMarkdownSnippet({ ...cap, sideEffect })
+    readmeDraft.value = readmeDraft.value.trimEnd() + '\n' + line + '\n'
+    ElMessage.success('已插入能力 ' + cap.name)
+  } catch {
+    if (seq === capabilityLoadSeq) ElMessage.warning('未能核实接口契约，未插入能力。')
+  } finally {
+    if (seq === capabilityLoadSeq) insertingCapability.value = false
+  }
 }
 
 async function saveReadmeVersion(publishImmediately: boolean) {
@@ -1126,7 +1200,7 @@ async function runVersionAction(command: 'publish' | 'default' | 'deprecate' | '
 }
 
 async function downloadVersion(ver: AgentSkillVersion) {
-  if (!detail.value || downloading.value) return
+  if (!detail.value || !canDownload.value || downloading.value) return
   downloading.value = true
   try {
     const { data } = await downloadAgentSkillPackage(detail.value.skill.id, ver.id)
@@ -1173,6 +1247,7 @@ function formatBytes(value?: number | null) {
 }
 
 watch(() => route.params.skillId, () => {
+  versionUpload.value = false
   loadPage(null, route.query.edit === '1')
 })
 

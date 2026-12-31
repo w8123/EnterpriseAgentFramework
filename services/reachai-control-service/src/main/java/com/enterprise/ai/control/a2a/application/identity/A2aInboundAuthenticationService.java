@@ -73,8 +73,8 @@ public class A2aInboundAuthenticationService {
         A2aCredential credential = reference == null ? null
                 : credentialRepository.findUsableByKeyAndVersion(
                         reference.credentialKey(), reference.versionNo(), now).orElse(null);
-        String storedHash = credential == null ? dummyHash : credential.materialHash();
-        boolean matches = A2aApiKeyHash.matches(passwordEncoder, rawApiKey, storedHash);
+        String storedHash = credential == null ? null : credential.materialHash();
+        boolean matches = A2aApiKeyHash.matches(passwordEncoder, rawApiKey, storedHash, dummyHash);
         if (!matches || credential == null) {
             throw authenticationFailed();
         }
@@ -108,7 +108,7 @@ public class A2aInboundAuthenticationService {
         return new A2aInboundCallContext(publication,
                 new A2aPrincipalContext(
                         principal.id(), principal.principalKey(), principal.principalType(),
-                        principal.tenantScope(), method, trust.trustLevel(), principal.scopes(), null),
+                        principal.tenantScope(), method, trust.trustLevel(), principal.scopes()),
                 trust);
     }
 

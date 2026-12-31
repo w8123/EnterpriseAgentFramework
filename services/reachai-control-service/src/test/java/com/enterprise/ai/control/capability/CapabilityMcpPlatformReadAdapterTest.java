@@ -39,18 +39,19 @@ class CapabilityMcpPlatformReadAdapterTest {
         var auth = new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null));
         var catalog = new CapabilityCatalogConsoleController(gateway, auth);
         var adapter = new CapabilityMcpPlatformReadAdapter(catalog, mock(HttpApiConsoleController.class),
-                mock(HttpApiReferenceController.class), mock(CapabilityReviewConsoleController.class), new PlatformDelegatedRequestScope());
+                mock(HttpApiReferenceController.class), mock(CapabilityReviewConsoleController.class), new PlatformDelegatedRequestScope(),
+                mock(InputDefaultPolicyController.class));
         var original = new MockHttpServletRequest("POST", "/mcp/platform");
         original.setParameter("groupId", "999");
         original.addHeader("Authorization", "Bearer hidden-token");
-        Object previous = new Object();
-        original.setAttribute(PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE, previous);
+        var previous = actor();
+        original.setAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, previous);
         RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(original));
         var actor = actor();
-        when(gateway.listBusinessMethods(1, 20, null, true, 7L, "7", null, false,
+        when(gateway.listBusinessMethods(1, 20, null, true, 7L, "7",
                 CatalogReadAuthorization.body(actor, 7L)))
                 .thenReturn(ownerPage(7L, "orders", Map.of("records", List.of("orders.read"))));
-        when(gateway.listBusinessMethods(1, 20, null, true, 8L, "7", null, false,
+        when(gateway.listBusinessMethods(1, 20, null, true, 8L, "7",
                 CatalogReadAuthorization.body(actor, 8L)))
                 .thenReturn(ownerPage(8L, "billing", Map.of("records", List.of("billing.secret"))));
 
@@ -58,10 +59,9 @@ class CapabilityMcpPlatformReadAdapterTest {
                 adapter.listBusinessMethods(actor, 7L, 1, 20, null, true).getBody());
         assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
                 () -> adapter.listBusinessMethods(actor, 8L, 1, 20, null, true)).getStatusCode());
-        assertSame(previous, original.getAttribute(PlatformConsoleAuthInterceptor.USER_REQUEST_ATTRIBUTE));
-        assertNull(original.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
+        assertSame(previous, original.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
         assertNull(original.getAttribute(InternalServiceAuthRequestAttributes.PLATFORM_SESSION_ACTOR_ID));
-        verify(gateway).listBusinessMethods(1, 20, null, true, 7L, "7", null, false,
+        verify(gateway).listBusinessMethods(1, 20, null, true, 7L, "7",
                 CatalogReadAuthorization.body(actor, 7L));
     }
 
@@ -84,6 +84,20 @@ class CapabilityMcpPlatformReadAdapterTest {
             return ResponseEntity.ok().build();
         });
         assertNull(original.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE));
+    }
+
+    @Test
+    void inputDefaultsRequireTheSameProjectReadAsTheConsole() {
+        var catalog = mock(InputDefaultCatalog.class);
+        var auth = new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null));
+        var adapter = new CapabilityMcpPlatformReadAdapter(null, null, null, null, new PlatformDelegatedRequestScope(),
+                new InputDefaultPolicyController(auth, null, catalog));
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest("POST", "/mcp/platform")));
+        assertEquals(HttpStatus.OK, adapter.inputDefaultPolicy(actor(), "orders", "CAPABILITY", "orders.get").getStatusCode());
+        assertEquals(HttpStatus.FORBIDDEN, assertThrows(ResponseStatusException.class,
+                () -> adapter.inputDefaultPolicy(actor(), "billing", "CAPABILITY", "billing.get")).getStatusCode());
+        org.mockito.Mockito.verify(catalog).fetch("orders", "CAPABILITY", "orders.get", null);
+        org.mockito.Mockito.verifyNoMoreInteractions(catalog);
     }
 
     private static ResponseEntity<Object> ownerPage(long id, String code, Map<String, Object> body) {

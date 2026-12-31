@@ -1,7 +1,6 @@
 package com.enterprise.ai.control.aicoding.api;
 
 import com.enterprise.ai.control.aicoding.application.AiCodingHandoffApplicationService;
-import com.enterprise.ai.control.aicoding.application.AiCodingTaskProperties;
 import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionService;
 import com.enterprise.ai.control.aicoding.application.AiCodingManagedExecutionStreamService;
 import com.enterprise.ai.control.aicoding.application.AiCodingTaskApplicationService;
@@ -39,6 +38,20 @@ class AiCodingTaskConsoleScopeTest {
             List.of(new PlatformPermissionGrant("platform:read", "PROJECT", "orders"), new PlatformPermissionGrant("platform:write", "PROJECT", "orders")));
 
     @Test
+    void workbenchReadEnforcesTheSameProjectScopeWithoutLoadingFullEvents() throws Exception {
+        for (String project : List.of("orders", "finance")) {
+            var detail = mock(TaskDetailView.class);
+            var task = view(project);
+            when(detail.task()).thenReturn(task);
+            when(tasks.workbenchDetail(project)).thenReturn(detail);
+            mvc.perform(get("/api/ai-coding-console/tasks/" + project).param("view", "workbench")
+                            .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
+                    .andExpect(project.equals("orders") ? status().isOk() : status().isForbidden());
+        }
+        verify(tasks, never()).detail(anyString());
+    }
+
+    @Test
     void anotherProjectsTaskCannotBeReadOrCancelled() throws Exception {
         stubTask("t-fin", "finance");
         mvc.perform(get("/api/ai-coding-console/tasks/t-fin").requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
@@ -60,34 +73,6 @@ class AiCodingTaskConsoleScopeTest {
         mvc.perform(post("/api/ai-coding-console/tasks/t-ord/cancel").contentType(MediaType.APPLICATION_JSON).content("{\"actor\":\"someone\"}")
                 .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session)).andExpect(status().isOk());
         verify(tasks).cancel("t-ord", "builder");
-    }
-
-    @Test
-    void projectOnboardingRequiresMcpAfterProjectAuthorization() throws Exception {
-        stubTask("t-onboard", "orders");
-        when(tasks.detail("t-onboard").task().taskKind()).thenReturn("PROJECT_ONBOARDING");
-        mvc.perform(post("/api/ai-coding-console/tasks/t-onboard/handoffs")
-                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
-                .andExpect(status().isGone())
-                .andExpect(jsonPath("$.code").value("PROJECT_ONBOARDING_MCP_REQUIRED"));
-        verifyNoInteractions(handoffs);
-
-        stubTask("t-foreign", "finance");
-        when(tasks.detail("t-foreign").task().taskKind()).thenReturn("PROJECT_ONBOARDING");
-        mvc.perform(post("/api/ai-coding-console/tasks/t-foreign/handoffs")
-                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
-                .andExpect(status().isForbidden());
-        verifyNoInteractions(handoffs);
-    }
-
-    @Test
-    void nonOnboardingTasksAlsoReturnGoneOnLegacyHandoffsRoute() throws Exception {
-        stubTask("t-page", "orders");
-        when(tasks.detail("t-page").task().taskKind()).thenReturn("PAGE_ANALYSIS");
-        mvc.perform(post("/api/ai-coding-console/tasks/t-page/handoffs")
-                        .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
-                .andExpect(status().isGone());
-        verify(handoffs).issue(eq("t-page"), anyString(), eq("builder"));
     }
 
     @Test
@@ -127,21 +112,11 @@ class AiCodingTaskConsoleScopeTest {
     }
 
     @Test
-    void legacyIssuanceAndActivationRoutesAreGoneByDefault() throws Exception {
-        var service = new AiCodingHandoffApplicationService(null, null, null, new AiCodingTaskProperties(),
-                null, null, null);
-        var defaultMvc = MockMvcBuilders.standaloneSetup(
-                new AiCodingTaskConsoleController(tasks, service, managed, mock(AiCodingManagedExecutionStreamService.class)),
-                new AiCodingHandoffController(service)).build();
-        stubTask("t-page", "orders");
-        when(tasks.detail("t-page").task().taskKind()).thenReturn("PAGE_MAP_SCAN");
-        defaultMvc.perform(post("/api/ai-coding-console/tasks/t-page/handoffs")
+    void removedShellHandoffsDoNotResolveToAnyTaskAction() throws Exception {
+        mvc.perform(post("/api/ai-coding-console/tasks/t-page/handoffs")
                         .requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, session))
-                .andExpect(status().isGone());
-        defaultMvc.perform(post("/api/ai-coding/handoffs/h-1/activate")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"schema\":\"reachai.ai-coding.activation.v1\",\"activationCode\":\"fixture\"}"))
-                .andExpect(status().isGone());
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(tasks, handoffs);
     }
 
     private void stubTask(String id, String project) {

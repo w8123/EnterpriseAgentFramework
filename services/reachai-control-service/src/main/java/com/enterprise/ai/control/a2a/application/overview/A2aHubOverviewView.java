@@ -34,9 +34,7 @@ public record A2aHubOverviewView(
             long requests,
             long successful,
             double successRate,
-            Long averageLatencyMs,
-            Long p95LatencyMs,
-            String percentileStatus) {
+            Long averageLatencyMs) {
     }
 
     public record GovernanceSummary(long expiringCredentials, long failedConformanceRuns) {

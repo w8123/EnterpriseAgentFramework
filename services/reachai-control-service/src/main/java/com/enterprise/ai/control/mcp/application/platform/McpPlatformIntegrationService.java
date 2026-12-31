@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -39,6 +38,7 @@ import java.util.function.Supplier;
 public class McpPlatformIntegrationService {
 
     private static final String GUIDE_SEPARATOR = "\n\n---\n\n";
+    private static final String TASK_GUIDE_END = "<!-- task-guide-end -->";
 
     static String topicBody(String topic, String markdown) {
         int index = markdown.indexOf(GUIDE_SEPARATOR);
@@ -51,8 +51,8 @@ public class McpPlatformIntegrationService {
             Map.entry("automation-manage", "管理自动化任务与定时运行"),
             Map.entry("model-manage", "配置模型与测试连接"),
             Map.entry("skill-manage", "查找、导入与评审 Skill"),
-            Map.entry("api-market-integrate", "从 API 市场接入外部接口"),
-            Map.entry("biz-index-manage", "管理业务索引与重建向量"),
+            Map.entry("api-market-integrate", "为智能体或独立工作流选择已授权的市场 API"),
+            Map.entry("biz-index-manage", "管理业务数据索引与重建向量"),
             Map.entry("project-onboarding", "从当前仓库接入 ReachAI"),
             Map.entry("project-workbench-onboarding", "接入业务系统（项目接入工作台）"),
             Map.entry("project-overview", "查看项目接入情况"),
@@ -61,11 +61,18 @@ public class McpPlatformIntegrationService {
             Map.entry("workflow-draft", "创建或修改 Workflow"),
             Map.entry("agent-config", "调整智能体配置"),
             Map.entry("mcp-publication", "开放能力给员工 AI 工具"),
+            Map.entry("tool-acl", "核对调用权限与申请角色批量授权"),
+            Map.entry("capability-review", "核对业务方法变更与申请接纳"),
+            Map.entry("input-defaults", "检查业务查询可设默认值的字段"),
+            Map.entry("prompt-registry", "核对项目提示词版本、试渲染和申请变更"),
             Map.entry("usage-analysis", "分析调用、消耗和员工使用情况"),
+            Map.entry("flow-evolution", "核对流程执行经验、预览 SOP 调整与比较版本效果"),
             Map.entry("knowledge-usage", "核对知识库统计、命中与引用"),
             Map.entry("knowledge-import", "导入知识库文档"),
             Map.entry("http-api-import", "整理和导入 HTTP 接口"),
             Map.entry("business-method-try", "检查并试用业务方法"),
+            Map.entry("business-resources", "接入业务资源，管理模块、资源归属与跨模块引用"),
+            Map.entry("business-semantics", "提取项目业务语义"),
             Map.entry("capability-retrofit", "AI 改造业务能力与汇报改造记录"),
             Map.entry("doctor-project", "业务系统接入体检"),
             Map.entry("run-diagnose", "分析失败运行"),
@@ -81,7 +88,6 @@ public class McpPlatformIntegrationService {
             Map.entry("sdk-go", "Go（net/http）后端接入"),
             Map.entry("sdk-php", "PHP（原生 PHP / Laravel / ThinkPHP）后端接入"));
 
-    private static final Set<String> ONLINE = Set.of("UP", "ONLINE", "HEALTHY", "RUNNING", "ACTIVE");
 
     private final McpPlatformProjectPagesPort projectPages;
     private final McpPlatformEmbedPort embed;
@@ -121,6 +127,13 @@ public class McpPlatformIntegrationService {
             return ResponseEntity.badRequest().body(Map.of("message", "请传入有效项目编码，未指定项目时省略 projectCode。"));
         }
         String template = readGuide(key);
+        if ("project-onboarding".equals(key) || "project-workbench-onboarding".equals(key)) {
+            template += "\n\n" + readGuide("shared/onboarding");
+        }
+        // Only an explicitly authored short checklist can be embedded in a task. Never cut a safety rule mid-text.
+        int boundary = template.indexOf(TASK_GUIDE_END);
+        if (boundary >= 0) template = includeBasics ? template.replace(TASK_GUIDE_END, "")
+                : template.substring(0, boundary).stripTrailing();
         if (includeBasics && !"platform-basics".equals(key)) template = readGuide("platform-basics") + GUIDE_SEPARATOR + template;
         String baseUrl = publicBaseUrl();
         String text = template
@@ -146,7 +159,7 @@ public class McpPlatformIntegrationService {
                 () -> projectPages.read(actor, projectCode, McpPlatformProjectPagesPort.Read.INSTANCES, Map.of()),
                 node -> {
                     List<JsonNode> rows = rows(node);
-                    long online = rows.stream().filter(McpPlatformIntegrationService::online).count();
+                    long online = rows.stream().filter(row -> "ONLINE".equals(row.path("status").textValue())).count();
                     if (rows.isEmpty()) return fail("还没有业务系统实例注册上来", "启动业务系统，检查 SDK 的 RegistryUrl / ProjectCode 和注册凭据（环境变量），看业务系统日志里的注册结果");
                     if (online == 0) return warn("有 " + rows.size() + " 个实例，但都不在线", "检查业务系统是否在运行，心跳地址能否从业务系统访问到 ReachAI");
                     return pass(online + " / " + rows.size() + " 个实例在线");
@@ -160,9 +173,9 @@ public class McpPlatformIntegrationService {
             if (!access.path("runtimeAvailable").asBoolean(true)) {
                 pages.putAll(warn("运行服务暂不可用：" + access.path("runtimeMessage").asText(""), "检查 Runtime 服务状态"));
             } else if (summary.isMissingNode() || summary.path("discoveredCount").asInt(0) == 0) {
-                pages.putAll(warn("还没有登记业务页面", "在业务页面工作台扫描或添加页面，或让 AI 用「让业务页面支持 AI 操作」提示词处理"));
+                pages.putAll(warn("还没有登记业务页面", "用 reachai_guide 读取 page-workbench 指南，或在「业务资源管理 → 页面管理」核对页面"));
             } else {
-                pages.putAll(pass("已登记 " + summary.path("discoveredCount").asInt() + " 个页面。页面工作台单页任务已完成 "
+                pages.putAll(pass("已登记 " + summary.path("discoveredCount").asInt() + " 个页面。单页任务已完成 "
                         + summary.path("completedCount").asInt() + " 个，进行中 " + summary.path("activeCount").asInt()
                         + " 个。按模块接入的页面请用 reachai_onboarding_checkpoint 核对。"));
             }
@@ -176,10 +189,22 @@ public class McpPlatformIntegrationService {
                     List<String> origins = new ArrayList<>();
                     long active = 0;
                     for (JsonNode row : rows) {
-                        if (ONLINE.contains(row.path("status").asText("").toUpperCase(Locale.ROOT)) || row.path("enabled").asBoolean(false)) active++;
-                        for (JsonNode origin : row.path("allowedOrigins")) if (origins.size() < 10) origins.add(origin.asText());
+                        if (!projectCode.equals(row.path("projectCode").textValue())) throw new IllegalArgumentException();
+                        if (!"ACTIVE".equals(row.path("status").textValue())) continue;
+                        active++;
+                        JsonNode encoded = row.get("allowedOriginsJson");
+                        if (encoded == null || encoded.isNull()) continue;
+                        if (!encoded.isTextual()) throw new IllegalArgumentException();
+                        try {
+                            for (JsonNode origin : rows(json.readTree(encoded.textValue()))) {
+                                if (!origin.isTextual() || origin.textValue().isBlank()) throw new IllegalArgumentException();
+                                if (origins.size() < 10) origins.add(origin.textValue());
+                            }
+                        } catch (IOException invalid) {
+                            throw new IllegalArgumentException("invalid allowed origins", invalid);
+                        }
                     }
-                    if (rows.isEmpty()) return warn("没有嵌入接入策略，业务页面还打不开对话", "在项目详情里配置嵌入接入，填写业务系统前端的来源域名");
+                    if (rows.isEmpty()) return warn("没有嵌入接入策略，业务页面还打不开对话", "在「Agent → 嵌入」核对业务系统、来源白名单和智能体授权");
                     Map<String, Object> result = active == 0
                             ? warn("有 " + rows.size() + " 条策略，但没有启用的", "启用一条嵌入接入策略")
                             : pass(active + " 条启用中");
@@ -190,20 +215,21 @@ public class McpPlatformIntegrationService {
         check(checks, "MODEL", "可用的对话模型",
                 () -> models.list(actor, projectCode, "LLM", null, false, 0, 50),
                 node -> {
-                    long active = countActiveModels(rows(node));
+                    var projectModels = modelItems(node);
+                    long active = countActiveModels(projectModels);
                     if (active > 0) return pass(active + " 个对话模型可用");
                     if (!actor.hasGlobalPermission(PlatformPermissions.MODEL_READ)) {
                         return warn("当前项目未查到可用的专属对话模型，当前账号无法核对全局模型",
                                 "使用业务账号实测助手，或请管理员核对可用的全局模型和助手的模型设置");
                     }
-                    if (node.path("total").asLong() > rows(node).size()) {
+                    if (node.path("total").longValue() > projectModels.size()) {
                         return warn("当前页没有可用的项目对话模型", "在模型中心继续核对其余模型及助手配置");
                     }
                     try {
                         ResponseEntity<?> response = models.list(actor, null, "LLM", null, false, 0, 50);
                         if (response != null && response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                            JsonNode global = unwrap(json.valueToTree(response.getBody()));
-                            List<JsonNode> items = rows(global);
+                            JsonNode global = json.valueToTree(response.getBody());
+                            List<JsonNode> items = modelItems(global);
                             long count = countActiveModels(items.stream()
                                     .filter(row -> row.path("projectCode").asText("").isBlank()).toList());
                             if (count > 0) return pass(count + " 个全局对话模型可用");
@@ -221,7 +247,7 @@ public class McpPlatformIntegrationService {
                 () -> ops.read(actor, McpPlatformOpsReadPort.Read.EMPLOYEE_ACCESS_BY_PROJECT, null, Map.of("projectCode", projectCode)),
                 node -> {
                     if (!projectCode.equals(node.path("projectCode").asText()) || !node.path("found").asBoolean()) {
-                        return warn("本项目尚未绑定员工 MCP 服务", "在项目接入工作台确认开放，或核对 MCP 互联中心的员工接入设置");
+                        return warn("本项目尚未绑定员工 MCP 服务", "在业务资源管理的接入批次中确认开放，或用 mcp-publication 指南核对「MCP 开放」中的员工接入设置");
                     }
                     if (!node.path("enabled").asBoolean() || !"PUBLISHED".equals(node.path("publicationState").asText())) {
                         return warn("本项目的员工 MCP 尚未启用或发布", "核对绑定版本的发布状态和员工使用开关");
@@ -238,11 +264,13 @@ public class McpPlatformIntegrationService {
                 () -> systemStatus.read(actor, McpPlatformSystemStatusPort.Read.SERVICES_HEALTH),
                 node -> {
                     List<String> down = new ArrayList<>();
-                    node.fields().forEachRemaining(entry -> {
-                        JsonNode value = entry.getValue();
-                        String status = value.isTextual() ? value.asText() : value.path("status").asText("");
-                        if (!status.isEmpty() && !ONLINE.contains(status.toUpperCase(Locale.ROOT))) down.add(entry.getKey());
-                    });
+                    JsonNode services = node.path("services");
+                    for (String key : List.of("runtime", "capability", "model", "knowledge")) {
+                        if (!"UP".equals(services.path(key).path("status").textValue())) down.add(key);
+                    }
+                    if (down.isEmpty() && !"UP".equals(node.path("status").textValue())) {
+                        return fail("服务状态不一致", "请管理员检查服务体检结果");
+                    }
                     return down.isEmpty() ? pass("各服务正常") : fail("这些服务不正常：" + String.join("、", down), "请管理员检查服务器上对应服务的日志");
                 }, "检查 ReachAI 服务状态");
 
@@ -284,7 +312,8 @@ public class McpPlatformIntegrationService {
             } else if (status < 200 || status >= 300) {
                 item.putAll(fail("查询失败（HTTP " + status + "）", fixWhenUnavailable));
             } else {
-                node = unwrap(json.valueToTree(response.getBody()));
+                node = json.valueToTree(response.getBody());
+                if (node.isNull()) throw new IllegalArgumentException();
                 item.putAll(judge.apply(node));
             }
         } catch (RuntimeException failure) {
@@ -298,36 +327,24 @@ public class McpPlatformIntegrationService {
         return node;
     }
 
-    /** Owner responses come either bare, wrapped in {@code data}, or paged under {@code records} / {@code items}. */
-    private static JsonNode unwrap(JsonNode node) {
-        if (node == null) return null;
-        if (node.has("data") && !node.has("summary")) return node.get("data");
-        return node;
+    private static List<JsonNode> rows(JsonNode node) {
+        if (node == null || !node.isArray()) throw new IllegalArgumentException("expected a list");
+        List<JsonNode> result = new ArrayList<>();
+        node.forEach(result::add);
+        return result;
     }
 
-    private static List<JsonNode> rows(JsonNode node) {
-        List<JsonNode> rows = new ArrayList<>();
-        if (node == null) return rows;
-        JsonNode list = node.isArray() ? node
-                : node.has("records") ? node.get("records")
-                : node.has("items") ? node.get("items")
-                : node.has("content") ? node.get("content")
-                : node.has("list") ? node.get("list")
-                : null;
-        if (list != null && list.isArray()) list.forEach(rows::add);
-        return rows;
+    private static List<JsonNode> modelItems(JsonNode page) {
+        var items = rows(page.get("items"));
+        JsonNode total = page.path("total");
+        if (!total.isIntegralNumber() || !total.canConvertToLong() || total.longValue() < items.size()) {
+            throw new IllegalArgumentException("invalid model page");
+        }
+        return items;
     }
 
     private static long countActiveModels(List<JsonNode> rows) {
-        return rows.stream().filter(row -> {
-            String status = row.path("status").asText("ACTIVE").toUpperCase(Locale.ROOT);
-            return ONLINE.contains(status) || "ENABLED".equals(status);
-        }).count();
-    }
-
-    private static boolean online(JsonNode row) {
-        if (row.path("online").asBoolean(false) || row.path("healthy").asBoolean(false)) return true;
-        return ONLINE.contains(row.path("status").asText("").toUpperCase(Locale.ROOT));
+        return rows.stream().filter(row -> "ACTIVE".equals(row.path("status").textValue())).count();
     }
 
     private static Map<String, Object> pass(String message) {

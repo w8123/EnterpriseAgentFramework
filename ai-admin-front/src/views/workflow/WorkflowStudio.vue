@@ -4,8 +4,8 @@
       ref="studioHeaderRef"
       :display-name="studioDisplayName"
       :visibility-label="workflowVisibilityLabel"
-      :validation-label="studioValidationLabel"
-      :validation-tag-type="studioValidationTagType"
+      :independent="!!studio && independent(studio)"
+      :workflow-id="workflowId"
       :key-slug="studioKeySlug"
       :project-code="studio?.projectCode || ''"
       :save-state-class="saveStateClass"
@@ -131,6 +131,7 @@
               :run-class="nodeRunClass(nodeProps.id)"
               :run-label="nodeDebugState(nodeProps.id) ? nodeRunLabel(nodeProps.id) : ''"
               :token-cost="nodeDebugState(nodeProps.id)?.tokenCost ?? null"
+              :can-debug="canDebugWorkflow"
               :read-only="canvasReadOnly"
               :selected="Boolean(nodeProps.selected || selectedNodeId === nodeProps.id)"
               :is-pinned="isNodePinned(nodeProps.id)"
@@ -268,6 +269,7 @@
         v-model:tab="propertyPanelTab"
         v-model:debug-message="nodeDebugMessage"
         v-model:debug-state-text="nodeDebugStateText"
+        :can-debug="canDebugWorkflow"
         :read-only="canvasReadOnly"
         :read-only-reason="trustedPageDraftActive ? '受限页面草稿的节点由已审核动作确定；如需修改，请重新构建。' : (codeDefined ? '代码定义的 Workflow 保持拓扑与权限绑定只读；可点击「热调安全参数」微调白名单提示词与阈值。' : (canWriteWorkflow ? '' : '你的角色只能查看这个 Workflow，不能编辑或发布。'))"
         :can-hot-tune="canHotTuneSdkWorkflow"
@@ -278,7 +280,7 @@
         :edge-allows-custom-route="selectedEdgeAllowsCustomRoute"
         :canvas-nodes="nodes"
         :meta="workflowMeta"
-        :model-options="llmModelOptions"
+        :model-options="modelOptions"
         :model-options-loading="modelOptionsLoading"
         :model-options-load-error="modelOptionsLoadError"
         :kind-color="kindColor"
@@ -310,12 +312,16 @@
             :model-options-loading="modelOptionsLoading"
             :model-options-load-error="modelOptionsLoadError"
             :knowledge-options="knowledgeOptions"
+            :knowledge-options-loading="knowledgeOptionsLoading"
+            :knowledge-options-load-error="knowledgeOptionsLoadError"
+            @reload-knowledge-options="reloadKnowledgeOptions"
             :tool-options="availableTools"
             :tool-options-loading="toolOptionsLoading"
             :tool-options-load-error="toolOptionsLoadError"
             :variable-options="variableOptions"
             :credential-options="credentialOptions"
             :project-id="studio?.projectId || null"
+            :workflow-id="studio?.workflowId"
             :project-code="studio?.projectCode || null"
             :request-scope-key="businessMethodRequestScope"
             :node-type-options="nodeTypes"
@@ -481,6 +487,7 @@
       :steps="debugSessionSteps"
       :selected-step-index="selectedDebugStepIndex"
       :current-trace-id="currentTraceId"
+      :workflow-id="workflowId"
       :trace-nodes="traceNodes"
       :recent-runs="studioRecentRuns"
       :recent-runs-placeholder="studioRecentRunsPlaceholder"
@@ -551,6 +558,12 @@
 
     <WorkflowStudioPublishDialog
       v-model:open="publishDialogOpen"
+      :improvement-review="studio?.improvementReview"
+      :review-status="reviewStatus"
+      :can-evaluate-review="canEvaluateReview"
+      @refresh-review="refreshImprovementReview"
+      :dirty-review="hasUnsavedLocalChanges || saving || (jsonDrawerVisible && sourceBufferChanged)"
+      @evaluate-review="openImprovementEvaluation"
       :workflow-id="workflowId"
       :draft-graph-spec-json="studio?.graphSpecJson"
       :project-id="studio?.projectId"
@@ -565,7 +578,7 @@
       :form="publishForm"
       :before-close="handlePublishDialogBeforeClose"
       :release-validation-key="releaseValidationKey"
-      :exposure="employeeAiExposure.form"
+      :exposure="studio?.projectCode ? employeeAiExposure.form : undefined"
       :exposure-publications="employeeAiExposure.publications.value"
       :exposure-loading="employeeAiExposure.loading.value"
       :exposure-suggested-risk="employeeAiExposure.suggestedRisk.value"
@@ -578,7 +591,8 @@
       :workflow-id="workflowId"
       :workflow-name="studioDisplayName"
       :project-code="studio?.projectCode || ''"
-      :base-revision="studio?.updatedAt"
+      :independent-actions="studio && independent(studio) ? studio.resourceActions ?? [] : undefined"
+      :base-revision="studio?.revision"
       :current-graph-spec-json="studio?.graphSpecJson"
       @rollback-success="handleRollbackSuccess"
     />
@@ -598,7 +612,6 @@
       :workflow-id="workflowId"
       :workflow-name="studioDisplayName"
       :can-manage="canPublishWorkflow"
-      :sample-inputs="externalApiSampleInputs"
     />
     <WorkflowStudioSdkHotTuneDrawer
       v-model="sdkHotTuneDrawerOpen"
@@ -615,8 +628,9 @@
 </template>
 <script setup lang="ts">
 import AppDialog from '@/components/common/AppDialog.vue'
+import { independent, granted } from '@/auth/independentResources'
 import { useWorkflowStudioTraceProjection } from '@/views/workflow/composables/useWorkflowStudioTraceProjection'
-import { debugWaitingOutput } from '@/views/workflow/composables/workflowStudioTrace'
+import { debugNodeOutput, debugWaitingOutput } from '@/views/workflow/composables/workflowStudioTrace'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -640,6 +654,7 @@ import '@vue-flow/minimap/dist/style.css'
 import {
   attachPageAssistantWorkflowTool,
   getPageAssistantAttachContext,
+  getWorkflowWorkingCopy,
   getWorkflowDebugSession,
   getWorkflowDebugSessionByCreationKey,
 } from '@/api/workflow'
@@ -714,7 +729,7 @@ import NodeConfigPanel from '@/views/workflow/studio-panels/NodeConfigPanel.vue'
 import WorkflowStudioDebugDrawer from '@/views/workflow/studio-overlays/WorkflowStudioDebugDrawer.vue'
 import WorkflowStudioReadOnlyTrialDrawer from '@/views/workflow/studio-overlays/WorkflowStudioReadOnlyTrialDrawer.vue'
 import { hasReadOnlyTrialTarget as graphHasReadOnlyTrialTarget } from '@/views/workflow/composables/useWorkflowStudioReadOnlyTrial'
-import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WORKFLOW_DEBUG, PLATFORM_PERMISSION_RUNOPS_READ,
+import { hasPlatformResourcePermission, PLATFORM_PERMISSION_WORKFLOW_DEBUG, PLATFORM_PERMISSION_RUNOPS_READ, PLATFORM_PERMISSION_AGENT_EVALUATE,
   PLATFORM_PERMISSION_CAPABILITY_INVOKE, PLATFORM_PERMISSION_WORKFLOW_WRITE, PLATFORM_PERMISSION_WORKFLOW_PUBLISH } from '@/auth/platformAccess'
 import WorkflowStudioEvalTargetDialog from '@/views/workflow/studio-overlays/WorkflowStudioEvalTargetDialog.vue'
 import WorkflowStudioPublishDialog from '@/views/workflow/studio-overlays/WorkflowStudioPublishDialog.vue'
@@ -776,6 +791,16 @@ const highlightedRelNodeId = ref<string | null>(null)
 const workflowId = computed(() => String(route.params.workflowId || route.params.id || ''))
 const studio = ref<WorkflowWorkingCopyState | null>(null)
 const graphSpecJson = ref('')
+
+const workflowConversationVariables = computed<WorkflowConversationVariable[]>(() => {
+  try {
+    const parsed = JSON.parse(graphSpecJson.value || '{}')
+    return Array.isArray(parsed.conversationVariables) ? parsed.conversationVariables : []
+  } catch {
+    return []
+  }
+})
+
 const canvasJson = ref('')
 const emptyWorkspaceGraphSpec = formatJson('{"schemaVersion":2,"nodes":[],"edges":[],"entryNodeId":"","exitNodeIds":[]}')
 const emptyWorkspaceCanvas = formatJson('{"schemaVersion":1,"layoutVersion":1,"nodes":[],"edges":[]}')
@@ -864,7 +889,6 @@ const viewportWidth = ref(typeof window === 'undefined' ? 1440 : window.innerWid
 const lastSavedAt = ref('--:--')
 const publishForm = reactive<WorkflowPublishRequest>({
   version: 'v1.0.0',
-  rolloutPercent: 100,
   note: '',
 })
 const workflowMeta = reactive({
@@ -874,23 +898,20 @@ const workflowMeta = reactive({
   description: '',
   defaultModelInstanceId: '',
 })
-const selectedToolName = computed(() => {
-  const node = nodes.value.find((item) => item.id === selectedNodeId.value) || null
-  return node?.data.kind === 'tool' ? node.data.toolConfig?.ref || '' : ''
-})
-
 const {
   nodeTypes,
   modelOptions,
   modelOptionsLoading,
   modelOptionsLoadError,
   knowledgeOptions,
+  knowledgeOptionsLoading,
+  knowledgeOptionsLoadError,
+  reloadKnowledgeOptions,
   credentialOptions,
   toolOptionsLoading,
   toolOptionsLoadError,
   graphNodeTypeCapabilitiesLoaded,
   availableTools,
-  llmModelOptions,
   loadNodeTypes,
   loadToolOptions,
   loadModelOptions,
@@ -899,16 +920,17 @@ const {
   handleCredentialCreated,
 } = useWorkflowStudioResources({
   studio,
-  selectedToolName,
 })
 
-// 没有本项目 workflow:write 的角色（开发人员、管理人员）以只读画布查看。
-const canWriteWorkflow = computed(() => !studio.value || hasPlatformResourcePermission(
+// 独立应用按资源动作授权，项目工作流保留原权限。
+const canWriteWorkflow = computed(() => !studio.value || independent(studio.value)
+  ? !!studio.value && granted(studio.value, 'WRITE') : hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WORKFLOW_WRITE, 'PROJECT', 'BUILD',
   studio.value.projectCode,
 ))
 
-const canDebugWorkflow = computed(() => !studio.value || hasPlatformResourcePermission(
+const canDebugWorkflow = computed(() => !studio.value || independent(studio.value)
+  ? !!studio.value && granted(studio.value, 'DEBUG') : hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_WORKFLOW_DEBUG, 'PROJECT', 'BUILD',
   studio.value.projectCode,
 ))
@@ -941,9 +963,10 @@ const sdkHotTuneOverrideCount = computed(() => {
 async function handleSdkHotTuneApplied() {
   await loadStudio()
 }
-const canPublishWorkflow = computed(() => !!studio.value && (!studioReadOnly.value || codeDefined.value)
-  && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants,
-    PLATFORM_PERMISSION_WORKFLOW_PUBLISH, 'PROJECT', null, studio.value.projectCode))
+const canPublishWorkflow = computed(() => !!studio.value && (independent(studio.value)
+  ? granted(studio.value, 'PUBLISH')
+  : (!studioReadOnly.value || codeDefined.value) && hasPlatformResourcePermission(platformSessionUser.value?.permissionGrants,
+    PLATFORM_PERMISSION_WORKFLOW_PUBLISH, 'PROJECT', null, studio.value.projectCode)))
 
 const sourceBufferChanged = computed(() =>
   graphSpecSourceBuffer.value !== graphSpecJson.value
@@ -1349,7 +1372,7 @@ const selectedNodeTrace = computed(() =>
   selectedNodeId.value ? nodeTraceStates.value[selectedNodeId.value] || null : null,
 )
 
-const canReadPublishedRuns = computed(() => hasPlatformResourcePermission(
+const canReadPublishedRuns = computed(() => !!studio.value?.projectCode && hasPlatformResourcePermission(
   platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_RUNOPS_READ, 'PROJECT', 'OPERATE', studio.value?.projectCode,
 ))
 
@@ -1375,7 +1398,7 @@ const selectedEdgeSourceNode = computed(() =>
 const selectedEdgeRouteOptions = computed(() => sourceRouteOptions(selectedEdgeSourceNode.value))
 
 function sourceRouteOptions(source?: CanvasNode | null) {
-  if (source?.data.kind === 'knowledge' && source.data.knowledgeConfig?.evidencePolicy === 'REQUIRED') {
+  if (source?.data.kind === 'knowledge' && source.data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL') {
     return [
       { value: 'route:evidence', label: '有证据' },
       { value: 'route:no_evidence', label: '无证据' },
@@ -1410,7 +1433,7 @@ function sourceRouteOptions(source?: CanvasNode | null) {
 
 const selectedEdgeConditionOptions = computed(() => {
   if (selectedEdgeSourceNode.value?.data.kind === 'knowledge'
-    && selectedEdgeSourceNode.value.data.knowledgeConfig?.evidencePolicy === 'REQUIRED') {
+    && selectedEdgeSourceNode.value.data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL') {
     return selectedEdgeRouteOptions.value
   }
   // Only conditions the Runtime evaluates; release validation rejects anything else on non-branch nodes.
@@ -1503,7 +1526,7 @@ const variablePreview = computed(() => {
       outputSchema: n.data.outputSchema || {},
       inputFields: n.data.userInputConfig?.fields || [],
       interactionFields: n.data.interactionConfig?.fields || [],
-      inputMapping: n.data.toolConfig?.inputMapping || n.data.mcpConfig?.inputMapping || n.data.skillConfig?.inputs || n.data.inputMapping || {},
+      inputMapping: n.data.pageActionConfig?.args || n.data.toolConfig?.inputMapping || n.data.mcpConfig?.inputMapping || n.data.skillConfig?.inputs || n.data.inputMapping || {},
       outputs: n.data.outputs || [],
       assignments: n.data.assignments || {},
       parameters: n.data.parameterConfig?.fields || [],
@@ -1595,6 +1618,7 @@ const {
 } = useWorkflowStudioGraphAnalysis({
   nodes,
   edges,
+  conversationVariables: workflowConversationVariables,
   workflowInputSchemaJson: computed(() => studio.value?.inputSchemaJson ?? null),
   sandboxOptions: studioSandboxOptions.options,
   sandboxOptionsLoading: studioSandboxOptions.loading,
@@ -1651,7 +1675,9 @@ function applyCanvasFromStudio(state: WorkflowWorkingCopyState) {
 }
 
 function syncJsonFromCanvas() {
-  if (!studio.value) return
+  // SDK GraphSpec carries the effective hot-tuned values and resource bindings
+  // that a read-only canvas cannot reconstruct, including when opening source.
+  if (!studio.value || codeDefined.value) return
   const saveRequest = workflowCanvasToSaveRequest({
     ...studio.value,
     graphSpecJson: graphSpecJson.value,
@@ -1697,6 +1723,7 @@ const {
 })
 
 function handleStudioRun() {
+  if (!canDebugWorkflow.value) return
   if (hasReadOnlyTrialTarget.value) {
     readOnlyTrialOpen.value = true
     return
@@ -1755,7 +1782,7 @@ async function handleSaveStudio() {
 function resolveAiModelInstanceId() {
   return workflowMeta.defaultModelInstanceId.trim()
     || studio.value?.defaultModelInstanceId
-    || llmModelOptions.value[0]?.id
+    || modelOptions.value[0]?.id
     || ''
 }
 
@@ -1796,6 +1823,7 @@ const {
   isDebugConversationBusy,
   disposeDebugConversation,
 } = useWorkflowStudioDebugRun({
+  canDebug: canDebugWorkflow,
   debugCreationKey,
   setDebugCreationKey,
   debugSessionScope,
@@ -1861,6 +1889,7 @@ watch(() => debugRunResult.value?.stateSnapshot, (snapshot) => {
 
 // Preserve per-node test message, state JSON, and last result when switching between canvas nodes.
 const nodeTestDraftById = new Map<string, { message: string; stateText: string; result: WorkflowNodeDebugResult | null }>()
+watch(debugSessionScope, () => nodeTestDraftById.clear(), { flush: 'sync' })
 watch(selectedNodeId, (nextId, prevId) => {
   if (prevId) {
     nodeTestDraftById.set(prevId, {
@@ -1886,6 +1915,7 @@ watch(selectedNodeId, (nextId, prevId) => {
 })
 
 function handleRerunFromSelectedNode(nodeId: string) {
+  if (!canDebugWorkflow.value) return
   debugOpen.value = true
   void handleRerunFromNode(nodeId)
 }
@@ -1901,6 +1931,59 @@ const {
   workflowId,
   openPath: (path) => { void router.push(path) },
 })
+
+let reviewCheck = 0
+const reviewStatus = ref('')
+const canEvaluateReview = computed(() => !!studio.value && hasPlatformResourcePermission(
+  platformSessionUser.value?.permissionGrants, PLATFORM_PERMISSION_AGENT_EVALUATE, 'PROJECT', null, studio.value.projectCode,
+))
+async function refreshImprovementReview() {
+  const current = studio.value
+  if (!publishDialogOpen.value || !current?.improvementReview || saving.value ||
+      publishing.value || hasUnsavedLocalChanges.value) return
+  const request = ++reviewCheck
+  reviewStatus.value = '正在核对本次草稿的评测记录…'
+  try {
+    const { data } = await getWorkflowWorkingCopy(current.workflowId)
+    if (request !== reviewCheck || current !== studio.value || !publishDialogOpen.value ||
+        saving.value || publishing.value || hasUnsavedLocalChanges.value) return
+    if (current.workflowId !== data.workflowId || data.projectCode !== current.projectCode ||
+        data.revision !== current.revision || data.improvementReview?.revision !== current.revision ||
+        data.improvementReview?.evidenceId !== current.improvementReview.evidenceId) {
+      reviewStatus.value = '草稿或来源已变化，请重新加载 Studio 核对。'
+      return
+    }
+    current.improvementReview = data.improvementReview
+    reviewStatus.value = ''
+  } catch {
+    if (request === reviewCheck && publishDialogOpen.value) reviewStatus.value = '暂时无法刷新评测结果，请稍后重试。'
+  }
+}
+watch(publishDialogOpen, open => {
+  if (open) void refreshImprovementReview()
+  else { reviewCheck += 1; reviewStatus.value = '' }
+})
+
+function openImprovementEvaluation() {
+  const review = studio.value?.improvementReview
+  if (!review || !studio.value?.revision || reviewStatus.value || publishing.value) return
+  if (!canEvaluateReview.value) return ElMessage.warning('请由有项目评测权限的人员核对草稿。')
+  if (review.revision !== studio.value.revision || saving.value || hasUnsavedLocalChanges.value ||
+      (jsonDrawerVisible.value && sourceBufferChanged.value)) {
+    return ElMessage.warning('请先保存当前草稿，再对已保存的修订评测。')
+  }
+  const href = router.resolve({
+    path: '/runops/evals/workflows/' + encodeURIComponent(workflowId.value),
+    query: {
+      evolutionRevision: review.revision, evolutionSystem: studio.value.projectCode || undefined,
+      evolutionItem: review.evidenceId,
+      evolutionFromStudio: '1',
+      compareDraftTo: review.baselineVersionId ? String(review.baselineVersionId) : undefined,
+      experimentId: review.evaluation.experimentId ? String(review.evaluation.experimentId) : undefined,
+    },
+  }).href
+  window.open(href, '_blank', 'noopener')
+}
 
 function openEvalOverview() {
   evalTargetOpen.value = false
@@ -1946,10 +2029,11 @@ async function syncPublishedPageAssistant(options: { silent?: boolean } = {}) {
 
 const employeeAiExposure = useWorkflowEmployeeAiExposure({
   workflowId,
+  sessionId: platformSessionId,
   workflowName: () => workflowMeta.name || studio.value?.name || '',
   workflowDescription: () => workflowMeta.description || studio.value?.description,
   nodes,
-  publishDialogOpen,
+  publishDialogOpen: computed(() => !!studio.value?.projectCode && publishDialogOpen.value),
 })
 
 const {
@@ -1958,6 +2042,7 @@ const {
   releaseValidationKey,
   handlePublishWorkflow,
 } = useWorkflowStudioRelease({
+  reviewDirty: computed(() => !!reviewStatus.value || hasUnsavedLocalChanges.value || saving.value || (jsonDrawerVisible.value && sourceBufferChanged.value)),
   workflowId,
   studioReadOnly,
   canPublish: canPublishWorkflow,
@@ -1979,7 +2064,7 @@ const {
   ensurePanelValidationClear,
   syncPublishedPageAssistant: () => syncPublishedPageAssistant({ silent: true }),
   afterPublished: async (publishedWorkflowId) => {
-    await employeeAiExposure.exposeAfterPublish(publishedWorkflowId)
+    if (studio.value?.projectCode) await employeeAiExposure.exposeAfterPublish(publishedWorkflowId)
     await notifyStaleAgentReferences(
       publishedWorkflowId,
       () => { versionsDialogOpen.value = true },
@@ -2125,13 +2210,11 @@ onMounted(async () => {
     loadToolOptions(studio.value),
     loadGraphResourceOptions(nodes.value.map((node) => node.data.kind)),
   ])
-  if (route.query.intent === 'api-query-template' || route.query.scanToolId || route.query.projectApiTool) {
-    ElMessage.warning('旧扫描 API 查询模板已退场；请添加 API 节点并用“选择 API”，再由展示输出交互消费节点结果。原图保持不变。')
-  }
   focusReferenceNode()
   prefillAiHandoffFromRoute()
   resetHistorySnapshot()
   await validateRuntime({ silent: true, syncCanvas: false })
+  window.addEventListener('focus', refreshImprovementReview)
   window.addEventListener('resize', updateViewportWidth)
   window.addEventListener('keydown', handleStudioShortcut)
   stopExternalSyncListeners = startExternalSyncListeners()
@@ -2141,6 +2224,7 @@ onUnmounted(() => {
   clearPanelValidation()
   stopExternalSyncListeners?.()
   stopExternalSyncListeners = null
+  window.removeEventListener('focus', refreshImprovementReview)
   window.removeEventListener('resize', updateViewportWidth)
   window.removeEventListener('keydown', handleStudioShortcut)
   disposeDebugConversation()
@@ -2519,6 +2603,7 @@ function openAddLoopBodyNodePicker(loopNodeId: string) {
 }
 
 function handleQuickTestNode(nodeId: string) {
+  if (!canDebugWorkflow.value) return
   selectedNodeId.value = nodeId
   selectedEdgeId.value = null
   debugNodeId.value = nodeId
@@ -2538,9 +2623,9 @@ function handleQuickPinNode(nodeId: string) {
     return
   }
   const matchingStep = [...debugSessionSteps.value].reverse().find(
-    (step) => step.nodeId === nodeId && (step.output !== undefined || step.rawOutput !== undefined),
+    (step) => step.nodeId === nodeId,
   )
-  const payload = matchingStep?.output ?? matchingStep?.rawOutput
+  const payload = debugNodeOutput(matchingStep)
   if (payload !== undefined) {
     pinNodeOutput(nodeId, payload)
     ElMessage.success(`已将「${label}」上次输出 Pin 为 Mock`)
@@ -2560,12 +2645,11 @@ function placePluginNode(node: CanvasNode) {
   return availableWorkflowPosition(node, nodes.value, getWorkflowNodeMeasurement)
 }
 
-function createAllowedCanvasNode(type: string, position: CanvasNode['position'] | null, preset?: PluginNodePreset): CanvasNode | null {
+function createAllowedCanvasNode(kind: CanvasNodeKind, position: CanvasNode['position'] | null, preset?: PluginNodePreset): CanvasNode | null {
   if (!studio.value) {
     ElMessage.warning('请先加载 Workflow')
     return null
   }
-  const kind = normalizeCanvasKind(type)
   const decision = resolveStudioNodeCreation(kind, nodeTypes.value, graphNodeTypeCapabilitiesLoaded.value)
   if (!decision.allowed) {
     ElMessage.warning(decision.reason || '当前节点类型不可新增')
@@ -2584,8 +2668,8 @@ function createAllowedCanvasNode(type: string, position: CanvasNode['position'] 
   return node
 }
 
-function insertNodeTemplate(type: string, preset?: PluginNodePreset) {
-  const node = createAllowedCanvasNode(type, {
+function insertNodeTemplate(kind: CanvasNodeKind, preset?: PluginNodePreset) {
+  const node = createAllowedCanvasNode(kind, {
     x: 180 + nodes.value.length * 32,
     y: 160 + nodes.value.length * 18,
   }, preset)
@@ -3018,72 +3102,6 @@ function focusReferenceNode() {
 }
 watch(() => route.query.nodeId, focusReferenceNode)
 
-function normalizeCanvasKind(type: string): CanvasNodeKind {
-  const normalized = type.trim()
-  const upper = normalized.toUpperCase()
-  if (upper === 'USER_INPUT') return 'userInput'
-  if (upper === 'INTERACTION') return 'interaction'
-  if (upper === 'PAGE_ACTION') return 'pageAction'
-  if (upper === 'LLM') return 'llm'
-  if (upper === 'TOOL') return 'tool'
-  if (upper === 'KNOWLEDGE_RETRIEVAL') return 'knowledge'
-  if (upper === 'IF_ELSE') return 'condition'
-  if (upper === 'VARIABLE_ASSIGN') return 'variable'
-  if (upper === 'TEMPLATE') return 'template'
-  if (upper === 'PARAMETER_EXTRACT') return 'parameter'
-  if (upper === 'HTTP_REQUEST') return 'http'
-  if (upper === 'ANSWER') return 'answer'
-  if (upper === 'CODE') return 'code'
-  if (upper === 'INTENT_CLASSIFIER') return 'classifier'
-  if (upper === 'VARIABLE_AGGREGATOR') return 'aggregate'
-  if (upper === 'HUMAN_APPROVAL') return 'approval'
-  if (upper === 'LOOP') return 'loop'
-  if (upper === 'PARALLEL') return 'parallel'
-  if (upper === 'LIST_OPERATOR') return 'listOperator'
-  if (upper === 'SUB_WORKFLOW') return 'subWorkflow'
-  if (upper === 'KNOWLEDGE_WRITE') return 'knowledgeWrite'
-  if (upper === 'FILE_INPUT') return 'fileInput'
-  if (upper === 'FILE_OUTPUT') return 'fileOutput'
-  if (upper === 'DOCUMENT_EXTRACT') return 'documentExtract'
-  if (upper === 'MCP_CALL') return 'mcp'
-  if (upper === 'SKILL') return 'skill'
-  const allowed: CanvasNodeKind[] = [
-    'start',
-    'end',
-    'userInput',
-    'interaction',
-    'pageAction',
-    'llm',
-    'tool',
-    'knowledge',
-    'condition',
-    'variable',
-    'template',
-    'parameter',
-    'http',
-    'answer',
-    'code',
-    'classifier',
-    'aggregate',
-    'approval',
-    'loop',
-    'parallel',
-    'listOperator',
-    'subWorkflow',
-    'knowledgeWrite',
-    'fileInput',
-    'fileOutput',
-    'documentExtract',
-    'mcp',
-    'skill',
-  ]
-  if (!allowed.includes(normalized as CanvasNodeKind)) {
-    throw new Error(`Canvas node kind must use a canonical value: ${type}`)
-  }
-  return normalized as CanvasNodeKind
-}
-
-
 function handleHeaderCommand(command: string | number | object) {
   if (command === 'exit-reviewed-page-draft') {
     void exitReviewedPageDraft()
@@ -3094,7 +3112,8 @@ function handleHeaderCommand(command: string | number | object) {
     return
   }
   if (command === 'eval') {
-    void openWorkflowEval()
+    if (studio.value?.improvementReview) openImprovementEvaluation()
+    else void openWorkflowEval()
     return
   }
   if (command === 'json') {
@@ -3110,6 +3129,7 @@ function handleHeaderCommand(command: string | number | object) {
     return
   }
   if (command === 'node-debug') {
+    if (!canDebugWorkflow.value) return
     propertyPanelCollapsed.value = false
     propertyPanelTab.value = 'test'
     if (selectedNodeId.value) {
@@ -3154,32 +3174,6 @@ function exportWorkflowFile() {
 const envDialogOpen = ref(false)
 const externalApiDrawerOpen = ref(false)
 const shortcutsDialogOpen = ref(false)
-
-const externalApiSampleInputs = computed<Record<string, unknown>>(() => {
-  const sample: Record<string, unknown> = {}
-  const inputSchemaText = studio.value?.inputSchemaJson
-  if (inputSchemaText) {
-    try {
-      const parsed = JSON.parse(inputSchemaText) as { properties?: Record<string, { type?: string; default?: unknown }> }
-      if (parsed && parsed.properties && typeof parsed.properties === 'object') {
-        for (const [key, prop] of Object.entries(parsed.properties)) {
-          if (prop?.default !== undefined) {
-            sample[key] = prop.default
-          } else if (prop?.type === 'number' || prop?.type === 'integer') {
-            sample[key] = 0
-          } else if (prop?.type === 'boolean') {
-            sample[key] = false
-          } else {
-            sample[key] = ''
-          }
-        }
-      }
-    } catch {
-      // Ignore malformed schema preview.
-    }
-  }
-  return sample
-})
 
 async function exitReviewedPageDraft() {
   if (studioReadOnly.value || !trustedPageDraftActive.value) return
@@ -3276,15 +3270,6 @@ function applyWorkflowEnv(env: Record<string, string>) {
   visualDirty.value = true
   ElMessage.success('环境变量已更新，保存后生效')
 }
-
-const workflowConversationVariables = computed<WorkflowConversationVariable[]>(() => {
-  try {
-    const parsed = JSON.parse(graphSpecJson.value || '{}')
-    return Array.isArray(parsed.conversationVariables) ? parsed.conversationVariables : []
-  } catch {
-    return []
-  }
-})
 
 function applyWorkflowConversationVariables(variables: WorkflowConversationVariable[]) {
   let parsed: Record<string, unknown>

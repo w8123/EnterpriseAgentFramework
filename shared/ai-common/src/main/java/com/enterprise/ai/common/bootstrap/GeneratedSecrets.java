@@ -17,7 +17,7 @@ import java.util.Properties;
 
 /**
  * Secrets an installation generates for itself on first start, so nobody has to invent and
- * copy six random strings into five services. Stored once in {@code REACHAI_HOME/secrets.properties}
+ * copy six random strings into every service. Stored once in {@code REACHAI_HOME/secrets.properties}
  * (owner read/write only); explicit configuration still overrides every entry.
  */
 final class GeneratedSecrets {

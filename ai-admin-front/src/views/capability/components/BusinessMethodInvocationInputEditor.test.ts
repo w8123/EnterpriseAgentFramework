@@ -94,6 +94,11 @@ describe('BusinessMethodInvocationInputEditor', () => {
     const latestValue = values[values.length - 1]?.[0]
     expect(latestValue).toEqual({ count: 0, enabled: false, filter: { page: 1 }, items: [{ id: 2 }] })
     expect(latestValue).not.toHaveProperty('arguments')
+    await wrapper.find('textarea').setValue('{"filter":{"page":9007199254740993}}')
+    expect(wrapper.emitted('draft-change')?.slice(-1)[0]?.[0]).toMatchObject({ valid: false })
+    expect(wrapper.emitted('update:modelValue')?.slice(-1)[0]?.[0]).toEqual(latestValue)
+    await wrapper.find('textarea').setValue('{"count":9007199254740991}')
+    expect(wrapper.emitted('update:modelValue')?.slice(-1)[0]?.[0]).toEqual({ count: Number.MAX_SAFE_INTEGER })
   })
 
   it('masks direct, nested and array sensitive values in both default views until explicitly revealed', async () => {

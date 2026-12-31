@@ -74,7 +74,7 @@ class BusinessMethodInvocationContextServiceTest {
         var declaration = new CapabilityRegistration("lookup", "查询订单", "查询订单", "POST", baseUrl, "/v1", "/orders",
                 null, null, "READ_ONLY", true, parameters, metadata);
         var catalog = mock(BusinessMethodCatalogService.class);
-        when(catalog.find("orders:lookup")).thenReturn(Optional.of(new BusinessMethodDefinition(asset, revision, declaration, "订单", availability)));
+        when(catalog.find("orders:lookup")).thenReturn(Optional.of(new BusinessMethodDefinition(asset, revision, declaration, "订单", availability, null)));
         var lifecycle = mock(CapabilityChangeLifecycle.class); var state = new CapabilitySourceStateEntity();
         state.setSourceContractHash(hash); state.setAcceptedContractHash(hash); state.setAvailability(availability);
         when(lifecycle.sourceState("orders:lookup")).thenReturn(state);

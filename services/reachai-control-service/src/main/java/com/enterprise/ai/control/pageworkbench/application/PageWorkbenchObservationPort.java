@@ -68,24 +68,6 @@ public interface PageWorkbenchObservationPort {
             LocalDateTime observedAt,
             boolean uiRequestObserved,
             String uiRequestComponent) {
-
-        public TraceCandidate(
-                String projectCode,
-                String pageKey,
-                String sessionId,
-                String pageInstanceId,
-                String traceId,
-                LocalDateTime observedAt) {
-            this(
-                    projectCode,
-                    pageKey,
-                    sessionId,
-                    pageInstanceId,
-                    traceId,
-                    observedAt,
-                    false,
-                    null);
-        }
     }
 
     record SessionObservation(

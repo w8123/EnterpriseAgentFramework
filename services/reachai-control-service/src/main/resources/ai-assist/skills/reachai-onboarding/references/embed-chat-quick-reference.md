@@ -59,7 +59,7 @@ matching `page` descriptor. Forward the identity from the token provider unchang
 | `EafChatOptions` | Requires `mount`, `agentId`, and `tokenProvider`; optionally configures `page`, `apiBase`, `embedPathPrefix`, theme, position and events. |
 | `EafChatTokenProviderContext` | Supplies `pageKey`, `pageInstanceId`, `route`, `origin`, `reason`, `attempt`, `signal` and optional `sessionId`. Forward the page identity unchanged to the business Token Broker. |
 | `createEafPageBridge(options)` | Registers approved business-page actions, owns the stable page instance identity, and accepts the optional formal `onNavigate` adapter for platform-approved SPA routing. |
-| `EafChatClient` | `open`, `close`, `toggle`, `send`, `retry`, `rebindPage`, `registerPageCatalog`, `setContext`, `destroy`. |
+| `EafChatClient` | `isOpen`, `open`, `close`, `toggle`, `send`, `retry`, `rebindPage`, `registerPageCatalog`, `setContext`, `destroy`. |
 
 ### Exact core signatures
 
@@ -90,6 +90,26 @@ export type EafChatTokenProvider = (
   context?: EafChatTokenProviderContext,
 ) => Promise<string | EafChatTokenResult> | string | EafChatTokenResult
 
+export type EafChatLauncherVariant = 'badge' | 'pill' | 'prism' | 'none'
+
+export interface EafChatTheme {
+  preset?: EafChatThemePreset
+  primaryColor?: string
+  brandName?: string
+  brandSubtitle?: string
+  brandLogoUrl?: string
+  launcherVariant?: EafChatLauncherVariant
+  headerBackground?: string
+  headerTextColor?: string
+  panelRadius?: number | string
+  cardRadius?: number | string
+  width?: number | string
+  height?: number | string
+  offsetX?: number | string
+  offsetY?: number | string
+  zIndex?: number
+}
+
 export interface EafChatOptions {
   agentId: string
   mount: string | HTMLElement
@@ -105,17 +125,20 @@ export interface EafChatOptions {
   locale?: 'zh-CN' | 'en-US' | string
   position?: 'inline' | 'bottom-right' | 'bottom-left'
   initialOpen?: boolean
+  launcher?: boolean
   resizable?: boolean
   launcherDraggable?: boolean
   context?: Record<string, unknown>
   onEvent?: (event: EafChatEvent) => void
   onError?: (error: EafChatError) => void
   onStateChange?: (state: EafChatAuthState) => void
+  onOpenChange?: (open: boolean) => void
 }
 
 export interface EafChatClient {
   readonly bridge: EafPageBridge
   readonly sessionId: string | null
+  isOpen(): boolean
   open(): void
   close(): void
   toggle(): void

@@ -18,16 +18,14 @@ export interface PlatformAiApproval {
   completedAt?: string | null
 }
 
-export function listPlatformAiApprovals() {
-  return controlRequest.get<PlatformAiApproval[]>('/api/me/ai-approvals', { errorFeedback: 'local' })
-}
-
-export function countPlatformAiApprovals() {
-  return controlRequest.get<{ count: number }>('/api/me/ai-approvals/count', { errorFeedback: 'local' })
-}
-
 export function reviewPlatformAiApproval(id: string) {
   return controlRequest.get<PlatformAiApproval>(`/api/me/ai-approvals/${encodeURIComponent(id)}`, { errorFeedback: 'local' })
+}
+
+export function decideCapabilityAdditions(selected: Pick<PlatformAiApproval, 'id' | 'requestDigest'>[], approve: boolean) {
+  return controlRequest.post<PlatformAiApproval[]>('/api/me/ai-approvals/capability-additions/decide', {
+    selected: selected.map(({ id, requestDigest }) => ({ id, expectedDigest: requestDigest })), approve,
+  }, { errorFeedback: 'local' })
 }
 
 export function decidePlatformAiApproval(id: string, expectedDigest: string, approve: boolean) {

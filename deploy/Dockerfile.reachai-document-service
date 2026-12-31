@@ -1,9 +1,12 @@
 FROM eclipse-temurin:17-jre@sha256:d5ba8a33c5ed157816c148ec3010926438430d197cd435324c9ef17fd86df75f
 WORKDIR /app
 COPY services/reachai-document-service/requirements-pdf.txt /opt/reachai-pdf/requirements.txt
+# GHSA-rr9w-vmjp-9cg9: omit the unused native ImageMath extension until Pillow is patched.
 RUN apt-get update && apt-get install -y --no-install-recommends curl python3-venv poppler-utils fonts-wqy-zenhei \
  && python3 -m venv /opt/reachai-pdf/venv \
  && /opt/reachai-pdf/venv/bin/pip install --require-hashes --no-cache-dir --only-binary=:all: -r /opt/reachai-pdf/requirements.txt \
+ && rm -f /opt/reachai-pdf/venv/lib/python*/site-packages/PIL/_imagingmath*.so \
+ && /opt/reachai-pdf/venv/bin/python -I -c "from importlib.util import find_spec; from PIL import Image, ImageChops; assert find_spec('PIL._imagingmath') is None" \
  && /opt/reachai-pdf/venv/bin/python -I -c "import pdfluent, pypdfium2, PIL, fontTools, pikepdf" \
  && rm -rf /var/lib/apt/lists/*
 ENV REACHAI_PDF_PYTHON=/opt/reachai-pdf/venv/bin/python

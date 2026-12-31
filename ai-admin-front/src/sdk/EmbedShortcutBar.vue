@@ -110,14 +110,13 @@ watch(() => props.route, () => {
   void load()
 }, { immediate: true })
 
-defineExpose({ reload: load })
 </script>
 
 <style scoped>
 .eaf-shortcuts {
   display: grid;
   gap: 6px;
-  padding: 6px 10px 0;
+  padding: 8px 12px 0;
 }
 .eaf-shortcuts__tips {
   display: flex;
@@ -127,11 +126,12 @@ defineExpose({ reload: load })
 .eaf-shortcuts__tip {
   flex: 1;
   font-size: 12px;
-  line-height: 1.5;
-  padding: 6px 10px;
-  border-radius: 10px;
-  color: var(--eaf-chat-text, inherit);
-  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  line-height: 1.55;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--reachai-chat-warning, #d97706) 28%, transparent);
+  border-radius: calc(var(--reachai-chat-card-radius, 12px) - 2px);
+  color: var(--reachai-chat-text, #0f172a);
+  background: color-mix(in srgb, var(--reachai-chat-warning, #f59e0b) 10%, var(--reachai-chat-surface, #ffffff));
 }
 .eaf-shortcuts__close--tips {
   flex: 0 0 auto;
@@ -139,8 +139,8 @@ defineExpose({ reload: load })
   padding: 4px;
 }
 .eaf-shortcuts__tip strong {
-  font-weight: 600;
-  color: #b45309;
+  font-weight: 650;
+  color: var(--reachai-chat-warning, #b45309);
 }
 .eaf-shortcuts__row {
   display: flex;
@@ -150,27 +150,33 @@ defineExpose({ reload: load })
 }
 .eaf-shortcuts__label {
   font-size: 12px;
-  opacity: 0.7;
+  font-weight: 500;
+  color: var(--reachai-chat-text-muted, #64748b);
 }
 .eaf-shortcuts__chip {
   font: inherit;
   font-size: 12px;
-  padding: 3px 10px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  background: transparent;
-  color: inherit;
+  border: 1px solid var(--reachai-chat-border, #e2e8f0);
+  background: var(--reachai-chat-surface, #ffffff);
+  color: var(--reachai-chat-text-secondary, #475569);
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.03);
   cursor: pointer;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: border-color 130ms ease, background 130ms ease, color 130ms ease;
 }
 .eaf-shortcuts__chip.is-here {
-  border-color: color-mix(in srgb, var(--eaf-chat-accent, #3b82f6) 55%, transparent);
+  border-color: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 42%, var(--reachai-chat-border, #e2e8f0));
+  color: var(--reachai-chat-text, #0f172a);
 }
 .eaf-shortcuts__chip:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--eaf-chat-accent, #3b82f6) 10%, transparent);
+  border-color: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary, #6366f1);
+  background: var(--reachai-chat-primary-soft, color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 10%, #ffffff));
 }
 .eaf-shortcuts__chip:disabled {
   opacity: 0.5;
@@ -180,10 +186,12 @@ defineExpose({ reload: load })
   margin-left: auto;
   border: 0;
   background: transparent;
-  color: inherit;
-  opacity: 0.6;
+  color: var(--reachai-chat-text-muted, #64748b);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1;
+}
+.eaf-shortcuts__close:hover {
+  color: var(--reachai-chat-text, #0f172a);
 }
 </style>

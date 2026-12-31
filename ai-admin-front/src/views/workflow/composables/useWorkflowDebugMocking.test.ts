@@ -71,16 +71,21 @@ describe('useWorkflowDebugMocking', () => {
     expect(onPinNodeOutput).toHaveBeenCalledWith('http_1', 'plain text')
   })
 
-  it('pins step output fallback chain and unpins', () => {
+  it('pins only real node outputs and ignores state patches and truncation notices', () => {
     const { mocking, onPinNodeOutput, onUnpinNodeOutput, notify } = createSetup()
 
-    const emptyStep = { index: 0, nodeId: 'n1', status: 'COMPLETED' } as WorkflowDebugStepResult
+    const emptyStep: WorkflowDebugStepResult = { index: 0, nodeId: 'n1', status: 'SUCCESS' }
     mocking.pinStepOutput(emptyStep)
     expect(onPinNodeOutput).not.toHaveBeenCalled()
 
-    const patchStep: WorkflowDebugStepResult = { index: 1, nodeId: 'n2', nodeName: '赋值', status: 'COMPLETED', statePatch: { a: 1 } }
+    const patchStep: WorkflowDebugStepResult = { index: 1, nodeId: 'n2', nodeName: '赋值', status: 'SUCCESS', statePatch: { a: 1 } }
     mocking.pinStepOutput(patchStep)
-    expect(onPinNodeOutput).toHaveBeenCalledWith('n2', { a: 1 })
+    mocking.pinStepOutput({ ...patchStep, output: { nodeOutput: '输出较大（16500 字符），请在「变量」里查看 nodeOutput.n2' } })
+    expect(onPinNodeOutput).not.toHaveBeenCalled()
+    for (const value of [{ a: 1 }, {}, false, 0, '']) {
+      mocking.pinStepOutput({ ...patchStep, output: { nodeOutput: value, answer: 'other' } })
+      expect(onPinNodeOutput).toHaveBeenLastCalledWith('n2', value)
+    }
     expect(notify.success).toHaveBeenCalled()
 
     mocking.unpinStepOutput('n2')

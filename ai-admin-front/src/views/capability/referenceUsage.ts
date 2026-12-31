@@ -9,8 +9,8 @@ export function usageRoute(usage: AssetUsage): RouteLocationRaw | null {
   if (usage.kind === 'WORKFLOW') {
     const query: Record<string, string> = {}
     if (usage.nodeId) query.nodeId = usage.nodeId
-    if (usage.stage !== 'DRAFT' && usage.versionId) query.versionId = String(usage.versionId)
-    return { name: usage.stage === 'DRAFT' ? 'WorkflowStudio' : 'WorkflowVersions',
+    if (usage.stage !== 'DRAFT') return null
+    return { name: 'WorkflowStudio',
       params: { workflowId: String(usage.id) }, ...(Object.keys(query).length ? { query } : {}) }
   }
   if (usage.kind === 'AGENT') return { name: 'AgentEdit', params: { id: String(usage.id) } }
@@ -18,7 +18,15 @@ export function usageRoute(usage: AssetUsage): RouteLocationRaw | null {
   return null
 }
 
+const stageLabels: Record<string, string> = {
+  DRAFT: '草稿',
+  PUBLISHED: '已发布',
+  HISTORICAL: '历史版本',
+  EXTERNAL_PIN: '开放固定版本',
+}
 
-export function referenceStage(stage?: string): string {
-  return ({ DRAFT: '草稿', PUBLISHED: '已发布', HISTORICAL: '历史版本', EXTERNAL_PIN: '开放固定版本' } as Record<string, string>)[stage || ''] || stage || '状态未提供'
+export function referenceStage(stage?: string, context?: 'review'): string {
+  if (!stage) return context === 'review' ? '' : '状态未提供'
+  if (context === 'review' && stage === 'EXTERNAL_PIN') return '开放发布固定版本'
+  return stageLabels[stage] || stage
 }

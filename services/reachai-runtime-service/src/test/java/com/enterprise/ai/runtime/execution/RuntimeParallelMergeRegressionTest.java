@@ -28,7 +28,7 @@ class RuntimeParallelMergeRegressionTest {
                           {"from":"a","to":"answer"},{"from":"b","to":"answer"}]}
                 """;
         var executor = new RuntimeGraphSpecExecutor(new ObjectMapper(), mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
         var result = executor.execute(graph, Map.of("var", Map.of("data", Map.of("left", "old-left", "right", "old-right"),
                 "shared", "old")));
         assertTrue(result.success(), result::answer);
@@ -48,7 +48,7 @@ class RuntimeParallelMergeRegressionTest {
                           {"from":"a","to":"answer"},{"from":"b","to":"answer"}]}
                 """;
         var executor = new RuntimeGraphSpecExecutor(mapper, mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
 
         var missing = executor.execute(graph, Map.of());
         assertTrue(missing.success(), missing::answer);
@@ -73,7 +73,7 @@ class RuntimeParallelMergeRegressionTest {
                           {"from":"a","to":"answer"},{"from":"b","to":"answer"}]}
                 """;
         var executor = new RuntimeGraphSpecExecutor(mapper, mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
         var result = executor.execute(graph, Map.of());
         assertTrue(result.success(), result::answer);
         var outputs = mapper.readTree(result.answer());

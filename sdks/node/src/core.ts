@@ -1,3 +1,4 @@
+import { BusinessIndex } from './index-client';
 import { withoutTrailingSlashes } from './url';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
@@ -6,7 +7,6 @@ import { inspect } from 'node:util';
 import Ajv, { type ValidateFunction } from 'ajv';
 import addFormats from 'ajv-formats';
 import { bodySignature, registrySignature, secureEqual, verifyInvocation, type Claims } from './protocol';
-import { validateResolution, type BusinessIndexRequest } from './business-index';
 import type { Credentials, CredentialStore } from './credentials';
 import type { Request } from 'express';
 
@@ -29,7 +29,7 @@ export type JsonSchema = Record<string, unknown>;
 export interface CapabilityDefinition {
   name: string; title?: string; description?: string; sideEffect?: 'READ' | 'WRITE' | 'IDEMPOTENT_WRITE' | 'IRREVERSIBLE';
   businessIdentityRequired?: boolean; requiredRoles?: string[]; inputSchema: JsonSchema; outputSchema: JsonSchema;
-  handler: (input: Record<string, unknown>) => unknown | Promise<unknown>; businessIndexResolver?: boolean;
+  handler: (input: Record<string, unknown>) => unknown | Promise<unknown>;
 }
 interface Registered { definition: CapabilityDefinition; validate: ValidateFunction; validateOutput: ValidateFunction; registration: Record<string, unknown> }
 const storage = new AsyncLocalStorage<InvocationContext>();
@@ -114,26 +114,14 @@ export class ReachAI {
     if (!['READ','WRITE','IDEMPOTENT_WRITE','IRREVERSIBLE'].includes(sideEffect)) throw new Error('Invalid side effect');
     const roles = definition.requiredRoles || [];
     if (roles.some(x => typeof x !== 'string' || !x.trim()) || (roles.length && !definition.businessIdentityRequired)) throw new Error('Roles require business identity');
-    if (definition.businessIndexResolver && !definition.businessIdentityRequired) throw new Error('Business index resolver requires identity');
     const input = structuredClone(definition.inputSchema), output = structuredClone(definition.outputSchema);
     schemaCheck(input); schemaCheck(output);
     if (input.type !== 'object') throw new Error('Capability input must be an object schema');
-    if (definition.businessIndexResolver) {
-      const properties = input.properties as Record<string,JsonSchema>;
-      const request = properties.request;
-      const requestProps = request?.properties as Record<string,JsonSchema> | undefined;
-      const expected = ['resourceType','resourceId','expectedSourceVersion'];
-      if (Object.keys(properties).length !== 1 || !Array.isArray(input.required) || input.required.length !== 1 || input.required[0] !== 'request'
-          || !request || request.type !== 'object' || !requestProps || Object.keys(requestProps).length !== 3
-          || !Array.isArray(request.required) || request.required.length !== 3
-          || expected.some(key => !(request.required as unknown[]).includes(key) || requestProps[key]?.type !== 'string')) throw new Error('Business index resolver requires a typed request object');
-    }
     if (typeof definition.handler !== 'function') throw new Error('Capability handler required');
     // Unspecified fields must never become implicit business inputs.
     closeObjects(input);
     const parameters = children(input);
     const meta: Record<string,unknown> = {assetType:'BUSINESS_METHOD',declared:true,source:'ReachCapability',requiredRoles:[...roles],businessIdentityRequired:!!definition.businessIdentityRequired,className:'node',methodName:definition.name,invokeProtocol:'REACHAI_CAPABILITY_HTTP',timeoutMs:0,retryLimit:-1,resultSchema:output};
-    if (definition.businessIndexResolver) { meta.tags = ['business-index-resolver']; delete meta.resultSchema; }
     const registration = {name:definition.name,title:definition.title || '',description:definition.description || '',httpMethod:'POST',baseUrl:this.options.baseUrl,contextPath:this.options.contextPath || '',endpointPath:`/reachai/capabilities/${definition.name}/invoke`,requestBodyType:'object',responseType:kind(output),sideEffect,enabled:true,parameters,metadata:meta};
     this.capabilities.set(definition.name.toLowerCase(), {definition:{...definition,inputSchema:input,outputSchema:output,requiredRoles:[...roles]},validate:this.ajv.compile(input),validateOutput:this.ajv.compile(output),registration}); this.configured = true;
   }
@@ -159,7 +147,7 @@ export class ReachAI {
     const reader = response.body?.getReader(); const chunks: Uint8Array[] = []; let size=0;
     if (reader) { while (true) { const part=await reader.read(); if(part.done) break; size+=part.value.length; if(size>8*1024*1024) { await reader.cancel(); throw new Error('ReachAI response too large'); } chunks.push(part.value); } }
     const result: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
-    if (!object(result) || ('code' in result && String(result.code) !== '200')) throw new Error('ReachAI request rejected');
+    if (!object(result) || ('code' in result && result.code !== 200)) throw new Error('ReachAI request rejected');
     return result;
   }
   private projectPath(suffix: string): string { return `/api/registry/projects/${encodeURIComponent(this.options.projectCode)}/${suffix}`; }
@@ -171,14 +159,13 @@ export class ReachAI {
     if (!this.#credentials && store) this.#credentials = (await store.load()) || undefined;
     const enrollment=!this.#credentials;
     if (enrollment) { if (!store || !this.#enrollmentToken) throw new Error('Enrollment requires token and durable credential store'); if (await store.enrollmentUncertain()) throw new Error('Enrollment outcome uncertain'); await store.markEnrollmentStarted(); }
-    const registerBody: Record<string,unknown> = {projectCode:this.options.projectCode,name:this.options.projectName || this.options.projectCode,environment:this.options.environment || 'default',visibility:'PRIVATE',baseUrl:this.options.baseUrl,contextPath:this.options.contextPath || '',appKey:this.#credentials?.appKey || null};
+    const registerBody: Record<string,unknown> = {projectCode:this.options.projectCode,name:this.options.projectName || this.options.projectCode,environment:this.options.environment || 'default',visibility:'PRIVATE',baseUrl:this.options.baseUrl,contextPath:this.options.contextPath || ''};
     if (this.allowedOrigins.size > 0) registerBody.allowedOrigins = [...this.allowedOrigins];
     const result=await this.post('/api/registry/projects/register',registerBody,enrollment);
-    const payload=object(result.data) ? result.data : result;
-    if (payload.projectCode !== this.options.projectCode) throw new Error('Registration project mismatch');
+    if (result.projectCode !== this.options.projectCode) throw new Error('Registration project mismatch');
     if (enrollment) {
-      if (typeof payload.appKey !== 'string' || !payload.appKey.trim() || typeof payload.appSecret !== 'string' || !payload.appSecret.trim()) throw new Error('Registration credentials missing');
-      const c={appKey:payload.appKey,appSecret:payload.appSecret}; await store!.save(c); this.#credentials=c; await store!.clearEnrollmentStarted(); this.#enrollmentToken='';
+      if (typeof result.appKey !== 'string' || !result.appKey.trim() || typeof result.appSecret !== 'string' || !result.appSecret.trim()) throw new Error('Registration credentials missing');
+      const c={appKey:result.appKey,appSecret:result.appSecret}; await store!.save(c); this.#credentials=c; await store!.clearEnrollmentStarted(); this.#enrollmentToken='';
     }
     this.registered=true;
     } finally { this.#registering = false; }
@@ -186,9 +173,8 @@ export class ReachAI {
   async heartbeat(): Promise<void> {
     if (this.#heartbeatInFlight) return this.#heartbeatInFlight;
     const work=(async()=> {
-      const result=await this.post(this.projectPath('instances/heartbeat'),{instanceId:this.instanceId,baseUrl:this.options.baseUrl,host:hostname(),sdkVersion:'1.1.1',metadata:{runtimePlacement:'CAPABILITY_HOST',runtimeTypes:['EXPRESS_CAPABILITY_HOST'],supportsTools:true,sdkLanguage:'node'}});
-      const payload=object(result.data)?result.data:result;
-      if (!object(payload.instance) || payload.instance.instanceId !== this.instanceId) throw new Error('Incomplete heartbeat response');
+      const result=await this.post(this.projectPath('instances/heartbeat'),{instanceId:this.instanceId,baseUrl:this.options.baseUrl,host:hostname(),sdkVersion:'2.0.1',metadata:{runtimePlacement:'CAPABILITY_HOST',runtimeTypes:['EXPRESS_CAPABILITY_HOST'],supportsTools:true,sdkLanguage:'node'}});
+      if (!object(result.instance) || result.instance.instanceId !== this.instanceId) throw new Error('Incomplete heartbeat response');
     })();
     this.#heartbeatInFlight=work;
     try { await work; } finally { this.#heartbeatInFlight=undefined; }
@@ -196,12 +182,11 @@ export class ReachAI {
   async sync(source = 'SDK'): Promise<Record<string,unknown>> {
     if (!this.configured) throw new Error('Capability inventory not configured');
     const syncId=randomUUID(), capabilities=[...this.capabilities.values()].map(x=>x.registration);
-    const result=await this.post(this.projectPath('capabilities/sync'),{syncId,source,apply:false,capabilities});
-    const payload=object(result.data)?result.data:result;
+    const result=await this.post(this.projectPath('capabilities/sync'),{syncId,source,capabilities});
     // Capability may deduplicate identical content and return the original stored
     // snapshot's syncId; this value is not a receipt for the current request id.
-    if(typeof payload.syncId!=='string' || !payload.syncId.trim() || payload.syncId.length>64 ||
-       payload.projectCode!==this.options.projectCode || payload.received!==capabilities.length) throw new Error('Incomplete sync response');
+    if(typeof result.syncId!=='string' || !result.syncId.trim() || result.syncId.length>64 ||
+       result.projectCode!==this.options.projectCode || result.received!==capabilities.length) throw new Error('Incomplete sync response');
     return result;
   }
   async start(): Promise<void> {
@@ -236,16 +221,14 @@ export class ReachAI {
       if (entry.definition.businessIdentityRequired && !ctx.externalUserId && !ctx.globalUserId) throw new Error();
     } catch { return {status:401,body:{error:'UNAUTHORIZED'}}; }
     if (entry.definition.requiredRoles?.length && !entry.definition.requiredRoles.some(r=>ctx.roles.includes(r))) return {status:403,body:{error:'FORBIDDEN'}};
-    const bound = entry.definition.businessIndexResolver && object(input) && !Object.hasOwn(input,'request') ? {request:input} : input;
-    if (!entry.validate(bound)) return {status:400,body:{error:'INVALID_ARGUMENTS'}};
+    if (!entry.validate(input)) return {status:400,body:{error:'INVALID_ARGUMENTS'}};
     return storage.run(ctx,async()=> {
       let invoked=false;
-      const next=async()=> { if (invoked) throw new Error('Capability may only execute once'); invoked=true; return await entry.definition.handler(bound as Record<string,unknown>); };
+      const next=async()=> { if (invoked) throw new Error('Capability may only execute once'); invoked=true; return await entry.definition.handler(input as Record<string,unknown>); };
       try {
-        let result=this.#dependencies.securityBridge ? await this.#dependencies.securityBridge(ctx,next) : await next();
+        const result=this.#dependencies.securityBridge ? await this.#dependencies.securityBridge(ctx,next) : await next();
         if (!invoked) throw new Error('Business bridge did not invoke capability');
-        if (entry.definition.businessIndexResolver) result=validateResolution(result,(bound as Record<string,unknown>).request as BusinessIndexRequest,ctx);
-        else if (!entry.validateOutput(result)) throw new Error('Capability result violates schema');
+        if (!entry.validateOutput(result)) throw new Error('Capability result violates schema');
         return {status:200,body:result};
       } catch { return {status:500,body:{success:false,code:'CAPABILITY_EXECUTION_FAILED',message:'业务方法执行失败'}}; }
     });
@@ -261,14 +244,15 @@ export class ReachAI {
       const principal=await this.#dependencies.principalResolver(request,body.agentId as string);
       if (!principal || !text(principal.externalUserId)) return {status:401,body:{error:'UNAUTHORIZED'}};
       const result=await this.post('/api/embed/token/exchange',{projectCode:this.options.projectCode,agentId:body.agentId,pageKey:body.pageKey ?? null,pageInstanceId:body.pageInstanceId,route:body.route ?? null,origin:o,principal:{externalUserId:principal.externalUserId,globalUserId:principal.globalUserId ?? null,userName:principal.userName ?? null,roles:principal.roles || [],attributes:principal.attributes || {}},businessSessionId:principal.businessSessionId ?? null,businessSessionExpiresAt:principal.businessSessionExpiresAt ?? null},false,true);
-      const payload=object(result.data)?result.data:result;
+      if (result.code !== 200 || !object(result.data)) throw new Error('Invalid embed envelope');
+      const payload=result.data;
       if (!text(payload.token) || typeof payload.expiresIn!=='number' || payload.expiresIn<=0 || (principal.businessSessionId && payload.businessSessionBound!==true) || (principal.businessSessionExpiresAt !== undefined && payload.businessSessionExpiryApplied!==true)) throw new Error('Incomplete embed response');
       return {status:200,body:payload};
     } catch { return {status:502,body:{error:'EXCHANGE_FAILED'}}; }
   }
-  async revokeBusinessSession(sessionId: string): Promise<void> { if (!text(sessionId)) throw new Error('Business session required'); const r=await this.post('/api/embed/token/business-session/revoke',{projectCode:this.options.projectCode,businessSessionId:sessionId},false,true); if (String(r.code)!=='200') throw new Error('Revocation not confirmed'); }
-  private indexPath(indexCode: string, operation: string): string { if(!/^[A-Za-z][A-Za-z0-9_]{1,62}$/.test(indexCode)) throw new Error('Invalid business index'); return `/api/knowledge-ingress/projects/${this.options.projectCode}/biz-index/${indexCode}/${operation}`; }
-  async indexUpsert(indexCode: string, record: Record<string,unknown>): Promise<Record<string,unknown>> { return this.post(this.indexPath(indexCode,'upsert'),record,false,true,true); }
-  async indexBatch(indexCode: string, items: Record<string,unknown>[]): Promise<Record<string,unknown>> { return this.post(this.indexPath(indexCode,'batch'),{items},false,true,true); }
-  async indexDelete(indexCode: string, bizId: string): Promise<Record<string,unknown>> { return this.post(this.indexPath(indexCode,'delete'),{bizId},false,true,true); }
+  async revokeBusinessSession(sessionId: string): Promise<void> { if (!text(sessionId)) throw new Error('Business session required'); const r=await this.post('/api/embed/token/business-session/revoke',{projectCode:this.options.projectCode,businessSessionId:sessionId},false,true); if (r.code!==200) throw new Error('Revocation not confirmed'); }
+  businessIndex(code:string):BusinessIndex {
+    return new BusinessIndex(this.options.projectCode, code, (path, body) => this.post(path, body, false, true, true));
+  }
+
 }

@@ -29,14 +29,6 @@ def inputs():
     return sorted(files, key=lambda path: path.relative_to(SOURCE).as_posix())
 
 
-def archive_bytes(path):
-    data = path.read_bytes()
-    # The 1.0.0 ZIP predates sdks/. Keep its README byte-identical.
-    if VERSION == '1.0.0' and path == SOURCE / 'README.md':
-        return data.replace(b'](../../docs/', b'](../docs/')
-    return data
-
-
 def source_digest():
     h = hashlib.sha256()
     for path in inputs():
@@ -63,7 +55,7 @@ def verify():
         if len(names) != len(expected) or set(names) != expected:
             raise ValueError('PHP SDK archive contents mismatch')
         for path in inputs():
-            if archive.read(PREFIX + path.relative_to(SOURCE).as_posix()) != archive_bytes(path):
+            if archive.read(PREFIX + path.relative_to(SOURCE).as_posix()) != path.read_bytes():
                 raise ValueError('PHP SDK archive source mismatch')
     print(f'PHP SDK archive {digest(data)} source {source_digest()}')
 
@@ -81,7 +73,7 @@ elif len(sys.argv) == 1:
                 info = zipfile.ZipInfo(PREFIX + path.relative_to(SOURCE).as_posix(), (2020, 1, 1, 0, 0, 0))
                 info.create_system = 3
                 info.external_attr = (0o100755 if path.relative_to(SOURCE).as_posix() in EXECUTABLE else 0o100644) << 16
-                archive.writestr(info, archive_bytes(path))
+                archive.writestr(info, path.read_bytes())
         if before != source_digest():
             raise ValueError('PHP SDK source changed during packaging')
         data = temp_path.read_bytes()

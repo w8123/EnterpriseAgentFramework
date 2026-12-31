@@ -105,7 +105,7 @@ export function isDynamicCondition(condition?: string) {
 
 function isRequiredKnowledgeNode(source?: CanvasNode | null) {
   return source?.data.kind === 'knowledge'
-    && source.data.knowledgeConfig?.evidencePolicy === 'REQUIRED'
+    && source.data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL'
 }
 
 function isRouteCapableInteractionNode(source?: CanvasNode | null) {
@@ -173,17 +173,7 @@ export function isSupportedCanvasCondition(condition?: string, source?: CanvasNo
   if (['always', 'default', 'else', 'success', 'error', 'failure', 'empty', 'not_empty'].includes(normalized)) {
     return true
   }
-  if (normalized.startsWith('contains:')
-    || normalized.startsWith('not_contains:')
-    || normalized.startsWith('equals:')
-    || normalized.startsWith('not_equals:')
-    || normalized.startsWith('route:')) {
-    return true
-  }
-  // Older workflows and some AI-generated proposals store a branch route as
-  // its bare group id (for example `approved`) while the canvas-created form
-  // is `route:approved`. Both forms are accepted by the runtime; recognise a
-  // valid source handle here so the Studio does not report a false warning.
+  if (normalized.startsWith('route:')) return true
   return isKnownBareBranchRoute(source, (condition || '').trim())
 }
 
@@ -322,10 +312,6 @@ export function useWorkflowStudioCanvasActions({
     }
     if (labels[normalized]) return withLoop(labels[normalized])
     if (normalized.startsWith('route:')) return withLoop(raw.slice('route:'.length).trim() || '分支')
-    if (normalized.startsWith('contains:')) return withLoop(`包含 ${raw.slice('contains:'.length).trim()}`)
-    if (normalized.startsWith('not_contains:')) return withLoop(`不含 ${raw.slice('not_contains:'.length).trim()}`)
-    if (normalized.startsWith('equals:')) return withLoop(`等于 ${raw.slice('equals:'.length).trim()}`)
-    if (normalized.startsWith('not_equals:')) return withLoop(`不等于 ${raw.slice('not_equals:'.length).trim()}`)
     return withLoop(raw)
   }
 
@@ -527,8 +513,14 @@ export function useWorkflowStudioCanvasActions({
       x: copy.position.x + 48,
       y: copy.position.y + 48,
     }
-    const existingAliases = new Set(nodes.value.map((n) => n.data.outputAlias?.trim()).filter(Boolean))
-    let nextAlias = copy.data.outputAlias?.trim()
+    const outputAlias = ({ data }: CanvasNode) => {
+      if (data.kind === 'interaction') return data.interactionConfig?.outputAlias || data.outputAlias || 'interaction_output'
+      if (data.kind === 'pageAction') return data.pageActionConfig?.outputAlias || data.outputAlias || 'page_action_result'
+      if (data.kind === 'loop') return data.loopConfig?.outputAlias || data.outputAlias
+      return data.outputAlias
+    }
+    const existingAliases = new Set(nodes.value.map(n => outputAlias(n)?.trim()).filter(Boolean))
+    let nextAlias = outputAlias(copy)?.trim()
     if (nextAlias && existingAliases.has(nextAlias)) {
       let suffix = 1
       while (existingAliases.has(`${nextAlias}_copy${suffix > 1 ? suffix : ''}`)) suffix += 1
@@ -549,6 +541,12 @@ export function useWorkflowStudioCanvasActions({
       source: 'CANVAS',
       ...(nextAlias ? { outputAlias: nextAlias } : {}),
       ...(nextLoopConfig ? { loopConfig: nextLoopConfig } : {}),
+    }
+    if (nextAlias && copy.data.kind === 'interaction' && copy.data.interactionConfig) {
+      copy.data.interactionConfig.outputAlias = nextAlias
+    }
+    if (nextAlias && copy.data.kind === 'pageAction' && copy.data.pageActionConfig) {
+      copy.data.pageActionConfig.outputAlias = nextAlias
     }
     nodes.value.push(decorateWorkflowNode(copy))
     selectedNodeId.value = id
@@ -613,6 +611,9 @@ export function useWorkflowStudioCanvasActions({
       source: existing.source,
       target: newNode.id,
       sourceHandle: existing.sourceHandle,
+      priority: existing.priority,
+      allowLoop: existing.allowLoop,
+      maxTraversals: existing.maxTraversals,
       condition: firstCondition,
       label: firstCondition,
     })
@@ -624,11 +625,7 @@ export function useWorkflowStudioCanvasActions({
       label: 'always',
     })
     nodes.value.push(decorateWorkflowNode(newNode))
-    edges.value = [
-      ...edges.value.filter((edge) => edge.id !== edgeId),
-      firstEdge,
-      secondEdge,
-    ]
+    edges.value = edges.value.flatMap(edge => edge.id === edgeId ? [firstEdge, secondEdge] : [edge])
     selectedNodeId.value = newNode.id
     selectedEdgeId.value = null
     debugNodeId.value = newNode.id

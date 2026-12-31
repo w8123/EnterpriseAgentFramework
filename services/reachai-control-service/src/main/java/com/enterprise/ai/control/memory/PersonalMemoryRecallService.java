@@ -5,14 +5,12 @@ import com.enterprise.ai.control.memory.PersonalMemoryService.QueryCommand;
 import com.enterprise.ai.control.memory.PersonalMemoryService.QueryHit;
 import com.enterprise.ai.control.memory.PersonalMemoryService.QueryResult;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /** Builds a bounded private-memory payload for the HMAC-signed Runtime envelope. */
@@ -26,17 +24,9 @@ public class PersonalMemoryRecallService {
     private final int topK;
     private final int maxChars;
 
-    public PersonalMemoryRecallService(
-            PersonalMemoryService memoryService,
-            @Value("${reachai.context.personal-memory.recall-top-k:8}") int topK,
-            @Value("${reachai.context.personal-memory.recall-max-chars:6000}") int maxChars) {
-        this(memoryService, null, topK, maxChars);
-    }
-
-    @Autowired
     public PersonalMemoryRecallService(PersonalMemoryService memoryService,
             PersonalMemorySharedQueryService sharedQuery,
-            @Value("${reachai.context.personal-memory.recall-top-k:8}") int topK,
+            @Value("${reachai.context.personal-memory.recall-top-k:12}") int topK,
             @Value("${reachai.context.personal-memory.recall-max-chars:6000}") int maxChars) {
         this.memoryService = memoryService;
         this.sharedQuery = sharedQuery;
@@ -44,29 +34,22 @@ public class PersonalMemoryRecallService {
         this.maxChars = Math.max(256, Math.min(maxChars, 32_000));
     }
 
-    public Map<String, Object> recall(String identitySource,
-                                      String tenantId,
-                                      String runtimeUserId,
-                                      Map<String, Object> body) {
-        // An embed caller must supply a separately attested business owner, not a bare user ID.
-        if (!StringUtils.hasText(runtimeUserId) || !"AGENT".equalsIgnoreCase(identitySource)) return Map.of();
-        String tenant = StringUtils.hasText(tenantId) ? tenantId.trim().toLowerCase(Locale.ROOT) : "default";
-        return recall(new PersonalMemoryPrincipal(tenant, runtimeUserId.trim(), null, null, null), body);
-    }
-
     public Map<String, Object> recall(PersonalMemoryPrincipal owner, Map<String, Object> body) {
         if (owner == null) return Map.of();
         String tenant = owner.tenantId();
-        String query = firstText(stringValue(body, "message"), stringValue(body, "userInput"),
-                stringValue(body, "input"), "");
+        String query = stringValue(body, "message");
+        if (query == null) return Map.of();
+        String recallProject = owner.ownerDomain().startsWith("BUSINESS:")
+                ? owner.ownerDomain().substring("BUSINESS:".length())
+                : stringValue(body, "projectCode");
         try {
             QueryCommand command = new QueryCommand(query, null, topK, maxChars,
                     stringValue(body, "sessionId"), stringValue(body, "traceId"),
-                    stringValue(body, "agentId"), stringValue(body, "projectCode"));
+                    stringValue(body, "agentId"), recallProject).forTurn();
             List<QueryHit> hits;
             int usedChars;
             boolean truncated;
-            if (sharedQuery != null && !PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(owner.ownerDomain())) {
+            if (PersonalMemorySharedQueryService.supportsSharing(owner)) {
                 try {
                     var result = sharedQuery.query(owner, command);
                     if (result.sharingUnavailable()) log.warn("Linked personal memory recall unavailable; using verified results only");
@@ -107,8 +90,10 @@ public class PersonalMemoryRecallService {
     private Map<String, Object> snippet(QueryHit hit) {
         Map<String, Object> value = new LinkedHashMap<>();
         value.put("id", hit.id());
+        if (hit.revision() != null) value.put("revision", hit.revision());
         value.put("type", hit.type());
         if (StringUtils.hasText(hit.title())) value.put("title", hit.title());
+        if (StringUtils.hasText(hit.projectCode())) value.put("projectCode", hit.projectCode());
         value.put("content", hit.content());
         // Every stored memory was confirmed by its owner.
         value.put("trustLevel", "VERIFIED");
@@ -119,10 +104,5 @@ public class PersonalMemoryRecallService {
     private static String stringValue(Map<String, Object> body, String key) {
         Object raw = body == null ? null : body.get(key);
         return raw instanceof String value && StringUtils.hasText(value) ? value.trim() : null;
-    }
-
-    private static String firstText(String... values) {
-        for (String value : values) if (StringUtils.hasText(value)) return value.trim();
-        return "";
     }
 }

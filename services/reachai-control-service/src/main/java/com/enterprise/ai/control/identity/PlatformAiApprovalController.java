@@ -25,26 +25,26 @@ public class PlatformAiApprovalController {
     @GetMapping
     public ResponseEntity<List<PlatformAiApprovalService.ApprovalView>> list(HttpServletRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(approvals.list(authorization.requireAuthenticated(request)));
+                .body(approvals.list(authorization.requireInteractive(request)));
     }
 
     @GetMapping("/count")
     public ResponseEntity<Map<String, Long>> count(HttpServletRequest request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(Map.of("count", approvals.pendingCount(authorization.requireAuthenticated(request))));
+                .body(Map.of("count", approvals.pendingCount(authorization.requireInteractive(request))));
     }
 
     @GetMapping("/{id}")
     public ResponseEntity<PlatformAiApprovalService.ApprovalView> review(HttpServletRequest request, @PathVariable String id) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(approvals.review(authorization.requireAuthenticated(request), id));
+                .body(approvals.review(authorization.requireInteractive(request), id));
     }
 
     @PostMapping("/{id}/approve")
     public ResponseEntity<PlatformAiApprovalService.ApprovalView> approve(HttpServletRequest request, @PathVariable String id,
                                                                           @RequestBody Decision body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(approvals.decide(authorization.requireAuthenticated(request), id,
+                .body(approvals.decide(authorization.requireInteractive(request), id,
                         body == null ? null : body.expectedDigest(), true));
     }
 
@@ -52,9 +52,19 @@ public class PlatformAiApprovalController {
     public ResponseEntity<PlatformAiApprovalService.ApprovalView> reject(HttpServletRequest request, @PathVariable String id,
                                                                          @RequestBody Decision body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(approvals.decide(authorization.requireAuthenticated(request), id,
+                .body(approvals.decide(authorization.requireInteractive(request), id,
                         body == null ? null : body.expectedDigest(), false));
     }
 
+    @PostMapping("/capability-additions/decide")
+    public ResponseEntity<List<PlatformAiApprovalService.ApprovalView>> decideAdditions(HttpServletRequest request,
+                                                                                    @RequestBody AdditionDecision body) {
+        var actor = authorization.requireInteractive(request);
+        if (body == null || body.approve() == null) return ResponseEntity.badRequest().build();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(approvals.decideAdditions(actor, body.selected(), body.approve()));
+    }
+
+    public record AdditionDecision(List<PlatformAiApprovalService.ReviewedItem> selected, Boolean approve) {}
     public record Decision(String expectedDigest) { }
 }

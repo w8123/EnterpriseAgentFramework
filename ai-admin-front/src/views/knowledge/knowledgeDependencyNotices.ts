@@ -15,8 +15,8 @@ export function knowledgeDependencyNotices(
   if (milvus && !milvus.reachable) {
     notices.push({
       key: 'milvus',
-      title: '向量库 Milvus 还没连上，知识库暂时不能入库和检索',
-      description: `当前地址 ${milvus.address}。本机开发可运行 docker compose -f deploy/docker-compose.infra.yml --profile milvus up -d；`
+      title: 'Milvus 未连接，向量入库和向量检索暂不可用',
+      description: `外部知识库和纯关键词检索不依赖此连接。当前地址 ${milvus.address}。本机开发可运行 docker compose -f deploy/docker-compose.infra.yml --profile milvus up -d；`
         + '已有 Milvus 就在 reachai.env 里填写 MILVUS_HOST / MILVUS_PORT，然后重启知识库服务。',
     })
   }

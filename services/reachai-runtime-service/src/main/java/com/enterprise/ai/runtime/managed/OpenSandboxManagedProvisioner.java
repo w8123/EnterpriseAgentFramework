@@ -127,15 +127,19 @@ public class OpenSandboxManagedProvisioner implements ManagedSandboxProvisioner,
         env.put("HOME", "/tmp/reachai-home");
         env.put("GIT_TERMINAL_PROMPT", "0");
         var commands = policies.acceptanceCommandsJson(request.projectCode(), request.acceptanceProfile());
-        String id = selected.executor().startManagedWorker(selected, request.maxWallTimeSeconds() + 180,
+        String id = selected.executor().startManagedWorker(selected, request.lifetimeSeconds(180),
                 egress, env, request.workerBootstrapToken(), commands, BOOTSTRAP);
         return new SandboxHandle(id);
     }
 
     @Override public void cleanup(CleanupRequest request) throws Exception {
-        if (!StringUtils.hasText(request.sandboxRef())) return;
-        if (!(workers.executor("default") instanceof OpenSandboxSkillSandboxExecutor osb)) throw unavailable();
-        osb.destroyManagedWorker(request.sandboxRef());
+        if (StringUtils.hasText(request.sandboxRef())) {
+            if (!(workers.executor("default") instanceof OpenSandboxSkillSandboxExecutor osb)) throw unavailable();
+            osb.destroyManagedWorker(request.sandboxRef());
+        }
+        if (StringUtils.hasText(request.executionId())) {
+            catalog.release(request.executionId());
+        }
     }
 
     private static ManagedExecutionException unavailable() {

@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { listPlugins, loadContribution, type Extension, type ExtensionKind, type Installation } from '@/api/plugins'
-import { platformSessionId, platformSessionUser } from '@/auth/platformSession'
-import { hasPlatformGlobalPermissionGrant, PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_ADMIN } from '@/auth/platformAccess'
+import { platformSessionId } from '@/auth/platformSession'
+import { canReadPluginContent as permitted } from './pluginAccess'
 import AppDialog from '@/components/common/AppDialog.vue'
 import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import { contributionFile, labels, pluginCodeConfig, pluginError } from './extensions'
@@ -11,8 +11,6 @@ import type { CodeNodeConfig } from '@/types/studio'
 const props = defineProps<{ kinds: ExtensionKind[]; scope?: string | number | null; insertNode?: boolean }>()
 const emit = defineEmits<{ select: [file: File, item: Installation, extension: Extension]
   node: [preset: { title: string; codeConfig: CodeNodeConfig }] }>()
-const permitted = computed(() => [PLATFORM_PERMISSION_READ, PLATFORM_PERMISSION_ADMIN].some(permission =>
-  hasPlatformGlobalPermissionGrant(platformSessionUser.value?.permissionGrants, permission)))
 const visible = ref(false)
 const busy = ref(false)
 const error = ref('')

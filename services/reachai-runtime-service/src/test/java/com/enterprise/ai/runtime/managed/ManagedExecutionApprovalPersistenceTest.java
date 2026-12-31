@@ -61,17 +61,46 @@ class ManagedExecutionApprovalPersistenceTest {
         approvals = context.getBean(ManagedExecutionApprovalService.class);
         database.jdbc().update("""
                 INSERT INTO runtime_managed_execution (id, execution_id, tenant_id, project_code,
-                    requested_by_user_id, source_type, source_ref, sandbox_profile,
+                    requested_by_user_id, source_type, source_ref, executor_provider, sandbox_profile,
                     objective_text, objective_sha256, status, max_wall_time_seconds, approval_timeout_seconds, command_sequence)
                 VALUES (1, ?, 'tenant-a', 'PROJECT_A', 'user-a', 'AI_CODING_TASK', 'task-1',
-                    'ANALYZE_READONLY', 'private objective', ?, 'WAITING_APPROVAL', 600, 600, 4)
+                    'CODEX', 'ANALYZE_READONLY', 'private objective', ?, 'WAITING_APPROVAL', 600, 600, 4)
                 """, ID, "a".repeat(64));
+        database.jdbc().update("""
+                UPDATE runtime_managed_execution SET lease_owner='worker-1', lease_expires_at=?,
+                worker_token_expires_at=? WHERE execution_id=?
+                """, LocalDateTime.now().plusSeconds(90), LocalDateTime.now().plusHours(3), ID);
     }
 
     @AfterEach
     void close() {
         if (context != null) context.close();
         if (database != null) database.close();
+    }
+
+    @Test
+    void lateApprovalCannotReviveACancelledExecutionOrAnExpiredWorkerLease() {
+        open();
+        database.jdbc().update("UPDATE runtime_managed_execution SET lease_expires_at=? WHERE execution_id=?",
+                LocalDateTime.now().minusSeconds(1), ID);
+        assertCode("MANAGED_APPROVAL_NOT_PENDING", () -> approve());
+        database.jdbc().update("UPDATE runtime_managed_execution SET lease_expires_at=?, status='CANCELLING' WHERE execution_id=?",
+                LocalDateTime.now().plusSeconds(90), ID);
+        assertCode("MANAGED_APPROVAL_NOT_PENDING", () -> approve());
+        assertNull(current().getApprovalDecision());
+        assertEquals("WAITING_USER", interaction().getStatus());
+        assertEquals(0, eventCount("SUBMITTED"));
+    }
+
+    @Test
+    void workerDecisionsCannotSubstituteForUserDecisions() {
+        open();
+        for (String alias : java.util.List.of("ACCEPT", "DECLINE", "CANCEL")) {
+            assertCode("MANAGED_APPROVAL_INVALID", () -> approvals.resolve(current(), "user-a", interactionId,
+                    new ApprovalDecisionRequest(alias, "decision-1")));
+        }
+        assertNull(current().getApprovalDecision());
+        assertEquals(0, eventCount("SUBMITTED"));
     }
 
     @Test
@@ -258,6 +287,18 @@ class ManagedExecutionApprovalPersistenceTest {
         assertNull(current().getApprovalDecision());
         assertEquals(4L, current().getCommandSequence());
         assertEquals(0, eventCount("SUBMITTED"));
+    }
+
+    @Test
+    void workerTimeoutBeforeTheExpirySweepCannotBeMistakenForAHumanDecision() {
+        open();
+        expire();
+        approvals.onResolved(current(), resolved("cancel"));
+        assertEquals("EXPIRED", interaction().getStatus());
+        assertNull(current().getPendingInteractionId());
+        assertEquals(1, eventCount("EXPIRED"));
+        assertEquals(0, eventCount("SUBMITTED"));
+        assertEquals(0, eventCount("COMPLETED"));
     }
 
     @Test

@@ -5,15 +5,20 @@ export function projectLabel(project: ScanProject) {
   return `${project.name}${project.projectCode ? ` / ${project.projectCode}` : ''}`
 }
 
+export function simpleSchedule(cron: string) {
+  const match = /^0 (\d+) (\d+) \* \* (MON-FRI|\*)$/.exec(cron)
+  if (!match) return null
+  return {
+    cycle: match[3] === '*' ? 'daily' as const : 'weekdays' as const,
+    time: match[2].padStart(2, '0') + ':' + match[1].padStart(2, '0'),
+  }
+}
+
 export function scheduleLabel(row: AutomationSummary) {
   if (row.triggerType === 'WEBHOOK') return '收到事件时'
   if (!row.scheduleLabel) return '-'
-  const parts = /^0 (\d+) (\d+) \* \* (MON-FRI|\*)$/.exec(row.scheduleLabel)
-  if (parts)
-    return [
-      parts[3] === '*' ? '每天' : '周一至周五',
-      parts[2].padStart(2, '0') + ':' + parts[1].padStart(2, '0'),
-    ].join(' ')
+  const simple = simpleSchedule(row.scheduleLabel)
+  if (simple) return (simple.cycle === 'daily' ? '每天 ' : '周一至周五 ') + simple.time
   return row.triggerType === 'ONCE' ? formatTime(row.scheduleLabel, row.timeZone) : row.scheduleLabel
 }
 
@@ -35,15 +40,6 @@ export function formatTime(value?: string, timeZone?: string) {
   } catch {
     return new Intl.DateTimeFormat('zh-CN', options).format(date)
   }
-}
-
-export function formatRelative(value?: string) {
-  if (!value) return '—'
-  const difference = Date.now() - new Date(value).getTime()
-  if (difference < 60_000) return '刚刚'
-  if (difference < 3_600_000) return `${Math.floor(difference / 60_000)} 分钟前`
-  if (difference < 86_400_000) return `${Math.floor(difference / 3_600_000)} 小时前`
-  return `${Math.floor(difference / 86_400_000)} 天前`
 }
 
 export function statusLabel(value: string) {
@@ -132,7 +128,11 @@ export function authorization(id?: string) {
 export function identityReasonLabel(reason?: string) {
   const reasons: Record<string, string> = {
     RESOLVED: '员工账号已核实',
-    AUTOMATION_RUN_AS_AMBIGUOUS: '映射不唯一',
+    SERVICE_AUTHORIZED: '服务用途已获授权',
+    AUTOMATION_AUTHORIZATION_REVOKED: '授权人已停用或失去项目权限',
+    AUTOMATION_ACCOUNT_CHANGED: '原员工账号已变更，需重新授权',
+    AUTOMATION_REAUTHORIZE_REQUIRED: '请明确执行身份并重新启用',
+    AUTOMATION_RUN_AS_AMBIGUOUS: '关联了多个员工账号',
     AUTOMATION_RUN_AS_NO_MAPPING: '未绑定员工账号',
     AUTOMATION_RUN_AS_ACCOUNT_INACTIVE: '员工账号不可用',
     AUTOMATION_RUN_AS_UNAVAILABLE: '暂时无法核实账号',
@@ -142,7 +142,7 @@ export function identityReasonLabel(reason?: string) {
 }
 
 export function executionSummary(summary?: string, fileOutput = false) {
-  if (fileOutput) return '请在员工定时报表箱核对文件'
+  if (fileOutput) return '请在业务系统内 AI 助手的「办公文件 → 定时报表」核对文件'
   if (summary?.trim() === '[omitted]') return '执行完成，结果已脱敏'
   return summary?.trim() || '执行完成'
 }

@@ -276,7 +276,7 @@
             </el-form>
           </el-tab-pane>
 
-          <el-tab-pane v-if="!isBoundary" name="test">
+            <el-tab-pane v-if="!isBoundary && canDebug" name="test">
             <template #label>
               <span class="tab-label">
                 测试
@@ -387,6 +387,7 @@
 </template>
 
 <script setup lang="ts">
+import { parseStateReducers, STATE_REDUCER_OPTIONS } from '../workflowStateReducers'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -417,6 +418,7 @@ const props = defineProps<{
   /** 只读原因；不传时按「由其他入口维护」提示。 */
   readOnlyReason?: string
   canHotTune?: boolean
+  canDebug?: boolean
   node: CanvasNode | null
   edge: CanvasEdge | null
   edgeLabel: string
@@ -468,18 +470,6 @@ const canConfigureCyclicEdge = computed(() =>
   Boolean(props.edge && props.edge.source !== 'start' && props.edge.target !== 'end' && props.edge.source !== 'end' && props.edge.target !== 'start'),
 )
 
-const STATE_REDUCER_OPTIONS = [
-  { label: '列表追加 (append)', value: 'append' },
-  { label: '消息归并 (add_messages)', value: 'add_messages' },
-  { label: '数值累加 (sum)', value: 'sum' },
-  { label: '取最小值 (min)', value: 'min' },
-  { label: '取最大值 (max)', value: 'max' },
-  { label: '字典浅合并 (merge_dict)', value: 'merge_dict' },
-  { label: '字典深合并 (deep_merge)', value: 'deep_merge' },
-  { label: '列表拼接 (concat_list)', value: 'concat_list' },
-  { label: '后写覆盖 (last_value)', value: 'last_value' },
-]
-
 const reducerRows = ref<Array<{ field: string; strategy: string }>>([])
 
 watch(
@@ -510,14 +500,12 @@ function removeReducerRow(index: number) {
 }
 
 function commitReducerRows() {
-  const next: Record<string, string> = {}
-  for (const row of reducerRows.value) {
-    const cleanField = row.field.trim().replace(/^var\./, '')
-    if (!cleanField) continue
-    row.field = cleanField
-    next[cleanField] = row.strategy || 'append'
+  const { values, error } = parseStateReducers(reducerRows.value)
+  if (error) {
+    ElMessage.warning(error)
+    return
   }
-  emit('update:stateReducers', next)
+  emit('update:stateReducers', values)
 }
 
 function toggleEdgeLoop(enabled: string | number | boolean) {
@@ -538,8 +526,6 @@ function updateEdgeMaxTraversals(value?: number) {
   emit('edge-condition-change')
 }
 const singleNodeLogs = computed<string[]>(() => {
-  const direct = props.debugResult?.nodeLogs
-  if (Array.isArray(direct) && direct.length) return direct.map(String)
   const nested = (props.debugResult?.outputState as Record<string, unknown> | undefined)?.nodeLogs
   return Array.isArray(nested) ? nested.map(String) : []
 })

@@ -59,7 +59,8 @@ class OfflineOfficeFlowTest {
                 zip.closeEntry();
             }
         }
-        var inspection = new AgentSkillPackageInspector(1048576, 1048576, 1048576, 100).inspect(archive.toByteArray());
+        var inspection = new AgentSkillPackageInspector(1048576, 1048576, 1048576, 100,
+                1048576, 1048576, 1048576, 100).inspect(archive.toByteArray());
         assertEquals("office-summary", inspection.name());
         assertEquals("1.0.0", inspection.declaredVersion());
         assertEquals(4, inspection.scriptFiles().size());
@@ -78,7 +79,7 @@ class OfflineOfficeFlowTest {
                 "sheet.append(['operations', 2.0])",
                 "workbook.save(sys.argv[1])"), List.of(inputXlsx.toString()));
 
-        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString());
+        OfficeWorkspaceStore store = new OfficeWorkspaceStore(objectMapper, tempDir.resolve("office-store").toString(), "local", java.util.Optional.empty());
         Scope scope = new Scope("tenant-office", "user-office", "project-office", "agent-office", "session-office", 1L);
         String inputBase64 = Base64.getEncoder().encodeToString(Files.readAllBytes(inputXlsx));
         Artifact uploaded = store.upload(scope, "source.xlsx", inputBase64);
@@ -258,16 +259,14 @@ class OfflineOfficeFlowTest {
             if (!worker.isAlive()) {
                 throw new IllegalStateException("Sandbox worker exited early: " + workerLogs);
             }
-            for (String path : List.of("/health", "/v1/health", "/healthz")) {
-                try {
-                    HttpRequest probe = HttpRequest.newBuilder(URI.create(baseUrl + path))
-                            .timeout(Duration.ofSeconds(2)).GET().build();
-                    HttpResponse<String> response = client.send(probe, HttpResponse.BodyHandlers.ofString());
-                    if (response.statusCode() == 200) {
-                        return;
-                    }
-                } catch (Exception ignored) {
+            try {
+                HttpRequest probe = HttpRequest.newBuilder(URI.create(baseUrl + "/healthz"))
+                        .timeout(Duration.ofSeconds(2)).GET().build();
+                HttpResponse<String> response = client.send(probe, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() == 200) {
+                    return;
                 }
+            } catch (java.io.IOException ignored) {
             }
             Thread.sleep(100L);
         }

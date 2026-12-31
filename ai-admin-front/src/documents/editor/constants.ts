@@ -7,9 +7,7 @@ export const A4_MARGIN_TOP = 72
 export const A4_MARGIN_BOTTOM = 72
 export const A4_MARGIN_X = 80
 export const A4_CONTENT_WIDTH = A4_PAGE_WIDTH - A4_MARGIN_X * 2
-export const A4_CONTENT_HEIGHT = A4_PAGE_HEIGHT - A4_MARGIN_TOP - A4_MARGIN_BOTTOM
 export const BLOCK_VERTICAL_GAP = 10
-export const PAGE_STACK_GAP = 24
 
 export interface PageMetrics {
   pageWidth: number

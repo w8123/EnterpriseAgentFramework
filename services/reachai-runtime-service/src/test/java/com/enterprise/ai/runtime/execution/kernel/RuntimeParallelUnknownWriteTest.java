@@ -29,9 +29,9 @@ class RuntimeParallelUnknownWriteTest {
                         ? new RuntimeGraphSpecExecutionResult(false, "WRITE_UNKNOWN", "unknown", entry, "TOOL",
                             List.of(), Map.of("nonRecoverableWrite", true, "dispatchStage", "UNKNOWN"))
                         : new RuntimeGraphSpecExecutionResult(true, "OK", "ok", entry, "TEMPLATE", List.of(), Map.of()),
-                new RuntimeConcurrentNodeRunner(List.of()));
+                new RuntimeConcurrentNodeRunner(List.of()), new RuntimeNodeValueResolver());
         var result = handler.executeParallel(graph.getNodes().get(0),
-                new RuntimeNodeExecutionContext(graph, new LinkedHashMap<>(), null, null));
+                new RuntimeNodeExecutionContext(graph, new LinkedHashMap<>(), null, null, 1));
         assertFalse(result.success());
         assertEquals("WRITE_UNKNOWN", result.code());
         assertEquals(true, result.metadata().get("nonRecoverableWrite"));

@@ -7,9 +7,10 @@ export function useSdkAccessWizardNodeSnippets(project: Ref<ScanProject | null>,
     const registry = JSON.stringify(manifest.value?.sdk?.config?.registryUrl || 'https://reachai.example.com')
     const projectCode = JSON.stringify(project.value?.projectCode || 'your-project')
     const projectName = JSON.stringify(project.value?.name || '业务系统')
+    const environment = JSON.stringify(project.value?.environment || 'default')
     const baseUrl = JSON.stringify(project.value?.baseUrl || 'https://business.example.com')
     return `const express = require('express')
-const { ReachAI, EncryptedFileCredentialStore, createReachRouter, currentInvocation } = require('@reachai/node-sdk')
+const { ReachAI, EncryptedFileCredentialStore, createReachRouter } = require('@reachai/node-sdk')
 
 const app = express()
 // 在此之前接入业务系统自己的登录会话与 CSRF 防护。
@@ -18,6 +19,7 @@ const reach = new ReachAI({
   projectCode: ${projectCode},
   projectName: ${projectName},
   baseUrl: ${baseUrl},
+  environment: ${environment},
   enrollmentToken: process.env.REACHAI_ENROLLMENT_TOKEN,
   allowedOrigins: [process.env.REACHAI_BUSINESS_ORIGIN],
 }, {
@@ -30,16 +32,8 @@ const reach = new ReachAI({
     throw new Error('请恢复业务身份并执行真实业务权限校验')
   },
 })
-reach.capability({
-  name: 'order.query', title: '查询订单', sideEffect: 'READ', businessIdentityRequired: true,
-  inputSchema: { type: 'object', properties: { orderId: { type: 'string' } }, required: ['orderId'] },
-  outputSchema: { type: 'object', properties: { id: { type: 'string' }, status: { type: 'string' } }, required: ['id', 'status'] },
-  handler: async ({ orderId }) => {
-    const identity = currentInvocation()
-    // 结合 identity 与业务库的订单所有权进行授权。
-    throw new Error('请调用已授权的业务服务')
-  },
-})
+// 仅限首次接入且已确认清单为空。已有项目保留原有声明，不调用此方法。
+if (process.env.REACHAI_CONFIRMED_EMPTY === 'true') reach.markEmptyInventoryComplete()
 app.use(createReachRouter(reach))
 const server = app.listen(3000, () => {
   void reach.start().catch(() => console.error('ReachAI 注册失败，请检查平台与凭据配置'))

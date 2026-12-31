@@ -39,10 +39,6 @@ final class RuntimeParallelNodeHandler {
     private final RuntimeConcurrentNodeRunner runner;
     private final RuntimeNodeValueResolver valueResolver;
 
-    RuntimeParallelNodeHandler(BranchExecutor branchExecutor, RuntimeConcurrentNodeRunner runner) {
-        this(branchExecutor, runner, new RuntimeNodeValueResolver());
-    }
-
     RuntimeParallelNodeHandler(BranchExecutor branchExecutor,
                                RuntimeConcurrentNodeRunner runner,
                                RuntimeNodeValueResolver valueResolver) {
@@ -52,6 +48,12 @@ final class RuntimeParallelNodeHandler {
     }
 
     RuntimeGraphSpecExecutionResult executeParallel(GraphSpec.Node node, RuntimeNodeExecutionContext execution) {
+        var effects = new RuntimeNodeEffects();
+        return effects.finish(executeBranches(node, execution, effects));
+    }
+
+    private RuntimeGraphSpecExecutionResult executeBranches(GraphSpec.Node node, RuntimeNodeExecutionContext execution,
+                                                            RuntimeNodeEffects effects) {
         GraphSpec graph = execution.graph();
         Map<String, GraphSpec.Node> nodesById = new LinkedHashMap<>();
         if (graph != null && graph.getNodes() != null) {
@@ -79,7 +81,7 @@ final class RuntimeParallelNodeHandler {
         }
 
         if (plan.dynamicMap()) {
-            return executeDynamicMap(node, execution, graph, nodesById, plan);
+            return executeDynamicMap(node, execution, graph, nodesById, plan, effects);
         }
 
         Map<String, Object> context = execution.variables();
@@ -108,6 +110,7 @@ final class RuntimeParallelNodeHandler {
             tasks.add(() -> {
                 RuntimeGraphSpecExecutionResult res = branchExecutor.execute(graph, nodesById, members, entry,
                         plan.joinNodeId(), branchContext, sink, branchCancel);
+                effects.record(res.nodeType(), res);
                 boolean waiting = res.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(res.code());
                 if (failFast && (!res.success() || waiting) && !execution.cancellation().isCancelled()) {
                     branchCancel.cancel();
@@ -225,7 +228,7 @@ final class RuntimeParallelNodeHandler {
                                                               RuntimeNodeExecutionContext execution,
                                                               GraphSpec graph,
                                                               Map<String, GraphSpec.Node> nodesById,
-                                                              GraphSpecParallelPlan plan) {
+                                                              GraphSpecParallelPlan plan, RuntimeNodeEffects effects) {
         Map<String, Object> context = execution.variables();
         List<Object> items = resolveDynamicItems(plan.itemsExpression(), context);
         if (items.size() > plan.maxItems()) {
@@ -291,6 +294,7 @@ final class RuntimeParallelNodeHandler {
             tasks.add(() -> {
                 RuntimeGraphSpecExecutionResult res = branchExecutor.execute(graph, nodesById, workerMembers,
                         workerEntry, plan.joinNodeId(), branchContext, sink, branchCancel);
+                effects.record(res.nodeType(), res);
                 boolean waiting = res.isWaitingUser() || WorkflowInteractionCodes.WAITING.equals(res.code());
                 if (failFast && (!res.success() || waiting) && !execution.cancellation().isCancelled()) {
                     branchCancel.cancel();

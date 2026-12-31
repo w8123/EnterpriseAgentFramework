@@ -105,21 +105,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
     private final ConcurrentHashMap<String, RuntimeGraphSpecExecutionCancellation> activeCancellations =
             new ConcurrentHashMap<>();
 
-    public RuntimeProjectWorkflowExecutionService(
-            RuntimeWorkflowDefinitionMapper workflowMapper,
-            RuntimeWorkflowVersionMapper versionMapper,
-            RuntimePublishedWorkflowSnapshotQuery snapshotQuery,
-            RuntimeGraphSpecExecutor graphSpecExecutor,
-            RuntimeWorkflowInteractionSessionService interactionSessionService,
-            RuntimeInteractionResumeService interactionResumeService,
-            ObjectMapper objectMapper) {
-        this(workflowMapper, versionMapper, snapshotQuery, graphSpecExecutor,
-                interactionSessionService, interactionResumeService, objectMapper,
-                new RuntimeProjectWorkflowExecutionStore(null, objectMapper),
-                new RuntimeWorkflowWebhookDispatcher(objectMapper),
-                new RuntimeWorkflowOtelTraceExporter(objectMapper, "", ""));
-    }
-
     @Autowired
     public RuntimeProjectWorkflowExecutionService(
             RuntimeWorkflowDefinitionMapper workflowMapper,
@@ -139,7 +124,7 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         this.interactionSessionService = interactionSessionService;
         this.interactionResumeService = interactionResumeService;
         this.objectMapper = objectMapper;
-        this.executionStore = executionStore;
+        this.executionStore = java.util.Objects.requireNonNull(executionStore, "executionStore");
         this.webhookDispatcher = webhookDispatcher;
         this.otelTraceExporter = otelTraceExporter;
     }
@@ -215,22 +200,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
                     null, null, null, null, null, null, null, null);
         }
-
-        public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
-                          Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
-                          String actorId, String idempotencyKey, String businessKey) {
-            this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
-                    idempotencyKey, businessKey, null, null, null, null, null, null);
-        }
-
-        public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
-                          Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
-                          String actorId, String idempotencyKey, String businessKey,
-                          String callbackUrl, String callbackSecret, String webhookFormat) {
-            this(projectId, projectCode, workflowCode, workflowId, versionId, message, inputs, timeoutMs, actorId,
-                    idempotencyKey, businessKey, callbackUrl, callbackSecret, webhookFormat, null, null, null);
-        }
-
         public RunRequest(Long projectId, String projectCode, String workflowCode, String workflowId,
                           Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
                           String actorId, String idempotencyKey, String businessKey,
@@ -261,12 +230,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             String callbackSecret,
             String webhookFormat,
             String conversationId) {
-        public ExternalRunRequest(Long versionId, String message, Map<String, Object> inputs, Long timeoutMs,
-                                  String idempotencyKey, String businessKey,
-                                  String callbackUrl, String callbackSecret, String webhookFormat) {
-            this(versionId, message, inputs, timeoutMs, idempotencyKey, businessKey,
-                    callbackUrl, callbackSecret, webhookFormat, null);
-        }
     }
 
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
@@ -321,6 +284,31 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                 projectIdentity(target.projectId(), target.projectCode()), request);
     }
 
+    /** Only the signed personal entry can supply this user. Never assign the user a project identity. */
+    public ExecutionView runPersonal(String user, String workflowId, String message, Map<String,Object> input) {
+        if (user == null || !user.matches("platform-user:[1-9][0-9]{0,18}") || workflowId == null
+                || !workflowId.matches("[A-Za-z0-9_-]{1,32}")) {
+            throw new ExecutionException(403,"PERSONAL_APP_DENIED","应用不可用");
+        }
+        var workflow = workflowMapper.selectById(workflowId);
+        if (workflow == null || !workflowId.equals(workflow.getId()) || !"ACTIVE".equals(workflow.getStatus())
+                || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode())) {
+            throw new ExecutionException(403,"PERSONAL_APP_DENIED","应用不可用");
+        }
+        ResolvedTarget target = resolveExternalPublishedTarget(workflowId, null);
+        if (!workflowId.equals(target.workflowId()) || target.projectId() != null || StringUtils.hasText(target.projectCode())) {
+            throw new ExecutionException(403,"PERSONAL_APP_DENIED","应用不可用");
+        }
+        var risk = RuntimeWorkflowPersonalRisk.inspect(target.snapshot().graphSpecJson(), versionMapper);
+        if (risk.mounted() && !risk.readOnly()) {
+            throw new ExecutionException(403, "PERSONAL_APP_EGRESS_DENIED", "无法确认全部流程依赖均为已授权的只读查询");
+        }
+        var identity = WorkflowExecutionIdentity.personal(user, workflowId, target.versionId());
+        var command = new RunRequest(null,null,target.workflowCode(),workflowId,target.versionId(),
+                message,input == null ? Map.of() : input,null,user);
+        return executeSync(target, "personal:" + user + ":" + workflowId, identity, command);
+    }
+
     public ExecutionView runExternal(String verifiedWorkflowId, ExternalRunRequest request) {
         ResolvedTarget target = resolveExternalPublishedTarget(verifiedWorkflowId, request);
         RunRequest normalized = toExternalRunRequest(target, request);
@@ -340,21 +328,19 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         String startedAt = Instant.now().toString();
         ExecutionView initial = runningView(executionId, traceId, target, startedAt, idempotencyKey, businessKey);
         String fingerprint = requestFingerprint(target, request);
-        if (idempotencyKey != null) {
-            ExecutionView existing = claimOrResolveIdempotent(target, storageScope, fingerprint, idempotencyKey, initial);
-            if (existing != null) {
-                return existing;
-            }
-        } else {
-            executionStore.save(target.projectId(), storageScope, initial, fingerprint, null);
-        }
+        ExecutionView existing = claimOrResolveIdempotent(target, storageScope, fingerprint, initial);
+        if (existing != null) return existing;
         registerCallback(executionId, callback);
-        RuntimeGraphSpecExecutionCancellation cancellation = new RuntimeGraphSpecExecutionCancellation();
+        RuntimeGraphSpecExecutionCancellation cancellation = RuntimeGraphSpecExecutionCancellation.withDispatchGuard(
+                () -> executionStore.stopBeforeDispatch(storageScope, executionId));
         activeCancellations.put(executionId, cancellation);
         ScheduledFuture<?> timeoutTask = scheduleTimeout(cancellation, resolveTimeoutMs(request.timeoutMs()));
         try {
             return executeAndPersist(executionId, traceId, startedAt, target, storageScope, identity, request,
                     fingerprint, callback, RuntimeGraphSpecExecutionEventSink.NOOP, cancellation);
+        } catch (RuntimeException ex) {
+            failIfRunning(target, storageScope, initial, callback, "WORKFLOW_EXECUTION_FAILED");
+            throw ex;
         } finally {
             timeoutTask.cancel(false);
             activeCancellations.remove(executionId, cancellation);
@@ -386,16 +372,11 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         String startedAt = Instant.now().toString();
         ExecutionView initial = runningView(executionId, traceId, target, startedAt, idempotencyKey, businessKey);
         String fingerprint = requestFingerprint(target, request);
-        if (idempotencyKey != null) {
-            ExecutionView existing = claimOrResolveIdempotent(target, storageScope, fingerprint, idempotencyKey, initial);
-            if (existing != null) {
-                return existing;
-            }
-        } else {
-            executionStore.save(target.projectId(), storageScope, initial, fingerprint, null);
-        }
+        ExecutionView existing = claimOrResolveIdempotent(target, storageScope, fingerprint, initial);
+        if (existing != null) return existing;
         registerCallback(executionId, callback);
-        RuntimeGraphSpecExecutionCancellation cancellation = new RuntimeGraphSpecExecutionCancellation();
+        RuntimeGraphSpecExecutionCancellation cancellation = RuntimeGraphSpecExecutionCancellation.withDispatchGuard(
+                () -> executionStore.stopBeforeDispatch(storageScope, executionId));
         activeCancellations.put(executionId, cancellation);
         ScheduledFuture<?> timeoutTask = scheduleTimeout(cancellation, resolveTimeoutMs(request.timeoutMs()));
         try {
@@ -404,13 +385,7 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                     executeAndPersist(executionId, traceId, startedAt, target, storageScope, identity, request,
                             fingerprint, callback, RuntimeGraphSpecExecutionEventSink.NOOP, cancellation);
                 } catch (RuntimeException ex) {
-                    ExecutionView failed = new ExecutionView(
-                            executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
-                            target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_FAILED",
-                            null, null, null, null, null, null, ex.getMessage(), startedAt, Instant.now().toString(),
-                            idempotencyKey, businessKey);
-                    executionStore.save(target.projectId(), storageScope, failed, fingerprint, null);
-                    dispatchWebhook(executionId, callback, failed);
+                    failIfRunning(target, storageScope, initial, callback, "WORKFLOW_EXECUTION_FAILED");
                 } finally {
                     timeoutTask.cancel(false);
                     activeCancellations.remove(executionId, cancellation);
@@ -420,12 +395,7 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             timeoutTask.cancel(false);
             activeCancellations.remove(executionId, cancellation);
             callbackConfigs.remove(executionId);
-            ExecutionView failed = new ExecutionView(
-                    executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
-                    target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_OVERLOADED",
-                    null, null, null, null, null, null, "工作流异步执行队列已满，请稍后重试",
-                    startedAt, Instant.now().toString(), idempotencyKey, businessKey);
-            executionStore.save(target.projectId(), storageScope, failed, fingerprint, null);
+            failIfRunning(target, storageScope, initial, callback, "WORKFLOW_EXECUTION_OVERLOADED");
             throw new ExecutionException(429, "WORKFLOW_EXECUTION_OVERLOADED", "工作流异步执行队列已满，请稍后重试");
         }
         return initial;
@@ -455,11 +425,16 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         ExecutionView initial = runningView(executionId, traceId, target, startedAt,
                 text(request.idempotencyKey()), text(request.businessKey()));
         String fingerprint = requestFingerprint(target, request);
-        executionStore.save(target.projectId(), storageScope, initial, fingerprint, null);
-        registerCallback(executionId, callback);
-
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
-        RuntimeGraphSpecExecutionCancellation cancellation = new RuntimeGraphSpecExecutionCancellation();
+        ExecutionView existing = claimOrResolveIdempotent(target, storageScope, fingerprint, initial);
+        if (existing != null) {
+            sendSse(objectMapper, emitter, streamEvent(existing.status()), existing);
+            emitter.complete();
+            return emitter;
+        }
+        registerCallback(executionId, callback);
+        RuntimeGraphSpecExecutionCancellation cancellation = RuntimeGraphSpecExecutionCancellation.withDispatchGuard(
+                () -> executionStore.stopBeforeDispatch(storageScope, executionId));
         activeCancellations.put(executionId, cancellation);
         AtomicBoolean finished = new AtomicBoolean(false);
         Runnable onDisconnect = () -> {
@@ -478,7 +453,8 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         emitter.onError(error -> onDisconnect.run());
 
         ScheduledFuture<?> timeoutTask = scheduleTimeout(cancellation, resolveTimeoutMs(request.timeoutMs()));
-        CompletableFuture.runAsync(() -> {
+        Runnable streamTask = () -> {
+            boolean resultStored = false;
             try {
                 Map<String, Object> startedPayload = new LinkedHashMap<>();
                 startedPayload.put("executionId", executionId);
@@ -494,17 +470,14 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                         RuntimeProjectWorkflowExecutionSupport.buildSseEventSink(objectMapper, emitter, executionId);
                 ExecutionView result = executeAndPersist(executionId, traceId, startedAt, target, storageScope,
                         identity, request, fingerprint, callback, sink, cancellation);
-                String terminalEvent = switch (result.status()) {
-                    case "COMPLETED" -> "execution.completed";
-                    case "WAITING_INPUT" -> "execution.waiting";
-                    case "CANCELLED" -> "execution.cancelled";
-                    default -> "execution.failed";
-                };
-                sendSse(objectMapper, emitter, terminalEvent, result);
+                resultStored = true;
+                sendSse(objectMapper, emitter, streamEvent(result.status()), result);
                 finished.set(true);
                 emitter.complete();
             } catch (Exception ex) {
                 finished.set(true);
+                // The emitter may close after the terminal write and callback. Never replay either.
+                if (!resultStored) failIfRunning(target, storageScope, initial, callback, "WORKFLOW_EXECUTION_STREAM_FAILED");
                 if (!cancellation.isCancelled()) {
                     try {
                         sendSse(objectMapper, emitter, "execution.error", Map.of(
@@ -520,8 +493,43 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                 timeoutTask.cancel(false);
                 activeCancellations.remove(executionId, cancellation);
             }
-        }, asyncExecutor);
+        };
+        try {
+            asyncExecutor.execute(streamTask);
+        } catch (RejectedExecutionException overloaded) {
+            timeoutTask.cancel(false);
+            activeCancellations.remove(executionId, cancellation);
+            failIfRunning(target, storageScope, initial, callback, "WORKFLOW_EXECUTION_OVERLOADED");
+            throw new ExecutionException(429, "WORKFLOW_EXECUTION_OVERLOADED", "工作流异步执行队列已满，请稍后重试");
+        }
         return emitter;
+    }
+
+    private static String streamEvent(String status) {
+        return switch (status) {
+            case "COMPLETED" -> "execution.completed";
+            case "WAITING_INPUT" -> "execution.waiting";
+            case "CANCELLED" -> "execution.cancelled";
+            case "RUNNING", "CANCELLING" -> "execution.snapshot";
+            default -> "execution.failed";
+        };
+    }
+
+    private void failIfRunning(ResolvedTarget target, String scope, ExecutionView initial,
+                               RuntimeWorkflowWebhookDispatcher.CallbackConfig callback, String code) {
+        var failed = new ExecutionView(initial.executionId(), initial.traceId(), initial.projectCode(),
+                initial.workflowId(), initial.workflowCode(), initial.versionId(), "FAILED", false, false, code,
+                null, null, null, null, null, null, "Execution interrupted. Verify any external effects before retrying.",
+                initial.startedAt(), Instant.now().toString(), initial.idempotencyKey(), initial.businessKey());
+        try {
+            // A stream can disconnect after a successful write. Only transition a still-running record.
+            var saved = executionStore.finishRunning(target.projectId(), scope, failed, null);
+            if (saved == failed || ("CANCELLED".equals(saved.status()) && callbackConfigs.containsKey(initial.executionId()))) {
+                dispatchWebhook(initial.executionId(), callback, saved);
+            }
+        } catch (RuntimeException persistenceError) {
+            log.error("Unable to record interrupted workflow {}", initial.executionId(), persistenceError);
+        }
     }
 
     public ExecutionView get(String projectCode, String executionId) {
@@ -555,27 +563,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             }
         }
         return viewFromDurableSession(id, code, durable.get());
-    }
-
-    public ExecutionView getExecution(String projectCode, String executionId) {
-        return get(projectCode, executionId);
-    }
-
-    public ExecutionView awaitCompletion(String projectCode, String executionId, long timeoutMs) {
-        long boundedTimeout = Math.max(50L, Math.min(timeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : timeoutMs, MAX_TIMEOUT_MS));
-        long deadline = System.currentTimeMillis() + boundedTimeout;
-        ExecutionView latest = get(projectCode, executionId);
-        while (("RUNNING".equals(latest.status()) || "WAITING_INPUT".equals(latest.status()))
-                && System.currentTimeMillis() < deadline) {
-            try {
-                Thread.sleep(Math.min(100L, Math.max(10L, deadline - System.currentTimeMillis())));
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-            latest = get(projectCode, executionId);
-        }
-        return latest;
     }
 
     @Override
@@ -653,27 +640,20 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         ExecutionView prev = executionStore.findByWorkflowId(scope, wfId, id)
                 .orElseThrow(() -> new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND",
                         "Workflow execution not found"));
-        RuntimeGraphSpecExecutionCancellation active = activeCancellations.remove(id);
-        if (active != null) {
-            active.cancel();
+        if ("RUNNING".equals(prev.status())) {
+            var workflow = workflowMapper.selectById(wfId);
+            prev = requestStop(workflow == null ? null : workflow.getProjectId(), scope, prev);
         }
-        if ("COMPLETED".equals(prev.status()) || "FAILED".equals(prev.status()) || "CANCELLED".equals(prev.status())) {
-            return RuntimeProjectWorkflowExecutionSupport.withResolvedProjectCode(workflowMapper, prev, wfId);
+        return RuntimeProjectWorkflowExecutionSupport.withResolvedProjectCode(workflowMapper, prev, wfId);
+    }
+
+    private ExecutionView requestStop(Long projectId, String scope, ExecutionView prev) {
+        ExecutionView requested = executionStore.requestCancellation(projectId, scope, prev);
+        if ("CANCELLING".equals(requested.status())) {
+            var active = activeCancellations.get(prev.executionId());
+            if (active != null) active.cancel();
         }
-        RuntimeWorkflowDefinitionEntity wf = workflowMapper.selectById(wfId);
-        Long projectId = wf == null ? null : wf.getProjectId();
-        String projectCode = wf == null ? prev.projectCode() : wf.getProjectCode();
-        ExecutionView cancelled = new ExecutionView(
-                prev.executionId(), prev.traceId(), projectCode, prev.workflowId(), prev.workflowCode(),
-                prev.versionId(), "CANCELLED", false, false, "RUNTIME_GRAPH_CANCELLED",
-                null, null, prev.nodeId(), prev.nodeType(), null, null,
-                "Workflow execution cancelled", prev.startedAt(), Instant.now().toString(),
-                prev.idempotencyKey(), prev.businessKey());
-        executionStore.save(projectId, scope, cancelled, null, null);
-        RuntimeProjectWorkflowRunTraceRecorder.finishCancelledRunTrace(
-                rootSpans, runLifecycleService, cancelled, "WORKFLOW_EXTERNAL_API");
-        dispatchWebhook(id, callbackConfigs.get(id), cancelled);
-        return cancelled;
+        return requested;
     }
 
     public List<ExecutionView> listByBusinessKey(String projectCode, String businessKey, int limit) {
@@ -700,6 +680,11 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         String code = requireProjectCode(projectCode);
         String id = requireExecutionId(executionId);
         ExecutionView tracked = executionStore.findById(code, id).orElse(null);
+        if (tracked != null && ("CANCELLED".equals(tracked.status()) || "CANCELLING".equals(tracked.status())
+                || "RUNNING".equals(tracked.status()))) {
+            throw new ExecutionException(409, "WORKFLOW_EXECUTION_NOT_WAITING",
+                    "Workflow execution cannot accept an interaction in its current state");
+        }
         RuntimeWorkflowCheckpointService currentCp = this.checkpointService;
         if (tracked != null && "WORKFLOW_BREAKPOINT_PAUSED".equals(tracked.code()) && currentCp != null) {
             String act = request == null || !StringUtils.hasText(request.action())
@@ -788,7 +773,13 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
             }
         }
         Map<String, Object> otlp = otelTraceExporter.buildOtlpTrace(updated, null);
-        executionStore.save(projectId, code, updated, null, otelTraceExporter.serializeOtlpTrace(otlp));
+        String traceJson = otelTraceExporter.serializeOtlpTrace(otlp);
+        if (tracked == null) {
+            executionStore.save(projectId, code, updated, null, traceJson);
+        } else if (!executionStore.transition(projectId, code, "WAITING_INPUT", updated, traceJson)) {
+            throw new ExecutionException(409, "WORKFLOW_EXECUTION_NOT_WAITING",
+                    "Workflow execution changed while resuming");
+        }
         RuntimeProjectWorkflowRunTraceRecorder.finishResumedRunTrace(
                 objectMapper, rootSpans, runLifecycleService, updated, resumed);
         otelTraceExporter.exportAsyncIfConfigured(otlp);
@@ -800,9 +791,20 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         String code = requireProjectCode(projectCode);
         String id = requireExecutionId(executionId);
         ExecutionView prev = executionStore.findById(code, id).orElse(null);
-        RuntimeGraphSpecExecutionCancellation active = activeCancellations.remove(id);
-        if (active != null) {
-            active.cancel();
+        // Verify ownership before touching local cancellation tokens. A peer can only request
+        // cancellation. The worker acknowledges it after any in-flight attempt returns.
+        if (prev != null && "RUNNING".equals(prev.status())) {
+            prev = requestStop(projectId, code, prev);
+        }
+        if (prev != null && !"WAITING_INPUT".equals(prev.status())) return prev;
+        if (prev != null && "WORKFLOW_BREAKPOINT_PAUSED".equals(prev.code())) {
+            var cancelled = requestStop(projectId, code, prev);
+            if ("CANCELLED".equals(cancelled.status())) {
+                RuntimeProjectWorkflowRunTraceRecorder.finishCancelledRunTrace(
+                        rootSpans, runLifecycleService, cancelled, "PROJECT_WORKFLOW_API");
+                dispatchWebhook(id, callbackConfigs.get(id), cancelled);
+            }
+            return cancelled;
         }
         String interactionId = prev == null ? null : prev.interactionId();
         if (!StringUtils.hasText(interactionId)) {
@@ -818,20 +820,8 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         if (prev == null) {
             throw new ExecutionException(404, "WORKFLOW_EXECUTION_NOT_FOUND", "Workflow execution not found");
         }
-        if ("COMPLETED".equals(prev.status()) || "FAILED".equals(prev.status()) || "CANCELLED".equals(prev.status())) {
-            return prev;
-        }
-        ExecutionView cancelled = new ExecutionView(
-                prev.executionId(), prev.traceId(), prev.projectCode(), prev.workflowId(), prev.workflowCode(),
-                prev.versionId(), "CANCELLED", false, false, "RUNTIME_GRAPH_CANCELLED",
-                null, null, prev.nodeId(), prev.nodeType(), null, null,
-                "Workflow execution cancelled", prev.startedAt(), Instant.now().toString(),
-                prev.idempotencyKey(), prev.businessKey());
-        executionStore.save(projectId, code, cancelled, null, null);
-        RuntimeProjectWorkflowRunTraceRecorder.finishCancelledRunTrace(
-                rootSpans, runLifecycleService, cancelled, "PROJECT_WORKFLOW_API");
-        dispatchWebhook(id, callbackConfigs.get(id), cancelled);
-        return cancelled;
+        throw new ExecutionException(409, "WORKFLOW_EXECUTION_NOT_WAITING",
+                "Workflow execution has no waiting interaction to cancel");
     }
 
     private ExecutionView executeAndPersist(String executionId,
@@ -880,8 +870,9 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         }
 
         RunTraceHandle runTrace = RuntimeProjectWorkflowRunTraceRecorder.beginRunTrace(
-                objectMapper, rootSpans, runLifecycleService, traceId, executionId, target, identity, inputMap, businessKey);
-        RuntimeWorkflowCheckpointService currentCp = this.checkpointService;
+                objectMapper, rootSpans, runLifecycleService, traceId, executionId, target, identity,
+                identity.isPersonal() ? Map.of() : inputMap, businessKey);
+        RuntimeWorkflowCheckpointService currentCp = identity.isPersonal() ? null : this.checkpointService;
         RuntimeStepExecutionObserver stepObserver = currentCp != null
                 && identity.source() != WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API
                 ? currentCp.createObserver(
@@ -892,16 +883,22 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
         RuntimeGraphSpecExecutionResult result;
         try {
             result = graphSpecExecutor.execute(
-                    target.snapshot().graphSpecJson(), inputMap, sink, cancellation, identity,
+                    target.snapshot().graphSpecJson(), inputMap, sink, cancellation, identity.forWorkflow(target.workflowId()),
                     com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext.none(), stepObserver);
         } catch (RuntimeException ex) {
             RuntimeProjectWorkflowRunTraceRecorder.finishRunTraceFailure(
-                    rootSpans, runLifecycleService, runTrace, "WORKFLOW_EXECUTION_FAILED", ex.getMessage());
+                    rootSpans, runLifecycleService, runTrace, "WORKFLOW_EXECUTION_FAILED", identity.isPersonal() ? "个人应用执行失败" : ex.getMessage());
             throw ex;
         }
 
         ExecutionView view;
-        if (result == null) {
+        if (cancellation.stopBeforeDispatch() || (result != null && "RUNTIME_GRAPH_CANCELLED".equals(result.code()))) {
+            view = new ExecutionView(
+                    executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
+                    target.versionId(), "CANCELLED", false, false, "RUNTIME_GRAPH_CANCELLED",
+                    null, null, result == null ? null : result.nodeId(), result == null ? null : result.nodeType(), null, null,
+                    "Workflow execution cancelled", startedAt, Instant.now().toString(), idempotencyKey, businessKey);
+        } else if (result == null) {
             view = new ExecutionView(
                     executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
                     target.versionId(), "FAILED", false, false, "WORKFLOW_EXECUTION_EMPTY",
@@ -919,12 +916,14 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                     startedAt, Instant.now().toString(), idempotencyKey, businessKey,
                     waitingConvId, null);
         } else if (result.isWaitingUser()) {
-            if (identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API) {
+            boolean personal = identity.independentWorkflow() && identity.source() == WorkflowExecutionIdentity.Source.AGENT;
+            if (personal || identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API) {
                 view = new ExecutionView(
                         executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
-                        target.versionId(), "FAILED", false, false, "WORKFLOW_EXTERNAL_API_INTERACTION_UNSUPPORTED",
+                        target.versionId(), "FAILED", false, false, personal
+                                ? "PERSONAL_APP_INTERACTION_UNSUPPORTED" : "WORKFLOW_EXTERNAL_API_INTERACTION_UNSUPPORTED",
                         null, null, result.nodeId(), result.nodeType(), null, null,
-                        "外部 API 调用不支持人工交互/审批挂起", startedAt, Instant.now().toString(),
+                        personal ? "个人应用同步运行不支持挂起" : "外部 API 调用不支持人工交互/审批挂起", startedAt, Instant.now().toString(),
                         idempotencyKey, businessKey);
             } else {
                 String interactionId = StringUtils.hasText(result.interactionId())
@@ -972,12 +971,6 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                         startedAt, Instant.now().toString(), idempotencyKey, businessKey,
                         waitingConvId, waitingConvVars);
             }
-        } else if ("RUNTIME_GRAPH_CANCELLED".equals(result.code()) || cancellation.isCancelled()) {
-            view = new ExecutionView(
-                    executionId, traceId, target.projectCode(), target.workflowId(), target.workflowCode(),
-                    target.versionId(), "CANCELLED", false, false, "RUNTIME_GRAPH_CANCELLED",
-                    null, null, result.nodeId(), result.nodeType(), null, null,
-                    "Workflow execution cancelled", startedAt, Instant.now().toString(), idempotencyKey, businessKey);
         } else if (result.success()) {
             Object structuredOutput = result.metadata() == null ? null : result.metadata().get("structuredOutput");
             String resolvedConvId = activeConversation == null ? null : activeConversation.conversationId();
@@ -1003,9 +996,23 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
                     null, null, result.nodeId(), result.nodeType(),
                     null, null, result.answer(), startedAt, Instant.now().toString(), idempotencyKey, businessKey);
         }
+        if (identity.isPersonal()) {
+            // Keep the run status, never a replayable copy of an employee's answer or node data.
+            var audit = new ExecutionView(executionId, traceId, null, target.workflowId(), target.workflowCode(),
+                    target.versionId(), view.status(), view.success(), false, view.code(), null, null,
+                    view.nodeId(), view.nodeType(), null, null, null, startedAt, view.updatedAt(), null, null);
+            executionStore.save(null, storageScope, audit, fingerprint, null);
+            RuntimeProjectWorkflowRunTraceRecorder.finishRunTrace(
+                    objectMapper, rootSpans, null, runLifecycleService, runTrace, audit, null);
+            return view;
+        }
         Map<String, Object> otlp = otelTraceExporter.buildOtlpTrace(view, result);
-        executionStore.save(target.projectId(), storageScope, view, fingerprint,
-                otelTraceExporter.serializeOtlpTrace(otlp));
+        var saved = executionStore.finishRunning(target.projectId(), storageScope, view,
+                otelTraceExporter.serializeOtlpTrace(otlp), interactionSessionService);
+        if (saved != view) {
+            view = saved;
+            otlp = otelTraceExporter.buildOtlpTrace(view, null);
+        }
         RuntimeProjectWorkflowRunTraceRecorder.finishRunTrace(
                 objectMapper, rootSpans, traceEvidence, runLifecycleService, runTrace, view, result);
         otelTraceExporter.exportAsyncIfConfigured(otlp);
@@ -1047,8 +1054,12 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
     private ExecutionView claimOrResolveIdempotent(ResolvedTarget target,
                                                    String storageScope,
                                                    String fingerprint,
-                                                   String idempotencyKey,
                                                    ExecutionView initialView) {
+        String idempotencyKey = initialView.idempotencyKey();
+        if (idempotencyKey == null) {
+            executionStore.save(target.projectId(), storageScope, initialView, fingerprint, null);
+            return null;
+        }
         RuntimeProjectWorkflowExecutionStore.ClaimOutcome outcome = executionStore.claimIdempotent(
                 target.projectId(), storageScope, idempotencyKey, fingerprint, initialView);
         if (outcome.conflict()) {
@@ -1059,6 +1070,13 @@ public class RuntimeProjectWorkflowExecutionService implements WorkflowExternalD
     }
 
     private String requestFingerprint(ResolvedTarget target, RunRequest request) {
+        if (StringUtils.hasText(request.conversationId())) {
+            try {
+                RuntimeWorkflowConversationService.validateId(request.conversationId().trim());
+            } catch (IllegalArgumentException invalid) {
+                throw new ExecutionException(400, "CONVERSATION_ID_INVALID", invalid.getMessage());
+            }
+        }
         return RuntimeProjectWorkflowExecutionSupport.requestFingerprint(objectMapper, target, request);
     }
 

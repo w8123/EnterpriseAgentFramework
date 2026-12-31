@@ -65,7 +65,7 @@ export function useWorkflowStudioPersistence({
   let activeSaveWorkflowId: string | null = null
 
   function stateWorkflowId(state: WorkflowWorkingCopyState | null) {
-    return state?.workflowId || state?.id || ''
+    return state?.workflowId || ''
   }
 
   function syncWorkflowMetaFromStudio(state: WorkflowWorkingCopyState | null) {
@@ -165,8 +165,8 @@ export function useWorkflowStudioPersistence({
       if (!isCurrentSave()) return null
       const graph = normalizeJson(graphSpecJson.value, 'GraphSpec')
       const canvas = normalizeJson(canvasJson.value || '{}', 'Canvas')
-      const baseRevision = baseStudio.revision || baseStudio.updatedAt
-      if (!baseRevision?.trim()) {
+      const baseRevision = baseStudio.revision?.trim()
+      if (!baseRevision) {
         ElMessage.error('未能读取草稿版本，请保留编辑内容并重新加载')
         return null
       }
@@ -194,7 +194,7 @@ export function useWorkflowStudioPersistence({
       const savedState = canonicalizeWorkingCopyState({
         ...baseStudio,
         ...data,
-        workflowId: data.workflowId || data.id || requestedWorkflowId,
+        workflowId: data.workflowId,
         graphSpecJson: data.graphSpecJson || graph,
         canvasJson: data.canvasJson ?? canvas,
         workflowKind: data.workflowKind || baseStudio.workflowKind || 'GENERAL',
@@ -202,7 +202,7 @@ export function useWorkflowStudioPersistence({
         definitionAuthority: data.definitionAuthority || baseStudio.definitionAuthority || 'USER',
         creationChannel: data.creationChannel || baseStudio.creationChannel || 'STUDIO',
         status: data.status || baseStudio.status || 'DRAFT',
-        revision: data.revision || data.updatedAt || baseStudio.revision || null,
+        revision: data.revision,
         hasUnpublishedChanges: data.hasUnpublishedChanges ?? true,
       }, requestedWorkflowId)
       if (editGeneration.value !== savedEditGeneration) {
@@ -254,11 +254,14 @@ export function useWorkflowStudioPersistence({
 
   function canonicalizeWorkingCopyState(
     state: WorkflowWorkingCopyState,
-    fallbackWorkflowId: string,
+    requestedWorkflowId: string,
   ): WorkflowWorkingCopyState {
+    if (state?.workflowId !== requestedWorkflowId || !state.revision?.trim()) {
+      throw new Error('工作副本标识或修订信息无效，请重新加载')
+    }
     const canonical: WorkflowWorkingCopyState = {
       ...state,
-      workflowId: state.workflowId || state.id || fallbackWorkflowId,
+      revision: state.revision.trim(),
       workflowKind: state.workflowKind || 'GENERAL',
       executionEngine: state.executionEngine || 'GRAPH_SPEC',
       definitionAuthority: workflowDefinitionAuthority(state),

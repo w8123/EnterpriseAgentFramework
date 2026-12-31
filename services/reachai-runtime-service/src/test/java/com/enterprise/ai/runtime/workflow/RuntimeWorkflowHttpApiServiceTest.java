@@ -1,6 +1,7 @@
 package com.enterprise.ai.runtime.workflow;
 
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
+import com.enterprise.ai.runtime.execution.http.HttpApiBusinessError;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
@@ -113,7 +114,8 @@ class RuntimeWorkflowHttpApiServiceTest {
                         "GET", "/orders/{orderId}", sourceConfirmed.get(), sourceStatus.get(), null,
                         candidateHash.get(), HASH,
                         SOURCE_REVISION, ((com.fasterxml.jackson.databind.node.ObjectNode) accepted.deepCopy())
-                        .put("sideEffect", sideEffect.get()), true, null);
+                        .put("sideEffect", sideEffect.get()), "READ_ONLY".equals(sideEffect.get()),
+                    "READ_ONLY".equals(sideEffect.get()) ? null : "not a read", true, null);
         });
         RuntimeHttpApiConnectionService connections = mock(RuntimeHttpApiConnectionService.class);
         String origin = "http://127.0.0.1:" + upstream.getAddress().getPort();
@@ -121,11 +123,15 @@ class RuntimeWorkflowHttpApiServiceTest {
                 reference, 41L, "orders", "dev", origin,
                 credentialRevision.get() == null ? "NONE" : "API_KEY_HEADER",
                 credentialRevision.get() == null ? null : "cred-1", null, credentialRevision.get(),
-                connectionRevision.get(), connectionStatus.get(), null, origin + "/orders/{orderId}"));
+                RuntimeHttpApiConnectionService.effectiveRevision(connectionRevision.get(), true),
+                connectionStatus.get(), null, origin + "/orders/{orderId}",
+                null, true, "OVERRIDE", false, true, connectionRevision.get(), null));
         when(connections.snapshot(any())).thenAnswer(call ->
                 new RuntimeHttpApiConnectionService.ConnectionSnapshot(41L, "orders", "dev", origin,
                         credentialRevision.get() == null ? "NONE" : "API_KEY_HEADER",
-                        credentialRevision.get() == null ? null : "cred-1", connectionRevision.get()));
+                        credentialRevision.get() == null ? null : "cred-1",
+                        RuntimeHttpApiConnectionService.effectiveRevision(connectionRevision.get(), true),
+                        "OVERRIDE", connectionRevision.get()));
         when(connections.selectedCredential(any(), any(), any())).thenAnswer(call -> {
             if (credentialDisabled.get()) throw new IllegalArgumentException("HTTP_API_CREDENTIAL_DISABLED");
             return credentialRevision.get() == null ? null : new RuntimeWorkflowCredentialRuntime(
@@ -143,7 +149,7 @@ class RuntimeWorkflowHttpApiServiceTest {
                 db.mapper(RuntimeWorkflowHttpApiPinMapper.class), http, json);
         contractPins = new RuntimeCapabilityContractPins(owner, json, projection);
         executor = new RuntimeGraphSpecExecutor(json, mock(RuntimeModelServiceClient.class), owner,
-                mock(RuntimeControlCatalogClient.class), null, http, null, projection);
+                mock(RuntimeControlCatalogClient.class), null, http, projection);
     }
 
     @AfterEach
@@ -385,14 +391,19 @@ class RuntimeWorkflowHttpApiServiceTest {
 
     @Test
     void recognizesBusinessFailuresInsideHttp200() {
-        assertEquals("未登录！", RuntimeWorkflowHttpApiService.businessError(Map.of("resultCode", 419, "message", "未登录！")));
-        assertEquals("参数错误", RuntimeWorkflowHttpApiService.businessError(Map.of("success", false, "msg", "参数错误",
+        assertEquals("未登录！", HttpApiBusinessError.detect(json, Map.of("resultCode", 419, "message", "未登录！")));
+        assertEquals("参数错误", HttpApiBusinessError.detect(json, Map.of("success", false, "msg", "参数错误",
                 "data", Map.of())));
-        assertEquals("业务系统返回了失败结果", RuntimeWorkflowHttpApiService.businessError(Map.of("code", "500")));
-        assertNull(RuntimeWorkflowHttpApiService.businessError(Map.of("code", 0, "data", List.of())));
-        assertNull(RuntimeWorkflowHttpApiService.businessError(Map.of("code", 500, "data", Map.of("total", 0))));
-        assertNull(RuntimeWorkflowHttpApiService.businessError(List.of(1, 2)));
-        assertNull(RuntimeWorkflowHttpApiService.businessError(Map.of("code", 200, "msg", "ok")));
+        assertEquals("业务系统返回了失败结果", HttpApiBusinessError.detect(json, Map.of("code", "500")));
+        assertNull(HttpApiBusinessError.detect(json, Map.of("code", 0, "data", List.of())));
+        assertNull(HttpApiBusinessError.detect(json, Map.of("code", 500, "data", Map.of("total", 0))));
+        assertNull(HttpApiBusinessError.detect(json, List.of(1, 2)));
+        assertEquals("拒绝", HttpApiBusinessError.detect(json,
+                json.valueToTree(Map.of("success", false, "message", "拒绝"))));
+        assertNull(HttpApiBusinessError.detect(json, json.valueToTree(Map.of("id", 42, "status", 500))));
+        assertEquals("业务系统返回了失败结果",
+                HttpApiBusinessError.detect(json, json.valueToTree(Map.of("id", 42, "code", 500))));
+        assertNull(HttpApiBusinessError.detect(json, Map.of("code", 200, "msg", "ok")));
     }
 
     @Test

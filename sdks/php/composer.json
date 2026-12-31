@@ -2,7 +2,7 @@
     "name": "reachai/php-sdk",
     "description": "ReachAI business-system integration for PHP (native PHP, Laravel, ThinkPHP)",
     "type": "library",
-    "version": "1.1.0",
+    "version": "2.0.0",
     "license": "MIT",
     "keywords": ["reachai", "ai", "agent", "laravel", "thinkphp"],
     "require": {

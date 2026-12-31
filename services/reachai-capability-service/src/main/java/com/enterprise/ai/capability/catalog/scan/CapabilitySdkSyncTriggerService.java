@@ -26,9 +26,12 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.client.ResourceAccessException;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 
 @Service
@@ -47,15 +50,54 @@ public class CapabilitySdkSyncTriggerService {
         if (project == null) {
             throw new IllegalArgumentException("Scan project does not exist: " + projectId);
         }
-        CapabilitySdkCallbackTarget target = CapabilitySdkCallbackTarget.resolve(project, instanceMapper);
-        ProjectInstanceEntity instance = target.instance();
-        if (instance == null) {
+        List<CapabilitySdkCallbackTarget> targets = CapabilitySdkCallbackTarget.resolveAll(project, instanceMapper);
+        if (targets.isEmpty()) {
             throw new IllegalStateException("No online SDK instance found for project: " + project.getProjectCode());
         }
         RegistryCredentialEntity credential = registrySecurityService
                 .findPrimaryActiveCredential(project.getProjectCode())
                 .orElseThrow(() -> new IllegalStateException(
                         "No active SDK registry credential found for project: " + project.getProjectCode()));
+        CapabilitySdkCallbackTarget first = targets.get(0);
+        // Each callback lease encloses the documented 120s SDK lease.
+        RestTemplate restTemplate = restTemplateBuilder.connectTimeout(Duration.ofSeconds(5))
+                .readTimeout(Duration.ofSeconds(125)).build();
+        if (targets.size() == 1) {
+            VerifiedCallback initial = invoke(project, credential, first, restTemplate);
+            return new SdkSyncTriggerResponse(project.getId(), project.getProjectCode(), first.instance().getInstanceId(),
+                    first.url(), initial.capabilityCount(), initial.body());
+        }
+
+        List<Map<String, Object>> serviceResults = new ArrayList<>(targets.size());
+        int totalCapabilities = 0;
+        int totalHttpApis = 0;
+        for (CapabilitySdkCallbackTarget target : targets) {
+            VerifiedCallback result = invoke(project, credential, target, restTemplate);
+            totalCapabilities += result.capabilityCount();
+            totalHttpApis += result.httpApiCount();
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("serviceCode", target.serviceCode());
+            entry.put("instanceId", target.instance().getInstanceId());
+            entry.put("targetUrl", target.url());
+            entry.put("capabilityCount", result.capabilityCount());
+            entry.put("httpApiCount", result.httpApiCount());
+            entry.put("response", result.body());
+            serviceResults.add(entry);
+        }
+        Map<String, Object> aggregated = new LinkedHashMap<>();
+        aggregated.put("capabilityCount", totalCapabilities);
+        aggregated.put("httpApiCount", totalHttpApis);
+        aggregated.put("serviceCount", targets.size());
+        aggregated.put("services", serviceResults);
+        return new SdkSyncTriggerResponse(project.getId(), project.getProjectCode(), null, null,
+                totalCapabilities, aggregated);
+    }
+
+    private record VerifiedCallback(Map<String, Object> body, int capabilityCount, int httpApiCount) { }
+
+    private VerifiedCallback invoke(ScanProjectEntity project, RegistryCredentialEntity credential,
+                                    CapabilitySdkCallbackTarget target, RestTemplate restTemplate) {
+        ProjectInstanceEntity instance = target.instance();
         String targetUrl = target.url();
         if (targetUrl == null) throw new IllegalStateException("SDK instance baseUrl is empty for project: " + project.getProjectCode());
         Map<String, Object> requestBody = new LinkedHashMap<>();
@@ -65,27 +107,35 @@ public class CapabilitySdkSyncTriggerService {
         HttpEntity<Map<String, Object>> request = new HttpEntity<>(requestBody,
                 signedHeaders(project, credential, targetUrl));
         try {
-            // SDK intake can commit a large inventory after its original 60 second lease expires.
-            // This callback lease encloses the documented 120s SDK lease; Control retains 135s.
-            RestTemplate restTemplate = restTemplateBuilder.connectTimeout(Duration.ofSeconds(5))
-                    .readTimeout(Duration.ofSeconds(125)).build();
+            LocalDateTime startedAt = LocalDateTime.now().withNano(0); // last_seen_at is stored to seconds
+            ResponseEntity<?> response = restTemplate.exchange(targetUrl, HttpMethod.POST, request, Map.class);
             @SuppressWarnings("unchecked")
-            ResponseEntity<Map> response = restTemplate.exchange(targetUrl, HttpMethod.POST, request, Map.class);
             Map<String, Object> body = response.getBody() == null
                     ? Map.of()
                     : new LinkedHashMap<>((Map<String, Object>) response.getBody());
-            Map<String, Object> verified = verifiedResponse(body, project, instance, targetUrl);
-            syncLogMapper.recordVerifiedCallback(project.getId(), project.getProjectCode(), targetUrl, instance.getInstanceId());
-            return new SdkSyncTriggerResponse(
-                    project.getId(),
-                    project.getProjectCode(),
-                    instance.getInstanceId(),
-                    targetUrl,
-                    intValue(verified.get("capabilityCount")),
-                    body);
+            CallbackReceipt verified = verifiedResponse(body, project, instance, targetUrl);
+            String language = CapabilitySdkCallbackTarget.languageHint(instance, RESPONSE_JSON);
+            // A callback response alone cannot bind SDK language to a successful platform-side intake.
+            boolean bound = StringUtils.hasText(language) && CapabilityProjectInstanceOnlineSupport.isOnline(instance)
+                    && verified.syncId().equals(syncLogMapper.observedSnapshot(project.getId(), project.getProjectCode(),
+                    verified.syncId(), verified.methods(), startedAt));
+            syncLogMapper.recordVerifiedCallback(project.getId(), project.getProjectCode(), targetUrl,
+                    instance.getInstanceId(), bound ? language : null, bound ? verified.syncId() : null);
+            return new VerifiedCallback(body, verified.methods(), verified.httpApis());
         } catch (RestClientResponseException ex) {
             throw downstreamHttpFailure(targetUrl, ex);
         } catch (ResourceAccessException ex) {
+            Throwable cause = ex.getMostSpecificCause();
+            if (cause instanceof java.net.SocketTimeoutException
+                    || cause instanceof java.net.http.HttpTimeoutException
+                    || cause instanceof java.util.concurrent.TimeoutException) {
+                throw syncRequestFailure(
+                        "SDK_SYNC_TIMEOUT",
+                        targetUrl,
+                        "等待业务系统同步回执超时，当前无法确认同步结果。请先核对实例心跳、最近的能力快照和变更记录，"
+                                + "再决定是否重新同步。大批量同步时请检查服务处理耗时和网关超时设置。",
+                        ex);
+            }
             throw syncRequestFailure(
                     "SDK_SYNC_TARGET_UNREACHABLE",
                     targetUrl,
@@ -102,8 +152,10 @@ public class CapabilitySdkSyncTriggerService {
         }
     }
 
+    private record CallbackReceipt(String syncId, int methods, int httpApis) { }
+
     /** HTTP 200 alone cannot prove that the business callback reached the Starter and Registry. */
-    private Map<String, Object> verifiedResponse(Map<String, Object> body, ScanProjectEntity project,
+    private CallbackReceipt verifiedResponse(Map<String, Object> body, ScanProjectEntity project,
                                                   ProjectInstanceEntity instance, String targetUrl) {
         JsonNode root = RESPONSE_JSON.valueToTree(body);
         if (explicitFailure(root)) {
@@ -115,7 +167,7 @@ public class CapabilitySdkSyncTriggerService {
         if (!nativeResponse.isObject() || explicitFailure(nativeResponse)
                 || !instance.getInstanceId().equals(nativeResponse.path("instanceId").asText())
                 || !nonNegativeCount(nativeResponse.get("capabilityCount"))
-                || nativeResponse.has("httpApiCount") && !nonNegativeCount(nativeResponse.get("httpApiCount"))
+                || !nonNegativeCount(nativeResponse.get("httpApiCount"))
                 || !nativeResponse.path("registryResponse").isTextual()) throw invalidResponse(targetUrl);
         JsonNode receipt;
         try {
@@ -125,23 +177,24 @@ public class CapabilitySdkSyncTriggerService {
             throw invalidResponse(targetUrl);
         }
         int methods = nativeResponse.path("capabilityCount").intValue();
-        int httpApis = nativeResponse.path("httpApiCount").asInt(0);
+        int httpApis = nativeResponse.path("httpApiCount").intValue();
         if (receipt == null || !receipt.isObject() || explicitFailure(receipt)
-                || !StringUtils.hasText(receipt.path("syncId").asText())
+                || !receipt.path("syncId").isTextual() || !StringUtils.hasText(receipt.path("syncId").asText())
+                || receipt.path("syncId").asText().length() > 64
                 || !receipt.path("projectId").isIntegralNumber()
                 || receipt.path("projectId").longValue() != project.getId()
                 || !project.getProjectCode().equals(receipt.path("projectCode").asText())
                 || !nonNegativeCount(receipt.get("received")) || receipt.path("received").intValue() != methods) {
             throw invalidResponse(targetUrl);
         }
-        if (httpApis > 0 && (!receipt.path("httpApis").path("supported").asBoolean(false)
-                || !nonNegativeCount(receipt.path("httpApis").get("received"))
-                || !nonNegativeCount(receipt.path("httpApis").get("observed"))
-                || receipt.path("httpApis").path("received").intValue() != httpApis
-                || receipt.path("httpApis").path("observed").intValue() != httpApis)) throw invalidResponse(targetUrl);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> verified = RESPONSE_JSON.convertValue(nativeResponse, Map.class);
-        return verified;
+        JsonNode inventory = receipt.path("httpApis");
+        if (!inventory.path("supported").isBoolean()
+                || httpApis > 0 && !inventory.path("supported").booleanValue()
+                || !nonNegativeCount(inventory.get("received"))
+                || !nonNegativeCount(inventory.get("observed"))
+                || inventory.path("received").intValue() != httpApis
+                || inventory.path("observed").intValue() != httpApis) throw invalidResponse(targetUrl);
+        return new CallbackReceipt(receipt.path("syncId").textValue(), methods, httpApis);
     }
 
     private boolean nonNegativeCount(JsonNode value) {
@@ -164,6 +217,11 @@ public class CapabilitySdkSyncTriggerService {
     private SdkSyncRequestException downstreamHttpFailure(String targetUrl,
                                                           RestClientResponseException ex) {
         int status = ex.getStatusCode().value();
+        if (status == 409 && ex.getResponseHeaders() != null
+                && "SDK_SCAN_DISABLED".equals(ex.getResponseHeaders().getFirst("X-ReachAI-Registry-Error"))) {
+            return syncRequestFailure("SDK_SCAN_DISABLED", targetUrl,
+                    "业务服务已关闭扫描或未配置扫描器，未上报清单。请检查 reachai.capability.scan-beans 和 Starter 配置。", ex);
+        }
         if (status == 401 || status == 403) {
             return syncRequestFailure(
                     "SDK_SYNC_AUTH_REJECTED",
@@ -202,7 +260,6 @@ public class CapabilitySdkSyncTriggerService {
         ReachAiSignatureHeaders signatureHeaders = ReachAiSigner.sign(ReachAiClientConfig.builder()
                 .endpoint(targetUrl)
                 .projectCode(project.getProjectCode())
-                .projectName(project.getName())
                 .appKey(credential.getAppKey())
                 .appSecret(credential.getAppSecret())
                 .build());
@@ -210,20 +267,6 @@ public class CapabilitySdkSyncTriggerService {
         headers.setContentType(MediaType.APPLICATION_JSON);
         signatureHeaders.toHttpHeaders().forEach(headers::set);
         return headers;
-    }
-
-    private int intValue(Object value) {
-        if (value instanceof Number number) {
-            return number.intValue();
-        }
-        if (value instanceof String text && StringUtils.hasText(text)) {
-            try {
-                return Integer.parseInt(text.trim());
-            } catch (NumberFormatException ignored) {
-                return 0;
-            }
-        }
-        return 0;
     }
 
     public record SdkSyncTriggerResponse(

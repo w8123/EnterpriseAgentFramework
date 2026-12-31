@@ -2,10 +2,6 @@ package com.enterprise.ai.runtime.execution.kernel;
 
 import com.enterprise.ai.runtime.memory.RuntimeSessionMemoryService;
 import com.enterprise.ai.agent.graph.GraphSpec;
-import com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory;
-import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
-import com.enterprise.ai.common.capability.CapabilityInvocationResponse;
-import com.enterprise.ai.common.capability.CapabilityInvocationStatus;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContext;
 import com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver;
@@ -22,6 +18,7 @@ import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionCancellation
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionEventSink;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutor;
+import com.enterprise.ai.runtime.client.capability.CapabilityResponses;
 import com.enterprise.ai.runtime.execution.RuntimeHttpApiToolExecutionPort;
 import com.enterprise.ai.runtime.execution.RuntimeWorkflowInteractionSessionService;
 import com.enterprise.ai.runtime.execution.checkpoint.WorkflowCheckpointCodec;
@@ -143,12 +140,11 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                                         "name", "items",
                                         "type", "array",
                                         "required", true,
-                                        "items", Map.of(
-                                                "type", "object",
-                                                "properties", List.of(
+                                        "itemType", "object",
+                                        "itemProperties", List.of(
                                                         Map.of("name", "sku", "type", "string", "required", true),
                                                         Map.of("name", "qty", "type", "integer", "required", true),
-                                                        Map.of("name", "price", "type", "number", "required", true)))))));
+                                                        Map.of("name", "price", "type", "number", "required", true))))));
 
         String graphJson = mapper.writeValueAsString(Map.of(
                 "schemaVersion", 2,
@@ -160,7 +156,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                         "retry", Map.of("enabled", true, "maxAttempts", 5, "backoffMs", 0),
                         "config", Map.of(
                                 "modelInstanceId", "m-1",
-                                "userPrompt", "抽取订单明细",
+                                "messages", java.util.List.of(Map.of("role", "user", "content", "抽取订单明细")),
                                 "publicUserOutput", true,
                                 "structuredOutput", true,
                                 "strictJsonSchema", true,
@@ -174,7 +170,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         assertFalse(failed.success());
         assertEquals("RUNTIME_GRAPH_LLM_STRUCTURED_OUTPUT_INVALID", failed.code());
         assertTrue(failed.answer().contains("order.items[0].injectedFlag"), failed::answer);
-        assertEquals(1, failed.metadata().get("attemptCount"),
+        assertEquals(1, failed.metadata().get("attempt"),
                 "RUNTIME_GRAPH_LLM_STRUCTURED_OUTPUT_INVALID must be classified non-retryable by RuntimeNodeRetryPolicy");
         assertNull(failed.metadata().get("structuredOutput"));
         assertTrue(publicDeltas.isEmpty(), "Invalid JSON must NEVER be emitted to public onNodeDelta stream");
@@ -199,7 +195,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                         "type", "LLM",
                         "config", Map.of(
                                 "modelInstanceId", "m-1",
-                                "userPrompt", "return json",
+                                "messages", java.util.List.of(Map.of("role", "user", "content", "return json")),
                                 "structuredOutput", true,
                                 "schemaRepairRetries", 0,
                                 "outputSchema", nestedOutputSchema))),
@@ -228,7 +224,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
     void controlledCyclicBackEdgeEnforcesDefaultHardCeilingAndPersistsTraversalCountsAcrossCheckpoints() {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 mapper, mock(RuntimeModelServiceClient.class),
-                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
 
         // 1. Default maxTraversals (omitted -> 5) fails closed on 6th back-edge traversal
         String defaultLimitGraph = """
@@ -357,6 +353,14 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         assertEquals(42, RuntimeStateReducerSupport.applyReducer("max", 19, null, 42));
         assertEquals("non-numeric-fallback", RuntimeStateReducerSupport.applyReducer("max", 19, null, "non-numeric-fallback"));
 
+        assertFalse(RuntimeStateReducerSupport.isSupportedReducer("overwrite"));
+        var left = Map.of("branch", Map.of("left", 1), "sibling", 3);
+        var right = Map.of("branch", Map.of("right", 2));
+        assertEquals(Map.of("branch", Map.of("right", 2), "sibling", 3),
+                RuntimeStateReducerSupport.applyReducer("merge_dict", left, Map.of(), right));
+        assertEquals(Map.of("branch", Map.of("left", 1, "right", 2), "sibling", 3),
+                RuntimeStateReducerSupport.applyReducer("deep_merge", left, Map.of(), right));
+
         // deep_merge: 3-level nested map preserving sibling updates when branch carries unchanged baseline keys
         Map<String, Object> baseDict = Map.of("l1", Map.of("keep", "base", "shared", Map.of("a", 1)));
         Map<String, Object> targetAfterB1 = (Map<String, Object>) RuntimeStateReducerSupport.applyReducer(
@@ -460,7 +464,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         };
 
         RuntimeGraphSpecExecutionEngine engine = new RuntimeGraphSpecExecutionEngine(
-                mapper, mock(RuntimeModelServiceClient.class), null, null, null, null, null, httpApiPort);
+                mapper, mock(RuntimeModelServiceClient.class), null, null, null, null, httpApiPort);
 
         String dynamicCodeGraphTemplate = """
                 {
@@ -601,22 +605,10 @@ class RuntimeKernelResilienceExtremeRegressionTest {
     void supervisorMiddlewareAndHandoffBlockCrossProjectUnauthorizedInactiveCyclesAndExcessDepthEndToEnd() throws Exception {
         // Part A: SupervisorMiddlewarePipeline edge guardrails (beforeModel block, role exclusion, PII + afterModel block)
         RuntimeCapabilityCatalogClient capClient = mock(RuntimeCapabilityCatalogClient.class);
-        when(capClient.invokeTool(eq("orders.guard.blockBefore"), any())).thenReturn(
-                new CapabilityInvocationResponse(
-                        CapabilityInvocationRequest.CONTRACT_VERSION, "inv-b1",
-                        "orders.guard.blockBefore", "blockBefore", "Block Before",
-                        CapabilityInvocationStatus.SUCCEEDED, true,
-                        Map.of("blocked", true, "blockReason", "Blocked by pre-model compliance hook"),
-                        "OK", "ok", CapabilityInvocationFailureCategory.NONE,
-                        false, 1L, 1, null, Map.of()));
-        when(capClient.invokeTool(eq("orders.guard.blockAfter"), any())).thenReturn(
-                new CapabilityInvocationResponse(
-                        CapabilityInvocationRequest.CONTRACT_VERSION, "inv-a1",
-                        "orders.guard.blockAfter", "blockAfter", "Block After",
-                        CapabilityInvocationStatus.SUCCEEDED, true,
-                        Map.of("allowed", false, "reason", "Blocked by post-model audit hook"),
-                        "OK", "ok", CapabilityInvocationFailureCategory.NONE,
-                        false, 1L, 1, null, Map.of()));
+        when(capClient.invokeTool(eq("orders:guard.blockBefore"), any())).thenAnswer(CapabilityResponses.returning(
+                Map.of("blocked", true, "blockReason", "Blocked by pre-model compliance hook")));
+        when(capClient.invokeTool(eq("orders:guard.blockAfter"), any())).thenAnswer(CapabilityResponses.returning(
+                Map.of("allowed", false, "reason", "Blocked by post-model audit hook")));
 
         SupervisorMiddlewarePipeline pipeline = new SupervisorMiddlewarePipeline(mapper, capClient);
 
@@ -633,7 +625,7 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                         "redactPii", List.of("PHONE", "EMAIL", "ID_CARD", "BANK_CARD"),
                         "redactRegexes", List.of(Map.of("pattern", "ORD-\\d{6}", "replacement", "ORD-******")),
                         "blockedRegexes", List.of("(?i)drop\\s+table"),
-                        "afterModelCapability", "orders.guard.blockAfter")));
+                        "afterModelCapability", "orders:guard.blockAfter")));
         var roleSpec = pipeline.parse(RuntimeAgentConfigSnapshot.builder().id(2L).configJson(roleMwJson).build());
         WorkflowExecutionIdentity unmappedRoleUser = WorkflowExecutionIdentity.fromEmbedSession(
                 "t1", 10L, "orders", "u_intern", List.of("intern"));
@@ -666,13 +658,14 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         ReflectionTestUtils.setField(blockedAdapter, "middlewarePipeline", pipeline);
         RuntimeAgentView triageView = agentView("ag_a", 10L, "orders", "triage_a", "Triage A", true);
         RuntimeAgentConfigSnapshot blockBeforeCfg = agentConfig(10L, "ag_a", "model-triage",
-                mapper.writeValueAsString(Map.of("middleware", Map.of("beforeModelCapability", "orders.guard.blockBefore"))));
+                mapper.writeValueAsString(Map.of("middleware", Map.of("beforeModelCapability", "orders:guard.blockBefore"))));
 
         SupervisorRuntimeAdapter.SupervisorResult preBlockedResult = blockedAdapter.execute(
                 new SupervisorRuntimeAdapter.SupervisorRequest(
                         triageView, blockBeforeCfg, List.of(),
                         Map.of("message", "sensitive query", "sessionId", "sess-pre-block"),
-                        null, null, null, vipUser, List.of(), null, List.of(), List.of()));
+                        null, null, null, vipUser, List.of(), null, List.of(), List.of(),
+                null, null, null, null));
         assertFalse(preBlockedResult.success());
         assertEquals("SUPERVISOR_GUARDRAIL_BLOCKED", preBlockedResult.code());
         assertEquals("Blocked by pre-model compliance hook", preBlockedResult.answer());
@@ -761,7 +754,8 @@ class RuntimeKernelResilienceExtremeRegressionTest {
         guardAdapter.execute(new SupervisorRuntimeAdapter.SupervisorRequest(
                 agentA, guardCallerCfg, List.of(),
                 Map.of("message", "test handoff blocks", "sessionId", "sess-handoff-guard"),
-                null, null, null, vipUser, List.of(), null, List.of(), List.of()));
+                null, null, null, vipUser, List.of(), null, List.of(), List.of(),
+                null, null, null, null));
 
         assertTrue(capturedToolErrors.stream().anyMatch(s -> s.contains("AGENT_HANDOFF_CROSS_PROJECT_DENIED")),
                 () -> "Expected AGENT_HANDOFF_CROSS_PROJECT_DENIED in tool results, got: " + capturedToolErrors);
@@ -833,7 +827,8 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                                 handoffEvents.add(map.get("fromAgentId") + "->" + map.get("toAgentId") + "@d" + map.get("depth"));
                             }
                         },
-                        null, vipUser, List.of(), null, List.of(), List.of()));
+                        null, vipUser, List.of(), null, List.of(), List.of(),
+                null, null, null, null));
 
         assertTrue(chainRes.success(), () -> chainRes.code() + ": " + chainRes.answer());
         assertEquals(List.of("ag_a->ag_b@d1", "ag_b->ag_c@d2", "ag_c->ag_d@d3"), handoffEvents);
@@ -845,10 +840,9 @@ class RuntimeKernelResilienceExtremeRegressionTest {
     private AgentScopeSupervisorRuntimeAdapter newSupervisorAdapter(RuntimeModelServiceClient modelClient) {
         SupervisorExecutionTraceService traceService = mock(SupervisorExecutionTraceService.class);
         SupervisorExecutionTraceService.TraceHandle handle =
-                new SupervisorExecutionTraceService.TraceHandle("trace-ext-1", "span-ext-1", 1L, LocalDateTime.now());
-        when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
+                new SupervisorExecutionTraceService.TraceHandle("trace-ext-1", "span-ext-1", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("orders", "t1", "orders", "AGENTSCOPE"));
         when(traceService.begin(any(), any(), any(), any(), any())).thenReturn(handle);
-        when(traceService.beginOrResume(any(), any(), any(), any())).thenReturn(handle);
         when(traceService.beginOrResume(any(), any(), any(), any(), any())).thenReturn(handle);
         when(traceService.resume(any())).thenReturn(handle);
 
@@ -868,7 +862,9 @@ class RuntimeKernelResilienceExtremeRegressionTest {
                 RuntimeSessionMemoryService.transientOnly(),
                 policy,
                 traceService,
-                mapper, null, null);
+                mapper, null, null,
+            new com.enterprise.ai.runtime.supervisor.SupervisorMiddlewarePipeline(mapper, null),
+            new com.enterprise.ai.runtime.supervisor.SupervisorWorkspaceToolbox(mapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }

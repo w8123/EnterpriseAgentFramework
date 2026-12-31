@@ -13,6 +13,7 @@ const checks = [
   'scripts/architecture/check-backend-boundary-naming.mjs',
   'scripts/docs/check-documentation.mjs',
   'scripts/architecture/check-legacy-skill-contract.mjs',
+  'scripts/architecture/check-retired-paths.mjs',
   'scripts/architecture/check-ai-coding-secret-hygiene.mjs',
   'scripts/docs/check-mojibake.mjs'
 ]

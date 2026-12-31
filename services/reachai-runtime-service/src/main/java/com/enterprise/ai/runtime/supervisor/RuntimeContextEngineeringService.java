@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy;
 import com.enterprise.ai.runtime.configuration.RuntimeContextEngineeringProperties;
 
 import com.enterprise.ai.runtime.agentscope.ModelStreamFailure;
@@ -93,25 +94,9 @@ public class RuntimeContextEngineeringService {
         this.artifactService = artifactServiceProvider.getIfAvailable();
     }
 
-    /** Compatibility entry used by isolated tests that own an in-memory state store. */
-    Invocation begin(
-            String modelInstanceId,
-            RuntimeSessionMemoryKey memoryKey,
-            String traceId) {
-        return beginInternal(
-                modelInstanceId,
-                memoryKey,
-                traceId,
-                sessionMemoryService.stateStore(),
-                () -> { });
-    }
-
-    /** Production entry: all state/artifact side effects are fenced by the exact turn owner. */
-    public Invocation beginTurn(
-            String modelInstanceId,
-            RuntimeSessionMemoryKey memoryKey,
-            String traceId,
-            String turnLeaseOwner) {
+    public Invocation beginTurn(String modelInstanceId, RuntimeSessionMemoryKey memoryKey, String traceId,
+                                String turnLeaseOwner, RuntimeAgentMemoryPolicy agentPolicy, String modelBillingScope,
+                                boolean pinnedModel) {
         if (memoryKey != null && memoryKey.persistent()
                 && !StringUtils.hasText(turnLeaseOwner)) {
             throw new IllegalArgumentException(
@@ -124,7 +109,7 @@ public class RuntimeContextEngineeringService {
                 ? () -> sessionMemoryService.renewTurnLease(memoryKey, turnLeaseOwner)
                 : () -> { };
         return beginInternal(
-                modelInstanceId, memoryKey, traceId, turnStateStore, turnFence);
+                modelInstanceId, memoryKey, traceId, turnStateStore, turnFence, agentPolicy, modelBillingScope, pinnedModel);
     }
 
     private Invocation beginInternal(
@@ -132,10 +117,16 @@ public class RuntimeContextEngineeringService {
             RuntimeSessionMemoryKey memoryKey,
             String traceId,
             AgentStateStore turnStateStore,
-            Runnable turnFence) {
-        if (!properties.enabled()) {
+            Runnable turnFence,
+            RuntimeAgentMemoryPolicy agentPolicy, String modelBillingScope, boolean pinnedModel) {
+        boolean agentCompaction = agentPolicy != null
+                && agentPolicy.sessionMemoryEnabled()
+                && agentPolicy.sessionCompactionEnabled();
+        if (!properties.enabled() && !agentCompaction) {
             return Invocation.disabled();
         }
+        boolean runProactiveCompaction = properties.compactionActive() || agentCompaction;
+        boolean runOverflowRecovery = properties.overflowRecoveryActive() || agentCompaction;
         ReachAiAgentScopeChatModel compactionModel = null;
         ReachAiCompactionMiddleware compactionMiddleware = null;
         AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -145,20 +136,24 @@ public class RuntimeContextEngineeringService {
         AtomicInteger overflowRecoveries = new AtomicInteger();
         AtomicBoolean overflowRecoveryAttempted = new AtomicBoolean(false);
 
-        if (properties.compactionActive() || properties.overflowRecoveryActive()) {
+        if (runProactiveCompaction || runOverflowRecovery) {
             compactionModel = new ReachAiAgentScopeChatModel(
                     modelInstanceId, modelClient, modelStreamClient, objectMapper, null);
+            compactionModel.bindProject(modelBillingScope);
+            if (pinnedModel) compactionModel.pinModel();
             var recorder = usageRecorder;
             if (recorder != null) {
                 compactionModel.onUsage((modelId, inTokens, outTokens) -> recorder.record(
                         traceId, com.enterprise.ai.runtime.trace.usage.RuntimeModelUsageRecorder.SOURCE_AGENT_COMPACTION, modelId, inTokens, outTokens));
             }
+            int triggerMessages = triggerMessages(properties.compactionTriggerMessages(), agentPolicy);
+            int keepMessages = Math.max(2, Math.min(properties.compactionKeepMessages(), triggerMessages - 2));
             compactionMiddleware = new ReachAiCompactionMiddleware(
                     compactionModel,
                     compactionConfig(
-                            properties.compactionTriggerMessages(),
+                            triggerMessages,
                             properties.compactionTriggerTokens(),
-                            properties.compactionKeepMessages()),
+                            keepMessages),
                     compactionConfig(1, 1, properties.emergencyKeepMessages()),
                     Duration.ofMillis(properties.compactionTimeoutMs()),
                     cancelled,
@@ -192,7 +187,16 @@ public class RuntimeContextEngineeringService {
                 hardLimitDrops,
                 overflowRecoveries,
                 overflowRecoveryAttempted,
-                offloadEligible);
+                offloadEligible,
+                runProactiveCompaction,
+                runOverflowRecovery);
+    }
+
+    static int triggerMessages(int configured, RuntimeAgentMemoryPolicy policy) {
+        if (policy == null) return configured;
+        // A four-message window must get a chance to summarize before previous turns are dropped.
+        // Keep at least one complete pair and leave the compactor a pair to summarize.
+        return Math.max(4, Math.min(configured, policy.sessionMemoryWindow() - 2));
     }
 
     private static CompactionConfig compactionConfig(
@@ -227,6 +231,8 @@ public class RuntimeContextEngineeringService {
         private final AtomicInteger overflowRecoveries;
         private final AtomicBoolean overflowRecoveryAttempted;
         private final boolean offloadEligible;
+        private final boolean proactiveCompactionActive;
+        private final boolean overflowRecoveryActive;
         private final boolean enabled;
 
         private Invocation(
@@ -244,7 +250,9 @@ public class RuntimeContextEngineeringService {
                 AtomicInteger hardLimitDrops,
                 AtomicInteger overflowRecoveries,
                 AtomicBoolean overflowRecoveryAttempted,
-                boolean offloadEligible) {
+                boolean offloadEligible,
+                boolean proactiveCompactionActive,
+                boolean overflowRecoveryActive) {
             this.properties = properties;
             this.artifactService = artifactService;
             this.memoryKey = memoryKey;
@@ -260,6 +268,8 @@ public class RuntimeContextEngineeringService {
             this.overflowRecoveries = overflowRecoveries;
             this.overflowRecoveryAttempted = overflowRecoveryAttempted;
             this.offloadEligible = offloadEligible;
+            this.proactiveCompactionActive = proactiveCompactionActive;
+            this.overflowRecoveryActive = overflowRecoveryActive;
             this.enabled = true;
         }
 
@@ -279,6 +289,8 @@ public class RuntimeContextEngineeringService {
             this.overflowRecoveries = new AtomicInteger();
             this.overflowRecoveryAttempted = new AtomicBoolean(false);
             this.offloadEligible = false;
+            this.proactiveCompactionActive = false;
+            this.overflowRecoveryActive = false;
             this.enabled = false;
         }
 
@@ -300,7 +312,7 @@ public class RuntimeContextEngineeringService {
                 toolkit.registerAgentTool(readTool());
                 builder.middleware(evictionMiddleware);
             }
-            if (properties.compactionActive() && compactionMiddleware != null) {
+            if (proactiveCompactionActive && compactionMiddleware != null) {
                 builder.middleware(compactionMiddleware);
             }
         }
@@ -312,7 +324,7 @@ public class RuntimeContextEngineeringService {
                 ReachAiAgentScopeChatModel publicModel) {
             Mono<Msg> first = agent.call(input, context);
             if (!enabled
-                    || !properties.overflowRecoveryActive()
+                    || !overflowRecoveryActive
                     || compactionMiddleware == null) {
                 return first;
             }
@@ -364,7 +376,7 @@ public class RuntimeContextEngineeringService {
 
         private Mono<Boolean> recoverStateOnce(ReActAgent agent, RuntimeContext context) {
             if (!enabled
-                    || !properties.overflowRecoveryActive()
+                    || !overflowRecoveryActive
                     || compactionMiddleware == null
                     || cancelled.get()
                     || !overflowRecoveryAttempted.compareAndSet(false, true)) {
@@ -473,14 +485,11 @@ public class RuntimeContextEngineeringService {
             int offset = integer(parameter.getInput().get("offset"), 0);
             int maxChars = integer(
                     parameter.getInput().get("maxChars"), properties.artifactReadChunkChars());
-            String agentName = parameter.getAgent() == null
-                    ? null
-                    : parameter.getAgent().getName();
             try {
                 // A stale execution must not keep reading erased session artifacts.
                 turnFence.run();
                 Optional<ArtifactChunk> chunk = artifactService.read(
-                        parameter.getRuntimeContext(), agentName, artifactRef, offset, maxChars);
+                        parameter.getRuntimeContext(), artifactRef, offset, maxChars);
                 if (chunk.isEmpty()) {
                     return ToolResultBlock.error(
                             "artifact was not found, expired, or is outside the current session scope");

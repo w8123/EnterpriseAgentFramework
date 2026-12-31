@@ -25,10 +25,10 @@ class JacksonA2aOutboundProtocolCodecTest {
     void encodesA2a10MessageAndKeepsIdempotencyStableAcrossRemoteResourceBinding() throws Exception {
         var first = codec.encodeTextMessage(
                 "tenant-a", "message-1", null, null, "Review this change",
-                "review", "INTERNAL", List.of("text/plain"), 8);
+                "review", "CONFIDENTIAL", List.of("text/plain"), 8);
         var continuation = codec.encodeTextMessage(
                 "tenant-a", "message-1", "remote-context", "remote-task",
-                "Review this change", "review", "INTERNAL", List.of("text/plain"), 8);
+                "Review this change", "review", "CONFIDENTIAL", List.of("text/plain"), 8);
 
         JsonNode body = objectMapper.readTree(first.requestBody());
         assertEquals("message-1", body.path("message").path("messageId").asText());
@@ -37,7 +37,7 @@ class JacksonA2aOutboundProtocolCodecTest {
                 .path("mediaType").asText());
         assertEquals("review", body.path("metadata")
                 .path("reachai.a2a.protocolSkillId").asText());
-        assertEquals("INTERNAL", body.path("metadata")
+        assertEquals("CONFIDENTIAL", body.path("metadata")
                 .path("reachai.a2a.contentClassification").asText());
         assertFalse(body.path("configuration").path("returnImmediately").asBoolean(true));
         assertEquals(first.idempotencySha256(), continuation.idempotencySha256());
@@ -120,7 +120,11 @@ class JacksonA2aOutboundProtocolCodecTest {
         assertEquals("tenant-a", cancel.path("tenant").asText());
         assertEquals("remote-task-1", cancel.path("id").asText());
         assertTrue(cancel.path("metadata").isObject());
-        assertEquals(64, encoded.requestSha256().length());
+        assertEquals(3, cancel.size());
+        assertThrows(A2aDomainException.class, () -> codec.decodeTaskResponse(json("""
+                {"id":"remote-task-1","contextId":"remote-context-1",
+                 "status":{"state":"TASK_STATE_WORKING","timestamp":"bad"}}
+                """)));
 
         var decoded = codec.decodeTaskResponse(json("""
                 {
@@ -159,6 +163,17 @@ class JacksonA2aOutboundProtocolCodecTest {
                          "parts":[{"text":"x"}]}}
                         """)));
         assertEquals("A2A_INVALID_AGENT_RESPONSE", message.code());
+    }
+
+    @Test
+    void rejectsInvalidOutboundIdsAsRequestErrors() {
+        for (int i = 0; i < 3; i++) {
+            String[] ids = {"message", "context", "task"};
+            ids[i] = "x".repeat(129);
+            assertEquals("A2A_INVALID_ARGUMENT", assertThrows(A2aDomainException.class, () ->
+                    codec.encodeTextMessage("tenant", ids[0], ids[1], ids[2], "hello", null,
+                            "INTERNAL", List.of(), 0)).code());
+        }
     }
 
     private void assertInvalid(String value) {

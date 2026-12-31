@@ -1,6 +1,5 @@
 package com.enterprise.ai.control.knowledge;
 
-import com.enterprise.ai.control.compat.KnowledgeModelConsoleProxyController;
 import com.enterprise.ai.control.identity.*;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformKnowledgeCatalogPort.Operation;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -59,16 +58,14 @@ class KnowledgeConsoleCatalogServiceTest {
 
     @Test void browserExactMappingsShareTheBoundaryAndKeepTheExistingApiEnvelope() throws Exception {
         owner(List.of(Map.of("fileId", "f1")), resource("PROJECT", "orders"));
-        var compatibility = mock(KnowledgeModelConsoleProxyController.class);
         var controller = new KnowledgeConsoleCatalogController(service,
                 new PlatformRequestAuthorization(new PlatformAuthorizationService(null, null, null, null)));
-        var mvc = MockMvcBuilders.standaloneSetup(controller, compatibility).build();
+        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
         mvc.perform(get("/api/knowledge/bases/orders/files").requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("PROJECT", "orders")))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data[0].fileId").value("f1"));
         mvc.perform(get("/api/knowledge/bases/orders/files").requestAttr(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE, actor("PROJECT", "finance")))
                 .andExpect(status().isForbidden()).andExpect(content().string(""));
         mvc.perform(get("/api/knowledge/bases/orders/files")).andExpect(status().isUnauthorized());
-        verifyNoInteractions(compatibility);
     }
 
     @Test void chunkWritesNeedKnowledgeWriteOnTheOwnerSignedResource() throws Exception {

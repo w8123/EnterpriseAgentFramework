@@ -22,7 +22,8 @@
           <el-input v-model="basicForm.name" placeholder="请输入知识库名称" />
         </el-form-item>
         <el-form-item label="可见范围">
-          <el-select v-model="basicForm.scope" style="width: 100%" @change="handleScopeChange">
+          <el-select v-model="basicForm.scope" :disabled="basicForm.scope === 'RESOURCE'" style="width: 100%" @change="handleScopeChange">
+            <el-option v-if="basicForm.scope === 'RESOURCE'" label="独立授权" value="RESOURCE" />
             <el-option label="工作区共享" value="WORKSPACE" />
             <el-option label="指定项目" value="PROJECT" />
             <el-option v-if="basicForm.scope === 'SHARED'" label="全局共享" value="SHARED" />
@@ -141,17 +142,15 @@ import { LiquidGlassButton } from '@/components/common/liquid-glass'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
 import { getKnowledgeSettingsContext, saveKnowledgeSettings } from '@/api/knowledge'
 import type { KnowledgeSettingsContext } from '@/api/knowledge'
-import { getModelInstances } from '@/api/model'
 import { getScanProjects } from '@/api/scanProject'
-import { canLoadModelCatalog } from '@/auth/modelCatalogAccess'
+import { useKnowledgeModels } from '@/views/knowledge/useKnowledgeModels'
 import type { KbConfig, KnowledgeBase } from '@/types/knowledge'
-import type { ModelInstance } from '@/types/model'
 import type { ScanProject } from '@/types/scanProject'
-import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import { usePlatformCan } from '@/auth/usePlatformCan'
 import { PLATFORM_PERMISSION_KNOWLEDGE_WRITE } from '@/auth/platformAccess'
 const { can } = usePlatformCan()
-const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
+const canWriteKnowledge = computed(() => props.kb?.scope === 'RESOURCE'
+  ? !!props.kb.resourceActions?.includes('WRITE') : can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
 
 const props = defineProps<{
   kbCode: string
@@ -186,7 +185,6 @@ const loadedState = ref('')
 const basicValidationAttempted = ref(false)
 const basicForm = reactive({
   name: '',
-  code: '',
   description: '',
   scope: 'WORKSPACE',
   projectCode: '',
@@ -211,18 +209,16 @@ const lockedEmbeddingDisplay = computed(() => {
 })
 
 const scopeHint = computed(() => {
+  if (basicForm.scope === 'RESOURCE') return '独立知识库按人员、团队和应用授权。重排模型仅列出当前账号获准使用的模型。'
   if (basicForm.scope === 'PROJECT') {
     return '仅对所选项目可见，且支持同一项目的 Workflow 知识写入节点写入内容。'
   }
   if (basicForm.scope === 'SHARED') {
-    return '全局共享知识库，所有有知识库读取权限的项目与工作区均可检索。'
+    return '全局共享知识库，需平台全局权限管理，各项目与工作区的工作流均可检索。'
   }
   return '工作区内共享检索。Workflow 写入需要指定项目。'
 })
 
-const rerankModels = ref<ModelInstance[]>([])
-const modelLoading = ref(false)
-const modelLoadError = ref(false)
 const scanProjects = ref<ScanProject[]>([])
 const projectsLoading = ref(false)
 
@@ -241,21 +237,6 @@ const projectOptions = computed(() => {
   }
   return options
 })
-
-async function fetchRerankModels() {
-  if (!canLoadModelCatalog()) return
-  modelLoading.value = true
-  modelLoadError.value = false
-  try {
-    const { data } = await getModelInstances({ modelType: 'RERANKER' })
-    rerankModels.value = normalizeActiveModelInstances(data, 'RERANKER')
-  } catch {
-    rerankModels.value = []
-    modelLoadError.value = true
-  } finally {
-    modelLoading.value = false
-  }
-}
 
 async function fetchProjects() {
   if (projectsLoading.value) return
@@ -278,9 +259,12 @@ function handleScopeChange(nextScope: string) {
   }
 }
 
+const { models: rerankModels, loading: modelLoading, failed: modelLoadError, load: fetchRerankModels } =
+  useKnowledgeModels('RERANKER', () => hasLoadedContext.value && canWriteKnowledge.value && !isExternal.value
+    ? basicForm.scope : undefined)
+
 onMounted(() => {
-  void fetchRerankModels()
-  void fetchProjects()
+  if (props.kb?.scope !== 'RESOURCE') void fetchProjects()
 })
 
 const form = reactive<KbConfig>({
@@ -326,15 +310,24 @@ function applyContext(context: KnowledgeSettingsContext) {
     throw new Error('设置响应不完整')
   }
   const kb = context.before
+  const { scope } = kb
+  const { resource } = context
+  const base = props.kb
+  if (!base || context.knowledgeBaseId !== base.id || !Number.isSafeInteger(base.id) || base.id <= 0
+    || !scope || !['RESOURCE', 'PROJECT', 'WORKSPACE', 'SHARED'].includes(scope) || resource?.scope !== scope
+    || !resource.workspaceId?.trim() || resource.workspaceId !== base.workspaceId
+    || (scope === 'RESOURCE') !== (base.scope === 'RESOURCE')
+    || (scope === 'RESOURCE' && resource.id !== base.id)
+    || (scope === 'PROJECT' && (!kb.projectCode?.trim() || kb.projectCode !== resource.projectCode))) {
+    throw new Error('设置与当前知识库不一致')
+  }
   lockedEmbeddingId.value = context.embeddingModelInstanceId ?? props.kb?.embeddingModelInstanceId ?? null
   lockedDimension.value = context.dimension ?? props.kb?.dimension ?? null
-  const scope = (kb.scope || context.resource?.scope || 'WORKSPACE').toUpperCase()
   Object.assign(basicForm, {
     name: kb.name || '',
-    code: props.kbCode,
     description: kb.description || '',
     scope,
-    projectCode: scope === 'PROJECT' ? (kb.projectCode || context.resource?.projectCode || '') : '',
+    projectCode: scope === 'PROJECT' ? kb.projectCode : '',
     rerankModelInstanceId: kb.rerankModelInstanceId || '',
   })
   Object.assign(form, {

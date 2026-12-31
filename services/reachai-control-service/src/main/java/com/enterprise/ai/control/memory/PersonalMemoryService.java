@@ -11,6 +11,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -18,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -28,7 +30,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Control-owned long-term memory. A memory belongs to one person and is shared by every Agent and AI
@@ -46,15 +47,10 @@ public class PersonalMemoryService {
 
     static final Set<String> ALLOWED_TYPES = Set.of("FACT", "PREFERENCE", "RULE", "NOTE");
     private static final Set<String> SOURCES = Set.of(SOURCE_MANUAL, SOURCE_CONVERSATION, SOURCE_AI_TOOL);
-    private static final Set<String> GLOBAL_RECALL_TYPES = Set.of("PREFERENCE", "RULE");
-    private static final Set<String> STABLE_PROFILE_KEYS = Set.of(
-            semanticSourceRef("profile:name"),
-            semanticSourceRef("profile:location"),
-            semanticSourceRef("profile:timezone"),
-            semanticSourceRef("profile:role"),
+    private static final Set<String> PREFERENCE_KEYS = Set.of(
+            semanticSourceRef("response-detail"),
             semanticSourceRef("response-language"));
     private static final int MAX_TITLE_CHARS = 256;
-    private static final int DEFAULT_MAX_ACTIVE_PER_OWNER = 1_000;
     private static final List<String> ERASE_ALL_RETAINED_DOMAINS = List.of(
             "RUNTIME_SESSION",
             "RUNOPS_TRACE_INTERACTION",
@@ -68,17 +64,24 @@ public class PersonalMemoryService {
     private final PersonalMemoryKnowledgeQueryClient knowledgeQueryClient;
     private final PersonalMemoryRetrievalTelemetry retrievalTelemetry;
     private final int maxActivePerOwner;
+    private final PersonalMemoryWriteGuard guard;
+    private PersonalInputDefaultStore defaults;
+    private PersonalMemorySettingsService settings;
 
-    public PersonalMemoryService(PersonalMemoryMapper memoryMapper,
-                                 PersonalMemoryGroupService groupService,
-                                 ObjectMapper objectMapper) {
-        this(memoryMapper, groupService, objectMapper, null, null, null, DEFAULT_MAX_ACTIVE_PER_OWNER);
+    @Autowired
+    void useSettings(PersonalMemorySettingsService settings) {
+        this.settings = settings;
     }
 
     @Autowired
+    void useDefaults(PersonalInputDefaultStore defaults) {
+        this.defaults = defaults;
+    }
+
     public PersonalMemoryService(PersonalMemoryMapper memoryMapper,
                                  PersonalMemoryGroupService groupService,
                                  ObjectMapper objectMapper,
+                                 PersonalMemoryWriteGuard guard,
                                  PersonalMemoryIndexOutboxService indexOutboxService,
                                  PersonalMemoryKnowledgeQueryClient knowledgeQueryClient,
                                  PersonalMemoryRetrievalTelemetry retrievalTelemetry,
@@ -88,6 +91,7 @@ public class PersonalMemoryService {
             throw new IllegalArgumentException(
                     "personal memory max-active-items-per-owner must be between 1 and 100000");
         }
+        this.guard = Objects.requireNonNull(guard, "personal memory write guard");
         this.memoryMapper = memoryMapper;
         this.groupService = groupService;
         this.objectMapper = objectMapper;
@@ -97,7 +101,7 @@ public class PersonalMemoryService {
         this.maxActivePerOwner = maxActivePerOwner;
     }
 
-    /** {@code scope} is blank (every layer), {@code personal} or {@code project:<code>}. */
+    /** Blank lists all owned records. "project" combines authorized projects; "project:<code>" selects one. */
     @Transactional(readOnly = true)
     public MemoryPage list(PersonalMemoryPrincipal principal, String scope, Long groupId, String agentId,
                            String keyword, Integer limit, Integer offset) {
@@ -114,32 +118,56 @@ public class PersonalMemoryService {
                                   String keyword, Integer limit, Integer offset, boolean strictPersonal) {
         int boundedLimit = Math.max(1, Math.min(limit == null ? 50 : limit, 200));
         int boundedOffset = Math.max(0, offset == null ? 0 : offset);
-        PersonalMemoryScope layer = PersonalMemoryScope.parseFilter(scope);
+        boolean projectsOnly = "project".equalsIgnoreCase(trim(scope));
+        PersonalMemoryScope layer = projectsOnly ? null : PersonalMemoryScope.parseFilter(scope);
         String word = trim(keyword);
-        var query = owned(principal)
+        var query = active(principal, LocalDateTime.now())
+                .apply(strictPersonal || projectsOnly, VALID_SCOPE)
+                .isNotNull(projectsOnly, PersonalMemoryEntity::getProjectCode)
                 .eq(layer != null, PersonalMemoryEntity::getScopeKey, layer == null ? null : layer.key())
                 .isNull(strictPersonal, PersonalMemoryEntity::getProjectCode)
                 .eq(groupId != null, PersonalMemoryEntity::getGroupId, groupId)
                 .eq(StringUtils.hasText(agentId), PersonalMemoryEntity::getSourceAgentId, trim(agentId))
                 .and(word != null, q -> q.like(PersonalMemoryEntity::getTitle, word)
                         .or().like(PersonalMemoryEntity::getContent, word));
+        if (projectsOnly) {
+            // Enforce project visibility and group ownership before counting and paging.
+            var visible = groupService.visibleProjects(principal);
+            var codes = memoryMapper.selectList(query.clone().select(PersonalMemoryEntity::getProjectCode)
+                            .groupBy(PersonalMemoryEntity::getProjectCode))
+                    .stream().map(PersonalMemoryEntity::getProjectCode).filter(visible).toList();
+            if (codes.isEmpty()) return new MemoryPage(List.of(), 0L, boundedLimit, boundedOffset);
+            query.in(PersonalMemoryEntity::getProjectCode, codes);
+        }
         long total = memoryMapper.selectCount(query);
         query.orderByDesc(PersonalMemoryEntity::getUpdatedAt).orderByDesc(PersonalMemoryEntity::getId);
         Map<Long, PersonalMemoryGroupEntity> groups = groupService.groupsById(principal);
-        List<MemoryView> items = memoryMapper.selectList(query.last("LIMIT " + boundedOffset + ", " + boundedLimit))
+        List<MemoryView> items = memoryMapper.selectList(query.last("LIMIT " + boundedLimit + " OFFSET " + boundedOffset))
                 .stream().map(memory -> view(memory, groups)).toList();
         return new MemoryPage(items, total, boundedLimit, boundedOffset);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RememberResult remember(PersonalMemoryPrincipal principal, RememberCommand command) {
         if (command == null) {
             throw badRequest("personal memory command is required");
         }
         String content = PersonalMemoryContentPolicy.validate(command.content());
         if (StringUtils.hasText(command.type())) validatedType(command.type());
-        String title = bounded(command.title(), MAX_TITLE_CHARS, "title");
+        String defaultKind = command.defaultGroupKind();
+        if (defaultKind != null && (command.groupId() != null
+                || !Set.of(PersonalMemoryGroupService.KIND_PREFERENCE, PersonalMemoryGroupService.KIND_NOTE).contains(defaultKind))) {
+            throw badRequest("请指定已有分组，或选择默认的偏好或笔记分组");
+        }
+        String title = safeTitle(command.title());
+        String tagData = tags(command.tags());
+        LocalDateTime expires = parseDate(command.expiresAt());
         String semanticKey = bounded(command.semanticKey(), 128, "semanticKey");
+        if (SOURCE_MANUAL.equals(command.source())) semanticKey = PersonalMemoryIntent.preferenceKey(command.type(),content);
+        String semantic = semanticKey == null ? null : semanticSourceRef(semanticKey);
+        if (semantic != null && !PREFERENCE_KEYS.contains(semantic)) {
+            throw badRequest("unsupported personal memory semantic key");
+        }
         String clientRequestId = bounded(command.clientRequestId(), 128, "clientRequestId");
         String source = command.source() == null ? SOURCE_MANUAL : command.source();
         if (!SOURCES.contains(source)) {
@@ -147,55 +175,64 @@ public class PersonalMemoryService {
         }
         String memoryKey = clientRequestId == null
                 ? "pm-" + UUID.randomUUID().toString().replace("-", "")
-                : "pm-" + sha256(PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(principal.ownerDomain())
-                        ? principal.tenantId() + "\n" + principal.runtimeUserId() + "\n" + clientRequestId
-                        : scopedRequestKey(principal, clientRequestId));
+                : "pm-" + sha256(scopedRequestKey(principal, clientRequestId));
+        long generation = guard.lock(principal);
+        if (settings != null && !SOURCE_MANUAL.equals(source)) {
+            var policy = settings.get(principal);
+            if (!policy.writeEnabled() || (semantic != null && !policy.readEnabled())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前记忆设置不允许此操作");
+            }
+        }
+        String request = clientRequestId == null ? null : "request:" + sha256(scopedRequestKey(principal, clientRequestId));
         String contentHash = contentHash(content);
-
-        if (clientRequestId != null) {
-            PersonalMemoryEntity replay = byKey(memoryKey);
-            if (replay != null) {
-                requireOwner(replay, principal, HttpStatus.CONFLICT);
+        String digest = request == null ? null : fingerprint(request, command.groupId(), command.projectCode(),
+                command.type(), title, content, semantic, tagData, expires, source, command.agentId(), command.sessionId());
+        if (digest != null && defaultKind != null) digest = fingerprint(digest, defaultKind);
+        if (request != null) {
+            var receipt = guard.lookup(request, generation);
+            if (receipt != null) {
+                var replay = memoryMapper.selectByIdForUpdate(receipt.id());
+                if (replay == null || !owns(replay, principal) || expired(replay)
+                        || !receipt.digest().equals(fingerprint(digest, revision(replay)))) {
+                    throw PersonalMemoryWriteGuard.staleRequest();
+                }
+                requireUsableGroup(principal, replay);
                 return new RememberResult(view(replay), false, true, false);
             }
-        }
-        PersonalMemoryGroupEntity group = groupService.target(principal,
-                PersonalMemoryScope.of(command.projectCode()), command.groupId(), command.type());
-        PersonalMemoryScope scope = PersonalMemoryScope.of(group.getProjectCode());
-        String type = PersonalMemoryGroupService.typeFor(group.getKind(), command.type());
-        if (semanticKey != null) {
-            PersonalMemoryEntity existing = memoryMapper.selectOne(inLayer(principal, scope)
-                    .eq(PersonalMemoryEntity::getSemanticKey, semanticSourceRef(semanticKey))
-                    .last("LIMIT 1 FOR UPDATE"));
-            if (existing != null) {
-                existing.setMemoryType(type);
-                existing.setGroupId(group.getId());
-                existing.setTitle(title);
-                existing.setContent(content);
-                existing.setContentSha256(contentHash);
-                existing.setTagsJson(tags(command.tags()));
-                existing.setExpiresAt(parseDate(command.expiresAt()));
-                existing.setSourceType(source);
-                existing.setSourceAgentId(trim(command.agentId()));
-                existing.setSourceSessionId(trim(command.sessionId()));
-                existing.setUpdatedAt(LocalDateTime.now());
-                updateOrConflict(existing);
-                enqueueUpsert(principal, existing);
-                return new RememberResult(view(existing), false, false, true);
-            }
-        }
-        PersonalMemoryEntity duplicate = byContent(principal, scope, contentHash);
-        if (duplicate != null) {
-            return new RememberResult(view(duplicate), false, true, false);
-        }
-        if (activeCount(principal) >= maxActivePerOwner) {
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "personal memory active item quota exceeded");
+            // An expired receipt cannot prove the payload of a retried request.
+            if (byKey(memoryKey) != null) throw PersonalMemoryWriteGuard.staleRequest();
         }
 
+        PersonalMemoryGroupEntity group = groupService.target(principal,
+                PersonalMemoryScope.of(command.projectCode()), command.groupId(),
+                defaultKind == null ? command.type() : defaultKind);
+        PersonalMemoryScope scope = verifiedGroupScope(principal, group);
+        if ((command.groupId() == null || command.projectCode() != null)
+                && !PersonalMemoryScope.of(command.projectCode()).equals(scope)) {
+            throw badRequest("memory group is outside the requested scope");
+        }
+        if (SOURCE_MANUAL.equals(source)) groupService.requireVisibleProject(principal, scope.projectCode());
+        String type = PersonalMemoryGroupService.typeFor(group.getKind(), command.type());
+        PersonalMemoryEntity existing = semantic == null ? null : activeOrDelete(principal,
+                memoryMapper.selectOne(inLayer(principal, scope)
+                        .eq(PersonalMemoryEntity::getSemanticKey, semantic).last("LIMIT 1 FOR UPDATE")));
+        PersonalMemoryEntity duplicate = activeOrDelete(principal, byContent(principal, scope, contentHash));
+        if (existing != null) {
+            if (duplicate != null && !duplicate.getId().equals(existing.getId())) throw conflict();
+            if (Objects.equals(existing.getContent(), content))
+                return rememberResult(request, generation, digest, existing, false);
+            // A recognized preference alone cannot authorize overwriting an earlier choice.
+            return new RememberResult(view(existing), false, false, true);
+        }
+        if (duplicate != null) {
+            if (semantic != null && !semantic.equals(duplicate.getSemanticKey())) throw conflict();
+            return rememberResult(request, generation, digest, duplicate, false);
+        }
+        ensureQuota(principal);
         LocalDateTime now = LocalDateTime.now();
         PersonalMemoryEntity entity = new PersonalMemoryEntity();
         entity.setMemoryKey(memoryKey);
+        entity.setRevisionKey(UUID.randomUUID().toString());
         entity.setTenantId(principal.tenantId());
         entity.setOwnerId(principal.runtimeUserId());
         entity.setOwnerDomain(principal.ownerDomain());
@@ -206,27 +243,53 @@ public class PersonalMemoryService {
         entity.setTitle(title);
         entity.setContent(content);
         entity.setContentSha256(contentHash);
-        entity.setSemanticKey(semanticKey == null ? null : semanticSourceRef(semanticKey));
-        entity.setTagsJson(tags(command.tags()));
+        entity.setSemanticKey(semantic);
+        entity.setTagsJson(tagData);
         entity.setSourceType(source);
         entity.setSourceAgentId(trim(command.agentId()));
         entity.setSourceSessionId(trim(command.sessionId()));
-        entity.setExpiresAt(parseDate(command.expiresAt()));
+        entity.setExpiresAt(expires);
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         try {
-            memoryMapper.insert(entity);
+            if (memoryMapper.insert(entity) != 1 || entity.getId() == null) throw PersonalMemoryWriteGuard.staleRequest();
         } catch (DuplicateKeyException race) {
-            // A concurrent write for the same key, content or semantic slot won; return it.
-            PersonalMemoryEntity winner = byKey(memoryKey);
-            if (winner == null) winner = byContent(principal, scope, contentHash);
-            if (winner == null || !owns(winner, principal)) {
-                throw race;
-            }
-            return new RememberResult(view(winner), false, true, false);
+            throw conflict();
         }
-        enqueueUpsert(principal, entity);
-        return new RememberResult(view(entity), true, false, false);
+        return rememberResult(request, generation, digest, persisted(principal, entity), true);
+    }
+
+    private RememberResult rememberResult(String key, long generation, String digest, PersonalMemoryEntity row,
+                                          boolean created) {
+        if (key != null) guard.record(key, generation, row.getId(), fingerprint(digest, revision(row)));
+        return new RememberResult(view(row), created, !created, false);
+    }
+
+    private PersonalMemoryEntity activeOrDelete(PersonalMemoryPrincipal owner, PersonalMemoryEntity row) {
+        if (row == null) return null;
+        requireOwner(row, owner, HttpStatus.CONFLICT);
+        requireUsableGroup(owner, row);
+        if (!expired(row)) return row;
+        delete(owner, row, null);
+        return null;
+    }
+
+    MemoryView currentPreference(PersonalMemoryPrincipal principal, String project, String type, String text) {
+        String key = PersonalMemoryIntent.preferenceKey(type,text);
+        if (key == null) return null;
+        var existing = memoryMapper.selectOne(inLayer(principal, PersonalMemoryScope.of(project))
+                .eq(PersonalMemoryEntity::getSemanticKey, semanticSourceRef(key)).last("LIMIT 1 FOR UPDATE"));
+        if (existing == null || expired(existing)) return null;
+        requireUsableGroup(principal,existing);
+        return view(existing);
+    }
+
+    public void ensureQuota(PersonalMemoryPrincipal principal) {
+        long active = memoryMapper.selectCount(active(principal, LocalDateTime.now()));
+        if (defaults != null) active += defaults.countActive(principal);
+        if (active >= maxActivePerOwner) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "personal memory active item quota exceeded");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -241,114 +304,166 @@ public class PersonalMemoryService {
         return memory != null && owns(memory, principal);
     }
 
-    /** Edits a memory; a new {@code groupId} moves it, possibly into another layer. */
-    @Transactional
+    /** Group changes only refile the item. A type change must be explicit. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MemoryView update(PersonalMemoryPrincipal principal, Long id, UpdateCommand command) {
-        if (command == null) {
-            throw badRequest("personal memory update is required");
-        }
-        PersonalMemoryEntity memory = requireOwned(principal, id, true);
-        return updateLocked(principal, memory, command);
+        return updateChecked(principal, id, command, null);
     }
 
-    /** Update a linked owner's personal-layer item without allowing a move between groups. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public MemoryView updateInProjects(PersonalMemoryPrincipal principal, Long id, UpdateCommand command,
+                                       Set<String> allowedProjects) {
+        requireConversationMutation(principal);
+        return updateChecked(principal, id, command, allowedProjects == null ? Set.of() : allowedProjects);
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MemoryView updatePersonalOnly(PersonalMemoryPrincipal principal, Long id, UpdateCommand command) {
         if (command == null || command.groupId() != null) throw badRequest("shared memory cannot be moved to another group");
-        PersonalMemoryEntity memory = requireOwned(principal, id, true);
-        if (StringUtils.hasText(memory.getProjectCode()) || !PersonalMemoryScope.PERSONAL_KEY.equals(memory.getScopeKey())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "personal memory not found");
-        }
-        return updateLocked(principal, memory, command);
+        return updateChecked(principal, id, command, Set.of());
     }
 
-    private MemoryView updateLocked(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory, UpdateCommand command) {
+    private MemoryView updateChecked(PersonalMemoryPrincipal principal, Long id, UpdateCommand command,
+                                     Set<String> allowedProjects) {
+        if (command == null) throw badRequest("personal memory update is required");
+        guard.lock(principal);
+        PersonalMemoryGroupEntity target = command.groupId() == null ? null :
+                groupService.target(principal, PersonalMemoryScope.PERSONAL, command.groupId(), null);
+        PersonalMemoryEntity memory = requireOwned(principal, id, true);
+        requireAllowed(principal, memory, allowedProjects);
+        checkRevision(command.expectedRevision(), memory);
+        if (allowedProjects == null) groupService.requireVisibleProject(principal, memory.getProjectCode());
         if (command.type() != null) memory.setMemoryType(validatedType(command.type()));
-        if (command.groupId() != null && !command.groupId().equals(memory.getGroupId())) {
-            PersonalMemoryGroupEntity group = groupService.target(principal, PersonalMemoryScope.PERSONAL,
-                    command.groupId(), null);
-            PersonalMemoryScope scope = PersonalMemoryScope.of(group.getProjectCode());
-            memory.setGroupId(group.getId());
+        if (target != null && !command.groupId().equals(memory.getGroupId())) {
+            PersonalMemoryScope scope = verifiedGroupScope(principal, target);
+            if (allowedProjects == null) groupService.requireVisibleProject(principal, scope.projectCode());
+            if (allowedProjects != null && !scope.personal() && !allowedProjects.contains(scope.projectCode())) {
+                throw notFound();
+            }
+            memory.setGroupId(target.getId());
             memory.setScopeKey(scope.key());
             memory.setProjectCode(scope.projectCode());
-            memory.setMemoryType(PersonalMemoryGroupService.typeFor(group.getKind(), memory.getMemoryType()));
         }
-        if (command.title() != null) memory.setTitle(bounded(command.title(), MAX_TITLE_CHARS, "title"));
+        if (command.title() != null) memory.setTitle(safeTitle(command.title()));
         if (command.content() != null) {
             memory.setContent(PersonalMemoryContentPolicy.validate(command.content()));
             memory.setContentSha256(contentHash(memory.getContent()));
         }
+        if (command.type() != null || command.content() != null) {
+            String oldKey = memory.getSemanticKey();
+            if (oldKey == null || oldKey.equals(semanticSourceRef("response-language"))
+                    || oldKey.equals(semanticSourceRef("response-detail"))) {
+                String key = PersonalMemoryIntent.preferenceKey(memory.getMemoryType(),memory.getContent());
+                memory.setSemanticKey(key == null ? null : semanticSourceRef(key));
+            }
+        }
         if (command.tags() != null) memory.setTagsJson(tags(command.tags()));
         if (command.expiresAt() != null) memory.setExpiresAt(parseDate(command.expiresAt()));
-        memory.setUpdatedAt(LocalDateTime.now());
-        updateOrConflict(memory);
-        enqueueUpsert(principal, memory);
-        return view(memory);
+        return view(updateOrConflict(principal, memory));
     }
 
-    @Transactional
-    public ForgetView forget(PersonalMemoryPrincipal principal, Long id) {
-        PersonalMemoryEntity memory = requireOwned(principal, id, true);
-        LocalDateTime now = LocalDateTime.now();
-        delete(principal, memory, null);
-        return new ForgetView(id, now);
-    }
-
-    /** Delete through a scoped connection; inspect the current layer while holding the row lock. */
-    @Transactional
-    public ForgetView forgetInProjects(PersonalMemoryPrincipal principal, Long id, Set<String> allowedProjects) {
-        PersonalMemoryEntity memory = requireOwned(principal, id, true);
-        boolean personal = !StringUtils.hasText(memory.getProjectCode())
-                && PersonalMemoryScope.PERSONAL_KEY.equals(memory.getScopeKey());
-        boolean allowedProject = StringUtils.hasText(memory.getProjectCode())
-                && ("project:" + memory.getProjectCode()).equals(memory.getScopeKey())
-                && allowedProjects != null && allowedProjects.contains(memory.getProjectCode());
-        if (!personal && !allowedProject) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "personal memory not found");
+    private void requireConversationMutation(PersonalMemoryPrincipal owner) {
+        guard.lock(owner);
+        if (settings != null) {
+            var current = settings.get(owner);
+            if (!current.writeEnabled() || !current.readEnabled())
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前记忆设置不允许此操作");
         }
-        LocalDateTime now = LocalDateTime.now();
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ForgetView forgetFromConversation(PersonalMemoryPrincipal principal, Long id, Set<String> projects, String revision) {
+        requireConversationMutation(principal);
+        return forgetInProjects(principal,id,projects,revision);
+    }
+
+    /** Owners can remove even inconsistent historical records without exposing them to assistants. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ForgetView forget(PersonalMemoryPrincipal principal, Long id, String expectedRevision) {
+        guard.lock(principal);
+        PersonalMemoryEntity memory = requireOwned(principal, id, true);
+        checkRevision(expectedRevision, memory);
         delete(principal, memory, null);
-        return new ForgetView(id, now);
+        return new ForgetView(id, LocalDateTime.now());
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ForgetView forgetInProjects(PersonalMemoryPrincipal principal, Long id, Set<String> allowedProjects,
+                                       String expectedRevision) {
+        guard.lock(principal);
+        PersonalMemoryEntity memory = requireOwned(principal, id, true);
+        requireAllowed(principal, memory, allowedProjects == null ? Set.of() : allowedProjects);
+        checkRevision(expectedRevision, memory);
+        delete(principal, memory, null);
+        return new ForgetView(id, LocalDateTime.now());
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ErasePreview erasePreview(PersonalMemoryPrincipal principal) {
+        long generation = guard.lock(principal);
+        return preview(principal, generation, memoryMapper.selectOwnedForUpdate(principal.tenantId(),
+                principal.runtimeUserId(), principal.ownerDomain()));
+    }
+
+    private ErasePreview preview(PersonalMemoryPrincipal owner, long generation, List<PersonalMemoryEntity> rows) {
+        var groups = groupService.groupsById(owner);
+        var values = defaults == null ? List.<PersonalInputDefaultStore.Item>of() : defaults.list(owner);
+        StringBuilder state = new StringBuilder(PersonalMemoryWriteGuard.ownerKey(owner)).append('/').append(generation);
+        rows.forEach(row -> state.append("/m").append(row.getId()).append('=').append(revision(row)));
+        groups.entrySet().stream().sorted(Map.Entry.comparingByKey()).forEach(entry -> state.append("/g")
+                .append(entry.getKey()).append('=').append(PersonalMemoryGroupService.revision(entry.getValue())));
+        values.stream().sorted(Comparator.comparingLong(PersonalInputDefaultStore.Item::id)).forEach(item ->
+                state.append("/d").append(item.id()).append('=').append(item.revision()));
+        return new ErasePreview(sha256(state.toString()), rows.size() + values.size(), groups.size(), values.size());
     }
 
     /**
      * Erases the owner's whole Control personal-memory domain, groups included. Runtime sessions,
      * business source systems, RunOps and backups are separate domains with their own owners.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EraseAllView eraseAll(PersonalMemoryPrincipal principal, EraseAllCommand command) {
         return eraseAll(principal, command, null);
     }
 
     /** Entry point for the durable cross-domain erasure workflow. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EraseAllView eraseAll(PersonalMemoryPrincipal principal, EraseAllCommand command, String correlationId) {
         if (command == null || !ERASE_ALL_CONFIRMATION.equals(command.confirmation())) {
             throw badRequest("explicit personal memory erase-all confirmation is required");
         }
         LocalDateTime now = LocalDateTime.now();
+        long generation = guard.lock(principal);
         List<PersonalMemoryEntity> memories =
                 memoryMapper.selectOwnedForUpdate(principal.tenantId(), principal.runtimeUserId(), principal.ownerDomain());
+        if ((correlationId == null && command.expectedRevision() == null)
+                || (command.expectedRevision() != null
+                && !command.expectedRevision().equals(preview(principal, generation, memories).revision()))) {
+            throw PersonalMemoryWriteGuard.staleRequest();
+        }
+        guard.advance(principal);
+        int defaultCount = defaults == null ? 0 : defaults.deleteAll(principal);
         for (PersonalMemoryEntity memory : memories) {
-            delete(principal, memory, correlationId);
+            removeRow(principal, memory, correlationId);
         }
         int groupsErased = groupService.deleteAll(principal);
-        return new EraseAllView("CONTROL_PERSONAL_MEMORY_ERASED", memories.size(), groupsErased, now,
-                memories.isEmpty(), ERASE_ALL_RETAINED_DOMAINS);
+        return new EraseAllView("CONTROL_PERSONAL_MEMORY_ERASED", memories.size() + defaultCount, groupsErased, now,
+                memories.isEmpty() && defaultCount == 0 && groupsErased == 0, ERASE_ALL_RETAINED_DOMAINS);
     }
 
-    /** Prevent legacy erasure from silently omitting business-scoped records or groups. */
+    /** Prevent account-wide erasure from silently omitting business-scoped records or groups. */
     @Transactional(readOnly = true)
     public boolean hasScopedOwnerData(String tenantId, String userId) {
         return memoryMapper.selectCount(Wrappers.<PersonalMemoryEntity>lambdaQuery()
                 .eq(PersonalMemoryEntity::getTenantId, tenantId)
                 .eq(PersonalMemoryEntity::getOwnerId, userId)
-                .ne(PersonalMemoryEntity::getOwnerDomain, PersonalMemoryPrincipal.LEGACY_DOMAIN)) > 0
-                || groupService.hasScopedOwnerGroups(tenantId, userId);
+                .ne(PersonalMemoryEntity::getOwnerDomain, PersonalMemoryPrincipal.PLATFORM_DOMAIN)) > 0
+                || groupService.hasScopedOwnerGroups(tenantId, userId)
+                || defaults != null && defaults.hasScopedOwnerData(tenantId, userId);
     }
 
     /** Deletes memories whose expires_at has passed. */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public int expireDue(int requestedBatchSize) {
         int batchSize = Math.max(1, Math.min(requestedBatchSize, 500));
         LocalDateTime now = LocalDateTime.now();
@@ -359,7 +474,10 @@ public class PersonalMemoryService {
                 .orderByAsc(PersonalMemoryEntity::getId)
                 .last("LIMIT " + batchSize));
         int expired = 0;
-        for (PersonalMemoryEntity candidate : due) {
+        // Lifecycle batches acquire owner locks in a stable order, just like linked mutations.
+        for (PersonalMemoryEntity candidate : due.stream().sorted(Comparator.comparing(candidate ->
+                PersonalMemoryWriteGuard.ownerKey(ownerOf(candidate)))).toList()) {
+            guard.lock(ownerOf(candidate));
             PersonalMemoryEntity memory = memoryMapper.selectByIdForUpdate(candidate.getId());
             if (memory == null || memory.getExpiresAt() == null || memory.getExpiresAt().isAfter(now)) continue;
             PersonalMemoryPrincipal owner = new PersonalMemoryPrincipal(
@@ -367,87 +485,148 @@ public class PersonalMemoryService {
             delete(owner, memory, null);
             expired++;
         }
+        guard.purgeExpired(batchSize);
+        if (defaults != null) expired += defaults.expireDue(batchSize);
         return expired;
     }
 
-    /**
-     * Recall for one AI turn: the personal layer always, plus the project layer when the turn works on
-     * that project. Preferences and stable profile facts stay in even without lexical overlap.
-     */
     @Transactional(readOnly = true)
     public QueryResult query(PersonalMemoryPrincipal principal, QueryCommand command) {
-        if (command == null) {
-            throw badRequest("personal memory query is required");
-        }
-        int topK = Math.max(1, Math.min(command.topK() == null ? 8 : command.topK(), 50));
-        int maxChars = Math.max(256, Math.min(command.maxChars() == null ? 6_000 : command.maxChars(), 32_000));
+        return queryWithin(principal,command,false);
+    }
+
+    @Transactional(readOnly = true)
+    public QueryResult queryProjectOnly(PersonalMemoryPrincipal principal, QueryCommand command) {
+        if (command == null || !StringUtils.hasText(command.projectCode())) throw badRequest("project is required");
+        return queryWithin(principal,command,true);
+    }
+
+    private QueryResult queryWithin(PersonalMemoryPrincipal principal, QueryCommand command, boolean projectOnly) {
+        if (command == null) throw badRequest("personal memory query is required");
+        var plan = new PersonalMemoryLocalRecall(command);
+        var source = candidates(principal,command,projectOnly,plan);
+        var results = plan.select(source.hits().stream().map(hit ->
+                new PersonalMemorySharedQueryService.SharedHit(principal,null,hit)).toList(),source.truncated(),false);
+        return new QueryResult(results.hits().stream().map(PersonalMemorySharedQueryService.SharedHit::hit).toList(),
+                source.candidateCount(),results.usedChars(),plan.maxChars,results.truncated());
+    }
+
+    // Internal candidates retain full values until conflicts and the cross-source budget have been resolved.
+    @Transactional(readOnly = true)
+    QueryResult queryCandidates(PersonalMemoryPrincipal owner, QueryCommand command, PersonalMemoryLocalRecall plan) {
+        return candidates(owner,command,false,plan);
+    }
+
+    private QueryResult candidates(PersonalMemoryPrincipal principal, QueryCommand command, boolean projectOnly,
+                                   PersonalMemoryLocalRecall plan) {
+        int topK = plan.topK;
+        int maxChars = plan.maxChars;
         Set<String> types = validatedTypes(command.types());
-        List<String> layers = recallLayers(command.projectCode());
+        String project = PersonalMemoryScope.of(command.projectCode()).projectCode();
+        List<String> layers = projectOnly ? List.of(PersonalMemoryScope.of(project).key()) : recallLayers(project);
         LocalDateTime now = LocalDateTime.now();
-        PersonalMemoryKnowledgeQueryClient.QueryAttempt knowledgeAttempt = knowledgeQueryClient == null
-                ? PersonalMemoryKnowledgeQueryClient.QueryAttempt.off()
-                : PersonalMemoryPrincipal.LEGACY_DOMAIN.equals(principal.ownerDomain())
-                    ? knowledgeQueryClient.query(principal.tenantId(), principal.runtimeUserId(),
-                            command.query(), topK * 3, maxChars)
-                    : knowledgeQueryClient.query(principal.tenantId(), principal.runtimeUserId(),
-                            command.query(), topK * 3, maxChars, principal.ownerDomain());
-        List<Long> projectedIds = knowledgeAttempt.successful()
-                && knowledgeAttempt.mode().affectsRanking() ? knowledgeAttempt.ids() : List.of();
-        // Projection hits are hints only: every id is re-read from the owner's rows here, so a
-        // delayed projection delete can never re-inject a forgotten memory.
-        List<PersonalMemoryEntity> projectedOrRecent = memoryMapper.selectList(
-                recallable(principal, types, layers, now)
-                        .in(!projectedIds.isEmpty(), PersonalMemoryEntity::getId, projectedIds)
-                        .orderByDesc(PersonalMemoryEntity::getUpdatedAt)
-                        .last("LIMIT 500"));
-        List<PersonalMemoryEntity> sticky = memoryMapper.selectList(recallable(principal, types, layers, now)
-                .and(q -> q.in(PersonalMemoryEntity::getMemoryType, GLOBAL_RECALL_TYPES)
-                        .or().in(PersonalMemoryEntity::getSemanticKey, STABLE_PROFILE_KEYS))
-                .orderByDesc(PersonalMemoryEntity::getUpdatedAt)
-                .last("LIMIT 200"));
-        Map<Long, PersonalMemoryEntity> unique = new LinkedHashMap<>();
-        projectedOrRecent.forEach(memory -> unique.put(memory.getId(), memory));
-        sticky.forEach(memory -> unique.putIfAbsent(memory.getId(), memory));
-        List<PersonalMemoryEntity> candidates = List.copyOf(unique.values());
-        Set<Long> projectedIdSet = Set.copyOf(projectedIds);
-        String normalizedQuery = normalize(command.query());
-        List<ScoredMemory> ranked = candidates.stream()
-                .map(memory -> new ScoredMemory(memory, lexicalScore(memory, normalizedQuery)
-                        + (projectedIdSet.contains(memory.getId()) ? 4.0d : 0.0d)))
-                .filter(scored -> normalizedQuery.isEmpty() || scored.score() > 0)
-                .sorted(Comparator.comparingDouble(ScoredMemory::score).reversed()
-                        .thenComparing(scored -> scored.memory().getUpdatedAt(),
-                                Comparator.nullsLast(Comparator.reverseOrder())))
-                .toList();
-        List<QueryHit> selected = new ArrayList<>();
-        int usedChars = 0;
-        boolean truncated = false;
-        for (ScoredMemory scored : ranked) {
-            if (selected.size() >= topK) {
-                truncated = true;
+        int limit = Math.min(1000,Math.max(500,maxActivePerOwner));
+        var rows = memoryMapper.selectList(recallable(principal,types,layers,now)
+                .orderByDesc(PersonalMemoryEntity::getUpdatedAt,PersonalMemoryEntity::getId)
+                .last("LIMIT " + (limit+1)));
+        var unique = new LinkedHashMap<Long,PersonalMemoryEntity>();
+        for (var row : rows) {
+            if (owns(row,principal) && layers.contains(row.getScopeKey()) && valid(row,types,now))
+                unique.putIfAbsent(row.getId(),row);
+        }
+        boolean truncated = unique.size() > limit;
+        if (truncated) {
+            unique.remove(rows.get(rows.size()-1).getId());
+            // Only an oversized owner needs the extra query for older profile settings.
+            for (var row : memoryMapper.selectList(recallable(principal,types,layers,now)
+                    .in(PersonalMemoryEntity::getSemanticKey,PREFERENCE_KEYS).last("LIMIT 12"))) {
+                if (owns(row,principal) && layers.contains(row.getScopeKey()) && valid(row,types,now))
+                    unique.putIfAbsent(row.getId(),row);
+            }
+        }
+        Set<String> overrides = new java.util.HashSet<>();
+        for (var row : unique.values()) {
+            if (row.getProjectCode() != null && row.getSemanticKey() != null) overrides.add(row.getSemanticKey());
+        }
+        List<PersonalMemoryEntity> candidates = unique.values().stream()
+                .filter(row -> row.getProjectCode() != null || !overrides.contains(row.getSemanticKey())).toList();
+        var knowledgeAttempt = knowledgeQueryClient == null ? null :
+                knowledgeQueryClient.queryScoped(principal,command,candidates,topK * 3);
+        if (knowledgeAttempt == null) knowledgeAttempt = PersonalMemoryKnowledgeQueryClient.QueryAttempt.off();
+        Set<Long> projected = knowledgeAttempt.successful() && knowledgeAttempt.mode().affectsRanking()
+                ? Set.copyOf(knowledgeAttempt.ids()) : Set.of();
+        var hits = new ArrayList<QueryHit>();
+        for (var row : candidates) {
+            addCandidate(plan,hits,row,projected.contains(row.getId()));
+        }
+        hits.sort(Comparator.comparingDouble(QueryHit::score).reversed());
+        if (knowledgeQueryClient != null && retrievalTelemetry != null) {
+            knowledgeQueryClient.record(retrievalTelemetry,knowledgeAttempt,hits.stream().filter(h -> h.score()>0)
+                    .map(QueryHit::id).limit(topK).toList(),unique.keySet(),topK);
+        }
+        return new QueryResult(List.copyOf(hits),unique.size(),0,maxChars,truncated);
+    }
+
+    private static boolean valid(PersonalMemoryEntity row, Set<String> types, LocalDateTime now) {
+        return row.getId() != null && StringUtils.hasText(row.getContent())
+                && row.getMemoryType() != null && ALLOWED_TYPES.contains(row.getMemoryType())
+                && (types.isEmpty() || types.contains(row.getMemoryType()))
+                && (row.getExpiresAt() == null || row.getExpiresAt().isAfter(now))
+                && (row.getProjectCode() == null ? "personal" : "project:" + row.getProjectCode()).equals(row.getScopeKey());
+    }
+
+    private void addCandidate(PersonalMemoryLocalRecall plan, List<QueryHit> hits,
+                              PersonalMemoryEntity row, boolean projected) {
+        double score = plan.score(row,readTags(row.getTagsJson()),projected);
+        // A non-matching owner slot still prevents a contradictory linked value winning by lexical overlap.
+        if (score <= 0 && row.getSemanticKey() == null) return;
+        hits.add(new QueryHit(row.getId(),row.getMemoryType(),row.getTitle(),row.getContent(),score,
+                row.getUpdatedAt(),row.getProjectCode(),revision(row),row.getSemanticKey()));
+    }
+
+    /** Peer reads are canonical, personal-only and local. Never send the caller's query to each peer's index. */
+    @Transactional(readOnly = true, timeout = 2)
+    Map<PersonalMemoryPrincipal,List<QueryHit>> linkedCandidates(List<PersonalMemoryPrincipal> owners,
+            QueryCommand command, PersonalMemoryLocalRecall plan) {
+        if (owners.isEmpty() || owners.size() > 8) throw badRequest("invalid memory batch");
+        Set<String> types = validatedTypes(command.types());
+        var now = LocalDateTime.now();
+        var query = Wrappers.<PersonalMemoryEntity>lambdaQuery().apply(VALID_SCOPE)
+                .eq(PersonalMemoryEntity::getScopeKey,PersonalMemoryScope.PERSONAL_KEY)
+                .isNull(PersonalMemoryEntity::getProjectCode)
+                .in(!types.isEmpty(),PersonalMemoryEntity::getMemoryType,types)
+                .and(q -> q.isNull(PersonalMemoryEntity::getExpiresAt).or().gt(PersonalMemoryEntity::getExpiresAt,now))
+                .and(q -> {
+                    for (var owner : owners) q.or(part -> part.eq(PersonalMemoryEntity::getTenantId,owner.tenantId())
+                            .eq(PersonalMemoryEntity::getOwnerDomain,owner.ownerDomain())
+                            .eq(PersonalMemoryEntity::getOwnerId,owner.runtimeUserId()));
+                });
+        // This only narrows the rows sent over JDBC. Java still checks ownership, exact identifiers
+        // and relevance. Never lose semantic conflict blockers or escaped JSON labels.
+        var terms = plan.peerTerms();
+        if (!terms.isEmpty()) {
+            query.and(q -> {
+                q.isNotNull(PersonalMemoryEntity::getSemanticKey).or().apply("INSTR(tags_json, {0}) > 0", "\\u");
+                for (String term : terms) {
+                    q.or().apply("INSTR(LOWER(title), {0}) > 0 OR INSTR(LOWER(content), {0}) > 0 "
+                            + "OR INSTR(LOWER(tags_json), {0}) > 0", term);
+                }
+            });
+        }
+        int bound = owners.size() * 1000;
+        var rows = memoryMapper.selectList(query.last("LIMIT " + (bound+1)));
+        if (rows.size() > bound) throw new IllegalStateException("Incomplete linked memory batch");
+        var result = new LinkedHashMap<PersonalMemoryPrincipal,List<QueryHit>>();
+        for (var owner : owners) result.put(owner,new ArrayList<>());
+        for (var row : rows) {
+            if (row.getProjectCode() != null || !valid(row,types,now)) continue;
+            for (var owner : owners) {
+                if (!owns(row,owner)) continue;
+                addCandidate(plan,result.get(owner),row,false);
                 break;
             }
-            String content = scored.memory().getContent();
-            int chars = content.length();
-            if (!selected.isEmpty() && usedChars + chars > maxChars) {
-                truncated = true;
-                continue;
-            }
-            if (selected.isEmpty() && chars > maxChars) {
-                content = content.substring(0, maxChars);
-                chars = content.length();
-                truncated = true;
-            }
-            selected.add(new QueryHit(scored.memory().getId(), scored.memory().getMemoryType(),
-                    scored.memory().getTitle(), content, scored.score(), scored.memory().getUpdatedAt(),
-                    scored.memory().getProjectCode()));
-            usedChars += chars;
         }
-        if (retrievalTelemetry != null) {
-            retrievalTelemetry.record(knowledgeAttempt, selected.stream().map(QueryHit::id).toList(),
-                    unique.keySet(), topK);
-        }
-        return new QueryResult(selected, candidates.size(), usedChars, maxChars, truncated);
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -457,29 +636,107 @@ public class PersonalMemoryService {
                         .orderByAsc(PersonalMemoryEntity::getCreatedAt)
                         .orderByAsc(PersonalMemoryEntity::getId))
                 .stream().map(memory -> view(memory, groups)).toList();
-        return new ExportView("reachai-personal-memory-v4", LocalDateTime.now(), principal.tenantId(),
-                principal.runtimeUserId(), principal.ownerDomain(), memories);
+        var values = defaults == null ? List.<PersonalInputDefaultStore.Item>of() : defaults.list(principal);
+        return new ExportView("reachai-personal-memory-v5",
+                LocalDateTime.now(), principal.tenantId(), principal.runtimeUserId(), principal.ownerDomain(), memories, values);
     }
 
     /** The owner's memory in this layer with exactly this normalized content, if any. */
     PersonalMemoryEntity byContent(PersonalMemoryPrincipal principal, PersonalMemoryScope scope, String contentHash) {
         return memoryMapper.selectOne(inLayer(principal, scope)
-                .eq(PersonalMemoryEntity::getContentSha256, contentHash).last("LIMIT 1"));
+                .eq(PersonalMemoryEntity::getContentSha256, contentHash).last("LIMIT 1 FOR UPDATE"));
     }
 
     private void delete(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory, String correlationId) {
-        memoryMapper.deleteById(memory.getId());
+        guard.cancelPending(principal, memory.getId());
+        removeRow(principal, memory, correlationId);
+    }
+
+    private void removeRow(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory, String correlationId) {
+        if (memoryMapper.deleteById(memory.getId()) != 1) throw PersonalMemoryWriteGuard.staleRequest();
         if (indexOutboxService != null) {
             indexOutboxService.enqueueDelete(principal, memory.getId(), correlationId);
         }
     }
 
-    private void updateOrConflict(PersonalMemoryEntity memory) {
+    private static ResponseStatusException conflict() {
+        return new ResponseStatusException(HttpStatus.CONFLICT, "该范围已有相同内容或同一项设置，请刷新后选择要修改的记录");
+    }
+
+    private static ResponseStatusException notFound() {
+        return new ResponseStatusException(HttpStatus.NOT_FOUND, "personal memory not found");
+    }
+
+    private PersonalMemoryEntity updateOrConflict(PersonalMemoryPrincipal owner, PersonalMemoryEntity memory) {
+        memory.setRevisionKey(UUID.randomUUID().toString());
+        memory.setUpdatedAt(LocalDateTime.now());
         try {
-            memoryMapper.updateById(memory);
+            if (memoryMapper.updateById(memory) != 1) throw PersonalMemoryWriteGuard.staleRequest();
         } catch (DuplicateKeyException duplicate) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "这一层里已经有一条相同的记忆");
+            throw conflict();
         }
+        return persisted(owner, memory);
+    }
+
+    private PersonalMemoryEntity persisted(PersonalMemoryPrincipal owner, PersonalMemoryEntity changed) {
+        PersonalMemoryEntity row = requireOwned(owner, changed.getId(), true);
+        requireUsableGroup(owner, row);
+        if (!Objects.equals(row.getRevisionKey(), changed.getRevisionKey())
+                || !Objects.equals(row.getScopeKey(), changed.getScopeKey())
+                || !Objects.equals(row.getGroupId(), changed.getGroupId())) {
+            throw PersonalMemoryWriteGuard.staleRequest();
+        }
+        if (!expired(row)) enqueueUpsert(owner, row);
+        return row;
+    }
+
+    private static PersonalMemoryPrincipal ownerOf(PersonalMemoryEntity row) {
+        return new PersonalMemoryPrincipal(row.getTenantId(), row.getOwnerId(), null, null, null, row.getOwnerDomain());
+    }
+
+    private static boolean expired(PersonalMemoryEntity row) {
+        return row.getExpiresAt() != null && !row.getExpiresAt().isAfter(LocalDateTime.now());
+    }
+
+    private static PersonalMemoryScope verifiedGroupScope(PersonalMemoryPrincipal owner, PersonalMemoryGroupEntity group) {
+        if (group == null || !owner.tenantId().equals(group.getTenantId())
+                || !owner.ownerDomain().equals(group.getOwnerDomain())
+                || !owner.runtimeUserId().equals(group.getOwnerId())) throw notFound();
+        var scope = PersonalMemoryScope.of(group.getProjectCode());
+        if (!scope.key().equals(group.getScopeKey()) || !Objects.equals(scope.projectCode(), group.getProjectCode())) {
+            throw notFound();
+        }
+        return scope;
+    }
+
+    private void requireUsableGroup(PersonalMemoryPrincipal owner, PersonalMemoryEntity row) {
+        var scope = PersonalMemoryScope.of(row.getProjectCode());
+        if (!scope.key().equals(row.getScopeKey()) || !Objects.equals(scope.projectCode(), row.getProjectCode())) {
+            throw notFound();
+        }
+        if (row.getGroupId() == null || !scope.equals(verifiedGroupScope(owner,
+                groupService.groupsById(owner).get(row.getGroupId())))) throw notFound();
+    }
+
+    private void requireAllowed(PersonalMemoryPrincipal owner, PersonalMemoryEntity memory, Set<String> allowedProjects) {
+        requireUsableGroup(owner, memory);
+        if (expired(memory) || (allowedProjects != null && memory.getProjectCode() != null
+                && !allowedProjects.contains(memory.getProjectCode()))) throw notFound();
+    }
+
+    private static void checkRevision(String expected, PersonalMemoryEntity memory) {
+        if (!StringUtils.hasText(expected) || !expected.equals(revision(memory))) throw PersonalMemoryWriteGuard.staleRequest();
+    }
+
+    private static String revision(PersonalMemoryEntity row) {
+        if (!StringUtils.hasText(row.getRevisionKey())) throw PersonalMemoryWriteGuard.staleRequest();
+        return row.getRevisionKey();
+    }
+
+    private static String fingerprint(Object... values) {
+        StringBuilder text = new StringBuilder();
+        for (Object value : values) text.append(value == null ? "-1:" : framed(value.toString()));
+        return sha256(text.toString());
     }
 
     private PersonalMemoryEntity requireOwned(PersonalMemoryPrincipal principal, Long id, boolean forUpdate) {
@@ -509,8 +766,25 @@ public class PersonalMemoryService {
                 .eq(PersonalMemoryEntity::getMemoryKey, memoryKey).last("LIMIT 1"));
     }
 
-    private long activeCount(PersonalMemoryPrincipal principal) {
-        return memoryMapper.selectCount(owned(principal));
+    // Shared and automatic reads require an existing group in this owner and scope.
+    private static final String VALID_SCOPE = """
+            ((scope_key='personal' AND project_code IS NULL)
+              OR (project_code IS NOT NULL AND scope_key=CONCAT('project:',project_code)))
+            AND EXISTS (
+                SELECT 1 FROM control_personal_memory_group g
+                 WHERE g.id=control_personal_memory.group_id
+                   AND g.tenant_id=control_personal_memory.tenant_id
+                   AND g.owner_domain=control_personal_memory.owner_domain
+                   AND g.owner_id=control_personal_memory.owner_id
+                   AND g.scope_key=control_personal_memory.scope_key
+                   AND ((g.project_code IS NULL AND control_personal_memory.project_code IS NULL)
+                        OR g.project_code=control_personal_memory.project_code))
+            """;
+
+    private static com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PersonalMemoryEntity> active(
+            PersonalMemoryPrincipal owner, LocalDateTime now) {
+        return owned(owner).and(q -> q.isNull(PersonalMemoryEntity::getExpiresAt)
+                .or().gt(PersonalMemoryEntity::getExpiresAt, now));
     }
 
     private static List<String> recallLayers(String projectCode) {
@@ -534,11 +808,9 @@ public class PersonalMemoryService {
 
     private static com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<PersonalMemoryEntity> recallable(
             PersonalMemoryPrincipal principal, Set<String> types, List<String> layers, LocalDateTime now) {
-        return owned(principal)
+        return active(principal, now).apply(VALID_SCOPE)
                 .in(PersonalMemoryEntity::getScopeKey, layers)
-                .in(!types.isEmpty(), PersonalMemoryEntity::getMemoryType, types)
-                .and(q -> q.isNull(PersonalMemoryEntity::getExpiresAt)
-                        .or().gt(PersonalMemoryEntity::getExpiresAt, now));
+                .in(!types.isEmpty(), PersonalMemoryEntity::getMemoryType, types);
     }
 
     private void enqueueUpsert(PersonalMemoryPrincipal principal, PersonalMemoryEntity memory) {
@@ -564,7 +836,7 @@ public class PersonalMemoryService {
                 Objects.requireNonNullElse(entity.getScopeKey(), PersonalMemoryScope.PERSONAL_KEY), projectCode,
                 layerName, entity.getGroupId(), group == null ? null : group.getName(),
                 entity.getSourceType(), entity.getSourceAgentId(),
-                entity.getExpiresAt(), entity.getCreatedAt(), entity.getUpdatedAt());
+                entity.getExpiresAt(), entity.getCreatedAt(), entity.getUpdatedAt(), revision(entity));
     }
 
     private static String firstText(String... values) {
@@ -572,12 +844,17 @@ public class PersonalMemoryService {
         return null;
     }
 
+    private static String safeTitle(String value) {
+        String title = bounded(value, MAX_TITLE_CHARS, "title");
+        return title == null ? null : PersonalMemoryContentPolicy.validate(title);
+    }
+
     private String tags(List<String> rawTags) {
         if (rawTags == null) return null;
         List<String> tags = rawTags.stream()
                 .filter(StringUtils::hasText)
                 .map(String::trim)
-                .filter(tag -> tag.length() <= 64)
+                .map(tag -> bounded(PersonalMemoryContentPolicy.validate(tag), 64, "tag"))
                 .distinct()
                 .limit(20)
                 .toList();
@@ -592,7 +869,8 @@ public class PersonalMemoryService {
     private List<String> readTags(String tagsJson) {
         if (!StringUtils.hasText(tagsJson)) return List.of();
         try {
-            return objectMapper.readValue(tagsJson, new TypeReference<List<String>>() { });
+            var tags = objectMapper.readValue(tagsJson, new TypeReference<List<String>>() { });
+            return tags == null ? List.of() : tags;
         } catch (JsonProcessingException e) {
             return List.of();
         }
@@ -639,7 +917,7 @@ public class PersonalMemoryService {
         return "personal-key:" + sha256(key.trim().toLowerCase(Locale.ROOT));
     }
 
-    static String sha256(String value) {
+    public static String sha256(String value) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
@@ -653,77 +931,11 @@ public class PersonalMemoryService {
         }
     }
 
-    private static double lexicalScore(PersonalMemoryEntity memory, String normalizedQuery) {
-        if (normalizedQuery.isEmpty()) {
-            return 1.0d;
-        }
-        String title = normalize(memory.getTitle());
-        String content = normalize(memory.getContent());
-        // Global rules and preferences stay available without lexical overlap. Facts and notes
-        // need lexical or profile-intent relevance, so unrelated private data is not injected.
-        double score = switch (memory.getMemoryType() == null ? "" : memory.getMemoryType()) {
-            case "RULE" -> 3.0d;
-            case "PREFERENCE" -> 1.5d;
-            default -> 0.0d;
-        };
-        score += profileIntentScore(memory.getSemanticKey(), normalizedQuery);
-        if (title.equals(normalizedQuery)) {
-            score += 8;
-        } else if (title.contains(normalizedQuery)) {
-            score += 4;
-        }
-        if (content.contains(normalizedQuery)) {
-            score += 3;
-        }
-        for (String token : queryTokens(normalizedQuery)) {
-            if (title.contains(token)) score += 1.5;
-            if (content.contains(token)) score += 1;
-        }
-        // Chinese questions normally have no spaces between words. A short shared phrase
-        // lets a note match a natural sentence without treating every shared character as relevant.
-        if (hasSharedChinesePhrase(normalizedQuery, title, content)) score += 1;
-        return score;
-    }
-
-    private static boolean hasSharedChinesePhrase(String query, String title, String content) {
-        int[] characters = query.codePoints().toArray();
-        for (int i = 0; i + 2 < characters.length; i++) {
-            if (Character.UnicodeScript.of(characters[i]) != Character.UnicodeScript.HAN
-                    || Character.UnicodeScript.of(characters[i + 1]) != Character.UnicodeScript.HAN
-                    || Character.UnicodeScript.of(characters[i + 2]) != Character.UnicodeScript.HAN) continue;
-            String phrase = new String(characters, i, 3);
-            if (title.contains(phrase) || content.contains(phrase)) return true;
-        }
-        return false;
-    }
-
-    private static double profileIntentScore(String semanticKey, String query) {
-        if (!StringUtils.hasText(semanticKey) || !StringUtils.hasText(query)) {
-            return 0.0d;
-        }
-        if (semanticKey.equals(semanticSourceRef("profile:name"))
-                && containsAny(query, "名字", "姓名", "称呼", "我是谁", "name", "who am i", "call me")) {
-            return 6.0d;
-        }
-        if (semanticKey.equals(semanticSourceRef("profile:location"))
-                && containsAny(query, "住哪", "住在", "哪里", "哪儿", "城市", "地点", "当地", "本地", "附近",
-                "天气", "location", "where", "city", "live", "local", "nearby", "weather")) {
-            return 6.0d;
-        }
-        if (semanticKey.equals(semanticSourceRef("profile:timezone"))
-                && containsAny(query, "时区", "几点", "当地时间", "timezone", "time zone", "local time")) {
-            return 6.0d;
-        }
-        if (semanticKey.equals(semanticSourceRef("profile:role"))
-                && containsAny(query, "岗位", "职位", "角色", "职业", "工作", "job", "role", "position", "career")) {
-            return 6.0d;
-        }
-        if (semanticKey.equals(semanticSourceRef("response-language"))
-                && containsAny(query, "语言", "中文", "英文", "英语", "回答", "回复",
-                "language", "chinese", "english", "respond", "reply")) {
-            return 6.0d;
-        }
-        return 0.0d;
+    static Set<String> profileIntents(String query) {
+        var keys = new LinkedHashSet<String>();
+        if (containsAny(query, "语言", "中文", "英文", "英语", "language", "chinese", "english"))
+            keys.add(semanticSourceRef("response-language"));
+        return keys;
     }
 
     private static boolean containsAny(String value, String... fragments) {
@@ -733,21 +945,13 @@ public class PersonalMemoryService {
         return false;
     }
 
-    private static List<String> queryTokens(String query) {
-        return Pattern.compile("[\\s,，。！？、;；:：]+")
-                .splitAsStream(query)
-                .map(String::trim)
-                .filter(token -> token.length() >= 2)
-                .distinct()
-                .limit(16)
-                .toList();
-    }
 
     private static LocalDateTime parseDate(String value) {
         String date = trim(value);
         if (date == null) return null;
         try {
-            return OffsetDateTime.parse(date).toLocalDateTime();
+            // Keep the same wall clock as DATETIME and all lifecycle comparisons.
+            return OffsetDateTime.parse(date).atZoneSameInstant(ZoneId.systemDefault()).toLocalDateTime();
         } catch (Exception ignored) {
             try {
                 return LocalDateTime.parse(date);
@@ -769,25 +973,29 @@ public class PersonalMemoryService {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
     }
 
-    private record ScoredMemory(PersonalMemoryEntity memory, double score) {
-    }
-
     /**
      * {@code source} is MANUAL (default), CONVERSATION or AI_TOOL. {@code groupId} files it into that
-     * group; otherwise {@code projectCode} picks the layer (empty means personal) and the type picks the
-     * group.
+     * group; otherwise {@code projectCode} picks the layer (empty means personal) and
+     * {@code defaultGroupKind} picks its default group independently of the usage, falling back to type.
      */
     public record RememberCommand(String type, String semanticKey, String title, String content,
                                   List<String> tags, String expiresAt, String clientRequestId,
                                   String source, String sessionId, String traceId, String agentId,
-                                  String projectCode, Long groupId) {
+                                  String projectCode, Long groupId, String defaultGroupKind) {
+        /** A page may choose the destination and usage, never claim another source or agent. */
+        public RememberCommand asManual() {
+            return new RememberCommand(type, semanticKey, title, content, tags, expiresAt, clientRequestId,
+                    SOURCE_MANUAL, null, null, null, projectCode, groupId, defaultGroupKind);
+        }
     }
 
     public record UpdateCommand(String type, String title, String content, List<String> tags, String expiresAt,
-                                Long groupId) {
+                                Long groupId, String expectedRevision) {
     }
 
-    public record EraseAllCommand(String confirmation) {
+    public record ErasePreview(String revision, int total, int groups, int defaults) {}
+
+    public record EraseAllCommand(String confirmation, String expectedRevision) {
     }
 
     public record EraseAllView(String status, int memoriesErased, int groupsErased,
@@ -796,7 +1004,17 @@ public class PersonalMemoryService {
 
     /** {@code projectCode} adds that project's layer to the personal layer. */
     public record QueryCommand(String query, List<String> types, Integer topK, Integer maxChars,
-                               String sessionId, String traceId, String agentId, String projectCode) {
+                               String sessionId, String traceId, String agentId, String projectCode,
+                               @com.fasterxml.jackson.annotation.JsonIgnore boolean automatic) {
+        public QueryCommand(String query, List<String> types, Integer topK, Integer maxChars,
+                            String sessionId, String traceId, String agentId, String projectCode) {
+            this(query, types, topK, maxChars, sessionId, traceId, agentId, projectCode, false);
+        }
+
+        /** Only the trusted context builder requests a small allowance for stable response preferences. */
+        public QueryCommand forTurn() {
+            return new QueryCommand(query, types, topK, maxChars, sessionId, traceId, agentId, projectCode, true);
+        }
     }
 
     /** {@code layer} is PERSONAL or PROJECT; {@code scope} is {@code personal} or {@code project:<code>}. */
@@ -804,20 +1022,21 @@ public class PersonalMemoryService {
                              String layer, String scope, String projectCode, String layerName,
                              Long groupId, String groupName,
                              String sourceType, String sourceAgentId, LocalDateTime expiresAt,
-                             LocalDateTime createdAt, LocalDateTime updatedAt) {
+                             LocalDateTime createdAt, LocalDateTime updatedAt, String revision) {
     }
 
     public record MemoryPage(List<MemoryView> items, long total, int limit, int offset) {
     }
 
-    public record RememberResult(MemoryView memory, boolean created, boolean idempotentReplay, boolean updated) {
-    }
+    public record RememberResult(MemoryView memory, boolean created, boolean idempotentReplay,
+                                 boolean requiresConfirmation) {}
 
     public record ForgetView(Long id, LocalDateTime deletedAt) {
     }
 
     public record QueryHit(Long id, String type, String title, String content, double score,
-                           LocalDateTime updatedAt, String projectCode) {
+                           LocalDateTime updatedAt, String projectCode, String revision,
+                           @com.fasterxml.jackson.annotation.JsonIgnore String semanticKey) {
     }
 
     public record QueryResult(List<QueryHit> hits, int candidateCount, int usedChars, int maxChars,
@@ -825,6 +1044,10 @@ public class PersonalMemoryService {
     }
 
     public record ExportView(String schema, LocalDateTime exportedAt, String tenantId, String userId,
-                             String ownerDomain, List<MemoryView> memories) {
+                             String ownerDomain, List<MemoryView> memories, List<PersonalInputDefaultStore.Item> defaults) {
+        public ExportView(String schema, LocalDateTime exportedAt, String tenantId, String userId,
+                          String ownerDomain, List<MemoryView> memories) {
+            this(schema, exportedAt, tenantId, userId, ownerDomain, memories, List.of());
+        }
     }
 }

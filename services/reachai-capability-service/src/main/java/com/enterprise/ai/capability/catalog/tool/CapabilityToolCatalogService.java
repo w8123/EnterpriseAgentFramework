@@ -5,12 +5,9 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionParameter;
-import com.enterprise.ai.capability.catalog.CapabilitySourceOwnership;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -26,7 +23,6 @@ public class CapabilityToolCatalogService {
 
     private final ToolDefinitionMapper toolMapper;
     private final ScanProjectMapper projectMapper;
-    private final ScanProjectToolMapper scanToolMapper;
     private final ObjectMapper objectMapper;
 
     /** Technical invocation projection; business asset reads use their owner catalog. */
@@ -35,7 +31,7 @@ public class CapabilityToolCatalogService {
         int pageNum = Math.max(1, current);
         int pageSize = Math.min(100, Math.max(1, size));
         LambdaQueryWrapper<ToolDefinitionEntity> wrapper = new LambdaQueryWrapper<>();
-        wrapper.in(ToolDefinitionEntity::getAssetType, List.of("BUSINESS_METHOD", "HTTP_API"));
+        wrapper.eq(ToolDefinitionEntity::getAssetType, "BUSINESS_METHOD");
         if (StringUtils.hasText(keyword)) {
             String term = keyword.trim();
             wrapper.and(q -> q.like(ToolDefinitionEntity::getName, term)
@@ -66,7 +62,7 @@ public class CapabilityToolCatalogService {
         }
         return Optional.ofNullable(toolMapper.selectOne(new LambdaQueryWrapper<ToolDefinitionEntity>()
                 .eq(ToolDefinitionEntity::getName, name.trim())
-                .in(ToolDefinitionEntity::getAssetType, List.of("BUSINESS_METHOD", "HTTP_API"))
+                .eq(ToolDefinitionEntity::getAssetType, "BUSINESS_METHOD")
                 .last("limit 1")));
     }
 
@@ -76,7 +72,7 @@ public class CapabilityToolCatalogService {
                 .select(ToolDefinitionEntity::getId, ToolDefinitionEntity::getName, ToolDefinitionEntity::getQualifiedName,
                         ToolDefinitionEntity::getProjectId, ToolDefinitionEntity::getProjectCode, ToolDefinitionEntity::getAssetType)
                 .eq(ToolDefinitionEntity::getName, name.trim())
-                .in(ToolDefinitionEntity::getAssetType, List.of("BUSINESS_METHOD", "HTTP_API"))
+                .eq(ToolDefinitionEntity::getAssetType, "BUSINESS_METHOD")
                 .last("limit 1")));
     }
 
@@ -90,22 +86,6 @@ public class CapabilityToolCatalogService {
         }
         ScanProjectEntity project = projectMapper.selectById(projectId);
         return project == null ? null : project.getName();
-    }
-
-    public Optional<ScanProjectToolEntity> findCatalogScanTool(ToolDefinitionEntity entity) {
-        if (entity == null || entity.getProjectId() == null || entity.getId() == null) {
-            return Optional.empty();
-        }
-        return Optional.ofNullable(scanToolMapper.selectOne(new LambdaQueryWrapper<ScanProjectToolEntity>()
-                .eq(ScanProjectToolEntity::getProjectId, entity.getProjectId())
-                .eq(ScanProjectToolEntity::getGlobalToolDefinitionId, entity.getId())
-                .last("limit 1")));
-    }
-
-    public boolean isSdkBackedTool(ToolDefinitionEntity entity) {
-        return entity != null
-                && (StringUtils.hasText(entity.getSourceQualifiedName())
-                || CapabilitySourceOwnership.isSdkLocation(entity.getSourceLocation()));
     }
 
 }

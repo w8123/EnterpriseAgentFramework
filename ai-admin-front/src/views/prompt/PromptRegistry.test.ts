@@ -17,6 +17,8 @@ import {
   type PlatformSessionView,
 } from '@/auth/platformSession'
 import {
+  PLATFORM_PERMISSION_AGENT_READ,
+  PLATFORM_PERMISSION_READ,
   PLATFORM_PERMISSION_WORKFLOW_READ,
   PLATFORM_PERMISSION_WORKFLOW_WRITE,
 } from '@/auth/platformAccess'
@@ -26,6 +28,7 @@ import type { ScanProject } from '@/types/scanProject'
 const apiMocks = vi.hoisted(() => ({
   getScanProjects: vi.fn(),
   listPromptTemplates: vi.fn(),
+  listIndependentPromptTemplates: vi.fn(),
 }))
 
 vi.mock('@/api/scanProject', () => ({
@@ -34,6 +37,7 @@ vi.mock('@/api/scanProject', () => ({
 
 vi.mock('@/api/prompt', () => ({
   listPromptTemplates: (...args: unknown[]) => apiMocks.listPromptTemplates(...args),
+  listIndependentPromptTemplates: apiMocks.listIndependentPromptTemplates,
   listPromptVersions: vi.fn(),
   diffPromptVersions: vi.fn(),
   publishPromptVersion: vi.fn(),
@@ -51,7 +55,7 @@ function createProject(id: number, projectCode: string, name = `项目 ${id}`): 
     projectCode,
     baseUrl: '',
     contextPath: '',
-    toolCount: 0,
+    apiCount: 0,
     status: 'created',
   }
 }
@@ -61,13 +65,16 @@ function createSession(options: {
   writableProjectCodes?: string[]
   globalRead?: boolean
   superAdmin?: boolean
+  readPermission?: string
+  flatWildcard?: boolean
 }): PlatformSessionView {
   sessionSeq += 1
   const permissionGrants: PlatformSessionView['principal']['permissionGrants'] = options.projectCodes.map((projectCode) => ({
-    permissionCode: PLATFORM_PERMISSION_WORKFLOW_READ,
+    permissionCode: options.readPermission || PLATFORM_PERMISSION_WORKFLOW_READ,
     scopeType: 'PROJECT',
     scopeValue: projectCode,
   }))
+  if (options.superAdmin) permissionGrants.push({ scopeType: 'GLOBAL', scopeValue: '*', permissionCode: '*' })
   if (options.globalRead) {
     permissionGrants.push({
       permissionCode: PLATFORM_PERMISSION_WORKFLOW_READ,
@@ -88,7 +95,7 @@ function createSession(options: {
     principal: {
       userId: 12,
       username: 'prompt-registry-tester',
-      permissions: options.superAdmin ? ['*'] : [PLATFORM_PERMISSION_WORKFLOW_READ],
+      permissions: options.superAdmin || options.flatWildcard ? ['*'] : [options.readPermission || PLATFORM_PERMISSION_WORKFLOW_READ],
       permissionGrants,
     },
   }
@@ -113,8 +120,9 @@ async function mountPromptRegistry(
         title: '提示词库',
         layoutMode: 'standard',
         projectScope: {
-          permission: PLATFORM_PERMISSION_WORKFLOW_READ,
+          permission: [PLATFORM_PERMISSION_WORKFLOW_READ, PLATFORM_PERMISSION_AGENT_READ, PLATFORM_PERMISSION_READ],
           resourceLabel: '提示词库',
+          authorizedCatalog: true,
           requiresProjectCode: true,
         },
       },
@@ -168,6 +176,7 @@ beforeEach(() => {
     data: [createProject(1, 'erp', 'ERP 系统'), createProject(2, 'crm', 'CRM 系统')],
   })
   apiMocks.listPromptTemplates.mockResolvedValue({ data: [] })
+  apiMocks.listIndependentPromptTemplates.mockResolvedValue({ data: [] })
 })
 
 afterEach(() => {
@@ -178,7 +187,7 @@ afterEach(() => {
 })
 
 describe('PromptRegistry overview usage guidance and empty-state behavior', () => {
-  it('explains prompt reference usage and shows project selection instead of create-prompt copy under all-projects scope', async () => {
+  it('lists standalone templates under all scope and loads only project templates after switching', async () => {
     const { wrapper, router } = await mountPromptRegistry('/prompts?scope=all', {
       projectCodes: ['erp', 'crm'],
       writableProjectCodes: ['erp'],
@@ -187,21 +196,12 @@ describe('PromptRegistry overview usage guidance and empty-state behavior', () =
     })
 
     const text = wrapper.text()
-    // Overview usage guidance matches code rules
-    expect(text).toContain('同一项目的 Agent、Workflow 和业务代码复用')
-
-    // Under all-projects scope: no create button and no misleading "click top-right create" empty copy
-    const createButtons = wrapper.findAll('button').filter((btn) => btn.text().trim() === '新建提示词')
-    expect(createButtons).toHaveLength(0)
-    expect(text).not.toContain('点击右上角「新建提示词」')
-    expect(text).toContain('请先选择业务系统项目')
-    expect(text).toContain('选定项目后')
+    expect(text).toContain('独立提示词按模板 ID 复用')
+    expect(text).toContain('新建提示词')
+    expect(apiMocks.listIndependentPromptTemplates).toHaveBeenCalledTimes(1)
     expect(apiMocks.listPromptTemplates).not.toHaveBeenCalled()
 
-    // Quick-picking a concrete project switches scope and loads templates
-    const quickPickButtons = wrapper.findAll('.project-scope-state__quick-item')
-    expect(quickPickButtons).toHaveLength(2)
-    await quickPickButtons[0].trigger('click')
+    await router.push('/prompts?projectId=1&projectCode=erp')
     await flushPromises()
     await nextTick()
     await flushPromises()
@@ -226,6 +226,14 @@ describe('PromptRegistry overview usage guidance and empty-state behavior', () =
     await nextTick()
     expect(wrapper.find('.publish-dialog-stub').attributes('data-open')).toBe('true')
     expect(wrapper.find('.publish-dialog-stub').attributes('data-project-code')).toBe('erp')
+  })
+
+  it.each([PLATFORM_PERMISSION_AGENT_READ, PLATFORM_PERMISSION_READ])('uses project read grants for %s and rejects flat wildcard writes', async readPermission => {
+    const { wrapper } = await mountPromptRegistry('/prompts?projectId=1&projectCode=erp', {
+      projectCodes: ['erp'], readPermission, flatWildcard: true, writableProjectCodes: ['other'],
+    })
+    expect(apiMocks.listPromptTemplates).toHaveBeenCalledWith('erp')
+    expect(wrapper.findAll('button').some(btn => btn.text().trim() === '新建提示词')).toBe(false)
   })
 
   it('omits create action and misleading create copy when a concrete project is read-only', async () => {

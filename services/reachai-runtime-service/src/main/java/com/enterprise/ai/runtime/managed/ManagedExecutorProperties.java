@@ -27,23 +27,6 @@ public class ManagedExecutorProperties implements ManagedExecutorPolicyPort {
     private final int maxEventBytes;
     private final int maxWorkerRequestBytes;
 
-    public ManagedExecutorProperties(
-            boolean enabled,
-            boolean autoRouteEnabled,
-            String allowedProjects,
-            String allowedProfiles,
-            int maxClusterConcurrency,
-            int workerTokenTtlSeconds,
-            int workerLeaseSeconds,
-            int maxObjectiveCharacters,
-            int maxEventBatchSize,
-            int maxEventBytes,
-            int maxWorkerRequestBytes) {
-        this(enabled, autoRouteEnabled, allowedProjects, allowedProfiles, "CODEX",
-                maxClusterConcurrency, workerTokenTtlSeconds, workerLeaseSeconds,
-                maxObjectiveCharacters, maxEventBatchSize, maxEventBytes, maxWorkerRequestBytes);
-    }
-
     @Autowired
     public ManagedExecutorProperties(
             @Value("${reachai.runtime.managed-executor.enabled:false}") boolean enabled,

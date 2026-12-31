@@ -70,16 +70,16 @@ public class DocumentArtifactLifecycleIT {
                 context.jdbc.update("UPDATE knowledge_document_import_job SET status='COMPLETED'");
             });
             new TransactionTemplate(context.manager).executeWithoutResult(status -> {
-                context.deletion().deleteByFileId("kb", "first");
+                context.deletion().deleteFileById("first");
                 status.setRollbackOnly();
             });
             assertEquals(2, context.jdbc.queryForObject("SELECT COUNT(*) FROM knowledge_file_info", Integer.class));
             assertEquals(2, context.count("state='RETAINED'"));
-            context.deletion().deleteByFileId("kb", "first");
+            context.deletion().deleteFileById("first");
             context.reclaimer().reclaimPending();
             assertEquals("真实原件内容", context.read(original));
             assertEquals(2, context.count("state='RECLAIMING'"));
-            context.deletion().deleteByFileId("kb", "second");
+            context.deletion().deleteFileById("second");
             context.due();
             // Reconstruct both the backend and lifecycle service from committed state.
             new Context(source, context.root).reclaimer().reclaimPending();
@@ -252,7 +252,7 @@ public class DocumentArtifactLifecycleIT {
         }
 
         void file(String file, String original, String parsed) {
-            jdbc.update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name,source_object_key,parse_artifact_object_key) VALUES (?,7,'已发布文件',?,?)", file, original, parsed);
+            jdbc.update("INSERT INTO knowledge_file_info(file_id,knowledge_base_id,file_name,source_object_key,parse_artifact_object_key,record_generation) VALUES (?,7,'已发布文件',?,?,REPLACE(UUID(),'-',''))", file, original, parsed);
             assertEquals("已发布文件", jdbc.queryForObject("SELECT file_name FROM knowledge_file_info WHERE file_id=?", String.class, file));
         }
 

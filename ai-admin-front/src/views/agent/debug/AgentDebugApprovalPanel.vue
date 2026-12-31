@@ -23,7 +23,8 @@
           v-if="item.uiRequest"
           class="interaction-card"
           :payload="item.uiRequest"
-          @action="(act, vals) => emit('action', item, act, vals)"
+          @submit="(action, values) => emit('submit', item, action, values)"
+          @cancel="emit('cancel', item)"
         />
       </article>
     </div>
@@ -44,34 +45,18 @@ defineProps<{
 const emit = defineEmits<{
   refresh: []
   'open-trace': [traceId: string]
-  action: [approval: PendingHumanApproval, action: string, values: Record<string, unknown>]
+  submit: [approval: PendingHumanApproval, action: string, values: Record<string, unknown>]
+  cancel: [approval: PendingHumanApproval]
 }>()
 </script>
 
 <style scoped lang="scss">
-.agent-header-meta,
-.toolbar-title,
-.toolbar-actions,
-.run-state,
-.message-meta,
-.tool-chip,
-.elapsed-chip,
-.trace-link,
-.detail-header-actions,
-.insight-summary,
-.execution-state,
 .approval-title,
-.approval-meta,
-.approval-policy {
+.approval-meta {
   display: flex;
   align-items: center;
 }
 
-.header-copy-button,
-.toolbar-icon-button,
-.detail-action-button,
-.trace-link,
-.execution-step > button,
 .approval-meta button {
   appearance: none;
   border: 0;
@@ -79,7 +64,6 @@ const emit = defineEmits<{
   cursor: pointer;
 }
 
-.execution-panel,
 .approval-panel {
   padding: 0 2px 12px;
 }

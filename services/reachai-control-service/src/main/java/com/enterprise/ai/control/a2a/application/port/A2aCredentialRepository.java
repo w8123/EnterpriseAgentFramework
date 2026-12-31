@@ -8,7 +8,6 @@ import java.util.Optional;
 
 public interface A2aCredentialRepository {
     Optional<A2aCredential> findById(long id);
-    Optional<A2aCredential> findUsableByKey(String credentialKey, LocalDateTime now);
     Optional<A2aCredential> findUsableByKeyAndVersion(String credentialKey, int versionNo, LocalDateTime now);
     boolean existsByKey(String credentialKey);
     int nextVersion(String credentialKey);

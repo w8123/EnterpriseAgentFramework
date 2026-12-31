@@ -46,6 +46,9 @@ public class CapabilityProjectLookupService {
         body.put("projectId", project.getId());
         body.put("projectCode", project.getProjectCode());
         body.put("name", project.getName());
+        body.put("projectKind", project.getProjectKind());
+        body.put("businessPageUrl", project.getBusinessPageUrl());
+        body.put("openapiDocumentUploaded", StringUtils.hasText(project.getOpenapiDocumentSha256()));
         body.put("sdkRegistrationStatus", project.getSdkRegistrationStatus());
         body.put("sdkLanguage", project.getSdkLanguage());
         body.put("environment", project.getEnvironment());

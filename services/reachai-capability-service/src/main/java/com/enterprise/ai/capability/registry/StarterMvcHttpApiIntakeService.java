@@ -53,26 +53,34 @@ public class StarterMvcHttpApiIntakeService {
      * A missing inventory carries no removal instruction; a present empty Starter inventory is complete.
      * Safe snapshot receipts remain the Registry adapter's responsibility.
      */
-    public Plan prepare(ScanProjectEntity project, String syncId, List<HttpApiRegistration> registrations) {
+    public Plan prepare(ScanProjectEntity project, String syncId, String serviceCode,
+                        List<HttpApiRegistration> registrations) {
+        String partition = ServicePartitionSupport.normalizeServiceCode(serviceCode);
         HttpApiServiceScope scope = new HttpApiServiceScope(project.getId(), project.getProjectCode(),
                 defaultString(project.getEnvironment(), "default"));
-        if (registrations == null) return Plan.unsupported(scope);
+        if (registrations == null) return Plan.unsupported(scope, partition);
         var prepared = inventories.prepare(scope, HttpApiSourceKind.STARTER_MVC, registrations,
-                "HTTP API 同步清单", registration -> new HttpApiAssetService.ObserveRequest(scope,
-                        HttpApiSourceKind.STARTER_MVC, registration.sourceKey(), registration.sourceLocation(),
-                        syncId, contract(registration), registration.businessGroups()));
+                "HTTP API 同步清单", registration -> {
+                    String key = ServicePartitionSupport.partitionHttpSourceKey(partition, registration.sourceKey());
+                    return new HttpApiAssetService.ObserveRequest(scope, HttpApiSourceKind.STARTER_MVC, key,
+                            registration.sourceLocation(), syncId, contract(registration), registration.businessGroups());
+                });
         List<PreparedOperation> operations = prepared.stream().map(item -> new PreparedOperation(
                 item.request(), safeSnapshotRegistration(item.request(), item.canonical()))).toList();
-        return new Plan(true, scope, operations);
+        return new Plan(true, scope, partition, operations);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
     public HttpApiSyncSummary observe(Plan plan) {
         Objects.requireNonNull(plan, "Prepared Starter HTTP API inventory is required");
-        var summary = inventories.observe(plan.scope(), HttpApiSourceKind.STARTER_MVC,
-                plan.supported(), plan.supported(),
-                plan.operations().stream().map(PreparedOperation::request).toList(),
-                plan.supported() ? null : "本次 Starter 同步未包含 HTTP API 清单，旧来源尚未重新确认");
+        var requests = plan.operations().stream().map(PreparedOperation::request).toList();
+        var summary = plan.serviceCode() == null
+                ? inventories.observe(plan.scope(), HttpApiSourceKind.STARTER_MVC,
+                        plan.supported(), plan.supported(), requests,
+                        plan.supported() ? null : "本次 Starter 同步未包含 HTTP API 清单，旧来源尚未重新确认")
+                : inventories.observePartition(plan.scope(), HttpApiSourceKind.STARTER_MVC,
+                        ServicePartitionSupport.httpSourceKeyPrefix(plan.serviceCode()), plan.supported(), requests,
+                        plan.supported() ? null : "本次微服务同步未包含 HTTP API 清单，该服务旧来源尚未重新确认");
         return new HttpApiSyncSummary(summary.supported(), summary.observed(), summary.observed(), summary.removed());
     }
 
@@ -193,11 +201,11 @@ public class StarterMvcHttpApiIntakeService {
         return StringUtils.hasText(value) ? value.trim() : fallback;
     }
 
-    public record Plan(boolean supported, HttpApiServiceScope scope, List<PreparedOperation> operations) {
+    public record Plan(boolean supported, HttpApiServiceScope scope, String serviceCode, List<PreparedOperation> operations) {
         public Plan { operations = List.copyOf(operations); }
 
-        static Plan unsupported(HttpApiServiceScope scope) {
-            return new Plan(false, scope, List.of());
+        static Plan unsupported(HttpApiServiceScope scope, String serviceCode) {
+            return new Plan(false, scope, serviceCode, List.of());
         }
 
         public List<HttpApiRegistration> snapshotRegistrations() {

@@ -28,7 +28,7 @@ final class ReachAI
     private $catalog;
     /** @var RegistryClient */
     private $registry;
-    /** @var Transport */
+    /** @var HttpTransport */
     private $transport;
     /** @var ReachAiResources|null */
     private $resources;
@@ -62,7 +62,7 @@ final class ReachAI
         }
         $transport = $dependencies['transport'] ?? new CurlTransport();
         $nonceStore = $dependencies['nonceStore'] ?? new FileNonceStore();
-        if (!$transport instanceof Transport || !$nonceStore instanceof NonceStore) {
+        if (!$transport instanceof HttpTransport || !$nonceStore instanceof NonceStore) {
             throw new \InvalidArgumentException('transport/nonceStore have the wrong type');
         }
         $this->transport = $transport;
@@ -81,7 +81,7 @@ final class ReachAI
 
     /**
      * Declare a business method. Options: title, description, sideEffect (READ|WRITE|IDEMPOTENT_WRITE|IRREVERSIBLE,
-     * default WRITE), businessIdentityRequired, requiredRoles, parameters, returns, businessIndexResolver.
+     * default WRITE), businessIdentityRequired, requiredRoles, parameters, returns.
      *
      * @param array<string, mixed> $options
      */
@@ -184,7 +184,7 @@ final class ReachAI
             'businessSessionId' => $principal->businessSessionId,
             'businessSessionExpiresAt' => $principal->businessSessionExpiresAt,
         ], false, true);
-        $data = array_key_exists('data', $result) ? $result['data'] : $result;
+        $data = ($result['code'] ?? null) === 200 ? ($result['data'] ?? null) : null;
         if (!is_array($data) || !is_string($data['token'] ?? null) || $data['token'] === '') {
             throw new ReachAIException('invalid Embed response');
         }
@@ -212,33 +212,14 @@ final class ReachAI
             'projectCode' => $this->options->projectCode,
             'businessSessionId' => $businessSessionId,
         ], false, true);
-        if ((string) ($result['code'] ?? '') !== '200') {
+        if (($result['code'] ?? null) !== 200) {
             throw new ReachAIException('business session revocation not confirmed');
         }
     }
 
-    /**
-     * @param array<string, mixed> $record
-     * @return array<string, mixed>
-     */
-    public function indexUpsert(string $indexCode, array $record): array
+    public function businessIndex(string $code): BusinessIndex
     {
-        return $this->indexSend($indexCode, 'upsert', $record);
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $records
-     * @return array<string, mixed>
-     */
-    public function indexBatch(string $indexCode, array $records): array
-    {
-        return $this->indexSend($indexCode, 'batch', ['items' => array_values($records)]);
-    }
-
-    /** @return array<string, mixed> */
-    public function indexDelete(string $indexCode, string $bizId): array
-    {
-        return $this->indexSend($indexCode, 'delete', ['bizId' => $bizId]);
+        return new BusinessIndex($this->registry, $this->options->projectCode, $code);
     }
 
     /**
@@ -379,9 +360,6 @@ final class ReachAI
             if (!$invoked) {
                 throw new ReachAIException('security bridge did not invoke the capability');
             }
-            if ($handler->businessIndexResolver) {
-                return Response::json(200, BusinessIndexResolution::validate($bridged, $arguments[0], $identity));
-            }
             return Response::json(200, $handler->prepareResult($bridged));
         } catch (\Throwable $e) {
             $this->log('capability ' . $name . ' failed: ' . get_class($e), $e);
@@ -457,20 +435,6 @@ final class ReachAI
             }
         }
         return $value;
-    }
-
-    /**
-     * @param array<string, mixed> $body
-     * @return array<string, mixed>
-     */
-    private function indexSend(string $indexCode, string $operation, array $body): array
-    {
-        if (preg_match('/^[a-z0-9][a-z0-9_-]{0,95}$/', $this->options->projectCode) !== 1
-            || preg_match('/^[A-Za-z][A-Za-z0-9_]{1,62}$/', $indexCode) !== 1) {
-            throw new \InvalidArgumentException('invalid business index path');
-        }
-        $path = '/api/knowledge-ingress/projects/' . $this->options->projectCode . '/biz-index/' . $indexCode . '/' . $operation;
-        return $this->registry->post($path, $body, false, true, true);
     }
 
     private function log(string $message, ?\Throwable $error = null): void

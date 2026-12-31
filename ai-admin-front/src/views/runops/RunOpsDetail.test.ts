@@ -21,14 +21,9 @@ vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
 }))
 vi.mock('@/api/aiCodingTasks', () => ({ issueAiCodingHandoff: api.issueAiCodingHandoff }))
-vi.mock('@/auth/platformAccess', () => ({
-  hasPlatformResourcePermission: () => false,
-  PLATFORM_PERMISSION_RUNOPS_OPERATE: 'runops:operate',
-  PLATFORM_PERMISSION_WORKFLOW_WRITE: 'workflow:write',
-}))
 vi.mock('@/auth/platformSession', async () => {
   const { ref } = await import('vue')
-  return { platformSessionUser: ref({ permissionGrants: [] }) }
+  return { platformSessionUser: ref({ permissionGrants: [{ permissionCode: 'runops:operate', scopeType: 'PROJECT', scopeValue: 'replay-project' }] }) }
 })
 vi.mock('@/composables/useAiCodingTask', async () => {
   const { ref } = await import('vue')
@@ -56,6 +51,76 @@ describe('RunOps read-only refresh keyboard behavior', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     api.getRunOpsDetail.mockResolvedValue({ data: { summary: null, spans: [], toolCalls: [] } })
+  })
+
+  it('重放要求新输入，只提交输入和可选会话，不提交原用户或自定义角色', async () => {
+    const summary = { traceId: 'owned-completed-run', runType: 'AGENT', entryType: 'EMBED',
+      projectCode: 'replay-project', agentId: 'app', agentConfigVersionId: 10, status: 'COMPLETED', userId: 'old-user' }
+    api.getRunOpsDetail.mockResolvedValue({ data: { summary, guardDecisions: [], repairHints: [], toolCalls: [], spans: [] } })
+    api.replayRunOpsTrace.mockResolvedValue({ data: { replayTraceId: 'new-run' } })
+    const wrapper = mountDetail()
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as unknown as {
+        replayForm: Record<string, unknown>; openReplayDialog(): void; replayTrace(): Promise<void>
+      }
+      vm.openReplayDialog()
+      expect(vm.replayForm).not.toHaveProperty('userId')
+      Object.assign(vm.replayForm, { userId: 'old-user', roles: ['admin'], messageOverride: ' ' })
+      await vm.replayTrace()
+      expect(api.replayRunOpsTrace).not.toHaveBeenCalled()
+      Object.assign(vm.replayForm, { messageOverride: ' 新输入 ', sessionId: ' test-session ' })
+      await vm.replayTrace()
+      expect(api.replayRunOpsTrace).toHaveBeenCalledWith('owned-completed-run', { messageOverride: '新输入', sessionId: 'test-session' })
+    } finally { wrapper.unmount() }
+  })
+
+  it('按流程显示执行与调整，不重复首条，不输出决策参数或不可信原因', async () => {
+    const run = { mode: 'SMART', routing: 'REQUIRED', workflowVersionId: 8, toolName: 'orders', extraCalls: 1,
+      decisions: [
+        { nodeId: 'find', action: 'ADJUST', accepted: true, reason: 'APPLIED', arguments: { token: 'private' } },
+        { nodeId: 'find', action: 'SKIP', accepted: false, reason: 'DENIED' },
+        { nodeId: 'check', action: 'RETRY', accepted: false, reason: 'do-not-display' },
+      ], suggestions: ['核对检索条件'] }
+    const summary: RunSummary = { traceId: 'owned-completed-run', runType: 'AGENT', entryType: 'EMBED',
+      runtimeType: 'AGENT', status: 'COMPLETED', metadata: { sop: run, sopRuns: [run, null, {
+        mode: 'SUPERVISED', workflowId: 'audit', issues: ['未查到订单'],
+      }] } }
+    api.getRunOpsDetail.mockResolvedValue({ data: { summary, guardDecisions: [], repairHints: [], toolCalls: [], spans: [] } })
+    const wrapper = mountDetail()
+    await flushPromises()
+    const section = wrapper.get('.sop-runs')
+    expect(section.findAll('details')).toHaveLength(2)
+    expect(section.text()).toContain('智能执行')
+    expect(section.text()).toContain('必须使用')
+    expect(section.text()).toContain('调整输入')
+    expect(section.text()).toContain('未采纳 · 超出允许范围')
+    expect(section.text()).toContain('核对检索条件')
+    expect(section.text()).toContain('未查到订单')
+    expect(section.html()).not.toContain('private')
+    expect(section.html()).not.toContain('do-not-display')
+    wrapper.unmount()
+  })
+
+  it('摘要尚未生成时从流程复核事件显示补查结果和计量，不读取普通节点元数据', async () => {
+    const metadata = { mode: 'SMART', workflowId: 'stock', toolName: 'check_stock', usage: { inputTokens: 1234 },
+      decisions: [{ nodeId: 'stock', action: 'READ', accepted: true, reason: 'READ_COMPLETED' },
+        { nodeId: 'stock', action: 'RETRY', accepted: true, reason: 'OBSERVED' }] }
+    api.getRunOpsDetail.mockResolvedValue({ data: {
+      summary: { traceId: 'owned-completed-run', runType: 'AGENT', entryType: 'EMBED', status: 'RUNNING' },
+      guardDecisions: [], repairHints: [], toolCalls: [], spans: [
+        { id: 1, spanType: 'WORKFLOW_NODE', metadata: { ...metadata, toolName: 'untrusted' } },
+        { id: 2, spanType: 'SOP_REVIEW', metadata },
+      ],
+    } })
+    const wrapper = mountDetail()
+    await flushPromises()
+    const section = wrapper.get('.sop-runs')
+    expect(section.text()).toContain('输入 Token 1,234')
+    expect(section.text()).toContain('查询已完成')
+    expect(section.text()).toContain('流程实际发生')
+    expect(section.text()).not.toContain('untrusted')
+    wrapper.unmount()
   })
 
   it('leaves activation to the actual button while retaining its tooltip and read-only refresh', async () => {

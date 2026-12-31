@@ -37,13 +37,12 @@ final class SupervisorToolFactoryAndDelegationRunner {
             @Override public String getName() { return PLAN_TOOL; }
             @Override public String getDescription() {
                 return "Plan Workflow, A2A, Managed Executor or handoff calls (except an eligible single direct flow), "
-                        + "and revise only after a failed planned call. After a failure, use an empty "
+                        + "then plan dependent reads after a completed lookup. Revise an unfinished plan only after a failed call "
+                        + "or at a declared SMART review point. After a failure, use an empty "
                         + "workflowToolNames list only when no permitted execution tool can safely continue.";
             }
             @Override public Map<String, Object> getParameters() {
-                return Map.of(
-                        "type", "object",
-                        "properties", Map.of(
+                var properties = new LinkedHashMap<String,Object>(Map.of(
                                 "summary", Map.of("type", "string", "description", "Concise intent and strategy"),
                                 "steps", Map.of("type", "array", "items", Map.of("type", "string"),
                                         "description", "Ordered executable plan steps"),
@@ -51,7 +50,16 @@ final class SupervisorToolFactoryAndDelegationRunner {
                                         "description", "Exact ordered permitted Workflow, A2A, Managed Executor or handoff names. Exclude all other tools. "
                                                 + "A verified read-only Workflow may appear more than once for distinct queries; never repeat a write. "
                                                 + "May be empty only in a revised plan that abandons a failed planned path"),
-                                "reason", Map.of("type", "string", "description", "Why this plan or replan is needed")),
+                                "reason", Map.of("type", "string", "description", "Why this plan or replan is needed")));
+                if (SopPlan.offered(state, state.targets)) {
+                    properties.put("sopSteps", Map.of("type", "array", "description", SopPlan.CONTRACT,
+                            "items", Map.of("type", "object", "required", List.of("name", "values"), "properties", Map.of(
+                                    "name", Map.of("type", "string"), "values", Map.of("type", "object"),
+                                    "bindings", Map.of("type", "object"), "reviewAfter", Map.of("type", "boolean")))));
+                    properties.put("replaceRemaining", Map.of("type", "boolean",
+                            "description", "At a review point, replace only the unexecuted read-only SMART suffix."));
+                }
+                return Map.of("type", "object", "properties", properties,
                         "required", List.of("summary", "steps", "workflowToolNames"),
                         "additionalProperties", false);
             }
@@ -71,9 +79,7 @@ final class SupervisorToolFactoryAndDelegationRunner {
             @Override public Map<String, Object> getParameters() {
                 return Map.of(
                         "type", "object",
-                        "properties", Map.of(
-                                "summary", Map.of("type", "string",
-                                        "description", "Optional one-line note that finalization is starting")),
+                        "properties", Map.of(),
                         "additionalProperties", false);
             }
             @Override public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
@@ -85,6 +91,13 @@ final class SupervisorToolFactoryAndDelegationRunner {
                     String blockReason = state.finalAnswerBlockReason();
                     if (blockReason != null) {
                         return ToolResultBlock.error(blockReason);
+                    }
+                    if (state.employeeCapabilityTurn() && state.workflowCallCount.get() == 0
+                            && state.displayUiRequest == null && !state.confirmationPending()
+                            && state.capabilities.reviewFirstEmptySearch()) {
+                        return ToolResultBlock.error("首次关键词检索没有命中。若用户要查制度原文，换用用户提到的制度主题短词再检索一次，"
+                                + "不要用细项、完整标题或猜测的分类。保持用户条件和授权范围。"
+                                + "指定的精确词、无合适替代词或无需再查时，直接再次调用 begin_final_answer 说明未查到。");
                     }
                     String deterministic = state.singleKnowledgeNoEvidenceAnswer();
                     if (deterministic != null) {
@@ -116,6 +129,8 @@ final class SupervisorToolFactoryAndDelegationRunner {
                         "Execute the published Workflow " + target.workflow().getName());
             }
             @Override public Map<String, Object> getParameters() {
+                if (state.sopPlan != null && state.sopPlan.names().contains(tool.getToolName()))
+                    return Map.of("type", "object", "properties", Map.of(), "additionalProperties", false);
                 return effectiveInputSchema(state.adapter.objectMapper, tool, target);
             }
             @Override public Mono<ToolResultBlock> callAsync(ToolCallParam param) {
@@ -289,7 +304,7 @@ final class SupervisorToolFactoryAndDelegationRunner {
                         "等待人工确认", firstText(decision.reason(), decision.decision()),
                         Map.of("toolName", toolName, "decision", decision.decision()));
                 return Mono.just(ToolResultBlock.error(
-                        "A2A delegation policy is waiting for user confirmation. Stop and return the confirmation state.request."));
+                        "A2A delegation policy is waiting for user confirmation. Stop and return the confirmation request."));
             }
             state.guardDenyCount.incrementAndGet();
             state.executionPlan.fail(toolName);

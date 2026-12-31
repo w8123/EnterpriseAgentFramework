@@ -7,6 +7,7 @@ import com.enterprise.ai.common.capability.HttpApiFirstCallPolicy;
 import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.enterprise.ai.common.capability.WorkflowReadOnlyTrialPolicy;
 import com.enterprise.ai.common.capability.HttpApiResponseProtection;
+import com.enterprise.ai.runtime.execution.http.HttpApiBusinessError;
 import com.enterprise.ai.runtime.client.capability.RuntimeCapabilityCatalogClient;
 import com.enterprise.ai.runtime.credential.RuntimeWorkflowCredentialRuntime;
 import com.enterprise.ai.runtime.execution.RuntimeHttpApiToolExecutionPort;
@@ -37,6 +38,7 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
     private final RuntimeHttpApiConnectionService connections;
     private final RuntimeWorkflowHttpApiPinMapper pins;
     private final WorkflowHttpClient http;
+    private static final ObjectMapper BUSINESS_ERROR_MAPPER = new ObjectMapper();
     private final ObjectMapper json;
     private final ThreadLocal<DraftScope> draftScope = new ThreadLocal<>();
 
@@ -162,6 +164,10 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
 
     /** Read server-created release pins even before their final version binding; no author-provided risk is trusted. */
     public String publishedRiskFloor(GraphSpec.Node node) {
+        return "WRITE".equals(reviewContract(node).sideEffect()) ? "WRITE" : null;
+    }
+
+    RuntimeWorkflowRehearsal.Contract reviewContract(GraphSpec.Node node) {
         Long id = node == null || node.getRef() == null ? null : node.getRef().getDefinitionId();
         var row = id == null ? null : pins.selectById(id);
         if (row == null || !Objects.equals(row.getNodeId(), node.getId())
@@ -171,7 +177,18 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
             throw invalid("HTTP_API_PUBLISHED_PIN_INVALID");
         }
         Current current = checkedCurrent(row);
-        return HttpApiRequestPolicy.requiresWriteConfirmation(current.owner().acceptedContract().path("sideEffect").asText()) ? "WRITE" : null;
+        boolean write = HttpApiRequestPolicy.requiresWriteConfirmation(current.owner().acceptedContract().path("sideEffect").asText());
+        // A new release creates a new pin row. Compare the environment and binding, not that row ID.
+        var binding = java.util.Arrays.asList(row.getWorkflowId(), row.getProjectId(), row.getProjectCode(),
+                row.getNodeId(), row.getApiId(), row.getQualifiedName(), row.getEnvironment(), row.getAcceptedContractHash(),
+                row.getSourceSetRevision(), row.getConnectionRevision(), row.getCredentialRevision());
+        try {
+            byte[] material = json.writeValueAsBytes(binding);
+            String digest = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(material));
+            return new RuntimeWorkflowRehearsal.Contract(write ? "WRITE" : "READ", digest);
+        } catch (Exception invalid) {
+            throw new IllegalStateException("无法核对 HTTP API 评测版本", invalid);
+        }
     }
 
     /**
@@ -380,7 +397,7 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
             }
             Object result = response.parsedBody() == null ? response.body() : response.parsedBody();
             if (!write) {
-                String businessError = businessError(response.parsedBody());
+                String businessError = HttpApiBusinessError.detect(BUSINESS_ERROR_MAPPER, response.parsedBody());
                 if (businessError != null) {
                     // HTTP 200 carrying the system's own failure (not signed in, bad paging, ...): not a result.
                     return new Invocation(false, "HTTP_API_BUSINESS_ERROR", businessError, status, null,
@@ -394,60 +411,6 @@ public class RuntimeWorkflowHttpApiService implements RuntimeHttpApiToolExecutio
                     : "HTTP_API_WORKFLOW_PRE_DISPATCH_UNAVAILABLE", null, null, null, sideEffect,
                     attempted ? "UNCONFIRMED" : "NOT_DISPATCHED");
         }
-    }
-
-    private static final com.fasterxml.jackson.databind.ObjectMapper BUSINESS_ERROR_MAPPER =
-            new com.fasterxml.jackson.databind.ObjectMapper();
-
-    /**
-     * The failure a business system reports inside an HTTP 200 body, or null. Deliberately narrow: an
-     * explicit {@code success=false}, or an error code in a response envelope with no data payload.
-     */
-    static String businessError(Object parsedBody) {
-        java.util.Map<?, ?> body;
-        if (parsedBody instanceof java.util.Map<?, ?> map) {
-            body = map;
-        } else if (parsedBody instanceof com.fasterxml.jackson.databind.JsonNode node && node.isObject()) {
-            body = BUSINESS_ERROR_MAPPER.convertValue(node, java.util.Map.class);
-        } else {
-            return null;
-        }
-        boolean failed = Boolean.FALSE.equals(body.get("success"));
-        if (!failed) {
-            boolean payload = false;
-            for (String key : java.util.List.of("data", "result", "rows", "list", "records", "items", "content")) {
-                if (body.get(key) != null) payload = true;
-            }
-            if (!payload) {
-                boolean looksLikeEntity = body.containsKey("id")
-                        && !body.containsKey("code") && !body.containsKey("resultCode")
-                        && !body.containsKey("errcode") && !body.containsKey("errorCode")
-                        && !body.containsKey("errCode")
-                        && !body.containsKey("msg") && !body.containsKey("message") && !body.containsKey("error");
-                if (!looksLikeEntity) {
-                    for (String key : java.util.List.of("code", "resultCode", "errcode", "errorCode", "errCode", "status")) {
-                        Object value = body.get(key);
-                        Long number = value instanceof Number n ? Long.valueOf(n.longValue())
-                                : value instanceof String text && text.matches("-?\\d{1,12}") ? Long.valueOf(text) : null;
-                        if (number == null) continue;
-                        if (number >= 400 && number <= 599) {
-                            failed = true;
-                        } else if (!"status".equals(key) && number != 0L && number != 200L && number != 201L && number != 204L
-                                && (body.containsKey("msg") || body.containsKey("message") || body.containsKey("errmsg")
-                                || body.containsKey("errorMessage") || body.containsKey("resultMsg") || body.containsKey("error"))) {
-                            failed = true;
-                        }
-                    }
-                }
-            }
-        }
-        if (!failed) return null;
-        for (String key : java.util.List.of("message", "msg", "resultMsg", "errmsg", "errorMessage", "error")) {
-            if (body.get(key) instanceof String text && !text.isBlank()) {
-                return text.length() > 200 ? text.substring(0, 200) : text;
-            }
-        }
-        return "业务系统返回了失败结果";
     }
 
     /**

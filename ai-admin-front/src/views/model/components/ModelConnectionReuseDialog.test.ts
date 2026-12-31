@@ -33,8 +33,8 @@ describe('reuse a model connection', () => {
   beforeEach(() => { vi.clearAllMocks() })
 
   it('tests and creates without sending connection settings, and invalidates a changed model', async () => {
-    testModel.mockResolvedValue({ data: { code: 200, data: { success: true, latencyMs: 20, message: 'ok' } } })
-    createModel.mockResolvedValue({ data: { code: 200, data: { id: 'new-model' } } })
+    testModel.mockResolvedValue({ data: { success: true, latencyMs: 20, message: 'ok' } })
+    createModel.mockResolvedValue({ data: { id: 'new-model' } })
     const wrapper = mountDialog()
     const inputs = wrapper.findAll('input')
     await inputs[0]!.setValue('Chat')

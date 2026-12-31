@@ -17,7 +17,7 @@ class SupervisorDirectFlowAnswerTest {
     private static final String DIRECT = """
             {"nodes":[{"id":"t","type":"TOOL","config":{}},
                       {"id":"a","type":"ANSWER","config":{"directAnswer":true}},
-                      {"id":"b","type":"ANSWER","config":{"answerConfig":{"directAnswer":false}}}]}
+                      {"id":"b","type":"ANSWER","config":{"directAnswer":false}}]}
             """;
 
     private static RuntimeGraphSpecExecutionResult result(boolean success, String answer, String nodeId, String type) {

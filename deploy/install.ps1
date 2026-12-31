@@ -31,6 +31,8 @@ param(
     [switch]$Yes
 )
 $ErrorActionPreference = 'Stop'
+$VersionFromArgs = $PSBoundParameters.ContainsKey('Version')
+$RegistryFromArgs = $PSBoundParameters.ContainsKey('Registry')
 $SourceUrl = if ($env:REACHAI_SOURCE_URL) { $env:REACHAI_SOURCE_URL } else { 'https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main/deploy' }
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 
@@ -50,25 +52,28 @@ if (-not $Dir) {
     if ($PSCommandPath -and (Test-Path (Join-Path (Split-Path $PSCommandPath) 'reachai.env'))) { $Dir = Split-Path $PSCommandPath }
     else { $Dir = Join-Path $HOME 'reachai' }
 }
+$Dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dir)
 $EnvFile = Join-Path $Dir 'reachai.env'
 
-function Get-EnvValue([string]$Key) {
-    if (-not (Test-Path $EnvFile)) { return '' }
-    foreach ($line in [System.IO.File]::ReadAllLines($EnvFile)) {
-        if ($line -match "^$Key=(.*)$") { $value = $Matches[1] }
+function Get-EnvValue([string]$Key, [string]$File = $EnvFile) {
+    if (-not (Test-Path -LiteralPath $File)) { return '' }
+    $value = ''
+    foreach ($line in [System.IO.File]::ReadAllLines($File)) {
+        if ($line -match "^\s*(?:export\s+)?$Key\s*=(.*)$") { $value = $Matches[1].Trim() }
     }
-    return $value
+    if ($value -match '^"([^"]*)"\s*(?:#.*)?$' -or $value -match "^'([^']*)'\s*(?:#.*)?$") { return $Matches[1] }
+    return ($value -replace '\s+#.*$', '').Trim()
 }
 
-function Set-EnvValue([string]$Key, [string]$Value) {
-    $lines = [System.Collections.Generic.List[string]]([System.IO.File]::ReadAllLines($EnvFile))
+function Set-EnvValue([string]$Key, [string]$Value, [string]$File = $EnvFile) {
+    $lines = [System.Collections.Generic.List[string]]([System.IO.File]::ReadAllLines($File))
     $found = $false
     for ($i = 0; $i -lt $lines.Count; $i++) {
-        if ($lines[$i] -match "^$Key=") { $lines[$i] = "$Key=$Value"; $found = $true }
+        if ($lines[$i] -match "^\s*(?:export\s+)?$Key\s*=") { $lines[$i] = "$Key=$Value"; $found = $true }
     }
     if (-not $found) { $lines.Add("$Key=$Value") }
     # 不带 BOM 的 UTF-8：docker compose 读带 BOM 的文件会把第一个变量名读错
-    [System.IO.File]::WriteAllLines($EnvFile, $lines, $Utf8)
+    [System.IO.File]::WriteAllLines($File, $lines, $Utf8)
 }
 
 function Compose {
@@ -160,7 +165,9 @@ function Install-ReachAI {
         Set-EnvValue 'COMPOSE_PROFILES' $(if ($WithMilvus) { 'mysql,milvus' } else { 'mysql' })
         Tune-Memory
     } else {
-        Say '已经装过，保留现有配置 reachai.env 和数据'
+        Say '已经装过，保留数据及未指定的配置'
+        if ($VersionFromArgs) { Set-EnvValue 'REACHAI_VERSION' $Version }
+        if ($RegistryFromArgs) { Set-EnvValue 'REACHAI_IMAGE_REGISTRY' $Registry.TrimEnd('/') }
     }
     if (-not $NoPull) {
         Step '下载镜像（第一次需要几分钟）'
@@ -196,47 +203,155 @@ function Service-Name([string]$Short) {
     return @($Short)
 }
 
-function Backup-ReachAI {
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $work = Join-Path $Dir "backups\tmp-$stamp"
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
-    Say '备份数据库...'
-    if ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)mysql(,|$)') {
-        Push-Location $Dir
-        try {
-            # 先在容器里导出再拷出来，避免 PowerShell 管道改动文件编码
-            & docker compose --env-file reachai.env exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --default-character-set=utf8mb4 --databases "$MYSQL_DATABASE" > /tmp/reach_ai.sql'
-            if ($LASTEXITCODE -ne 0) { Fail '数据库备份失败：确认 mysql 服务正在运行（.\reachai.ps1 status）' }
-            & docker compose --env-file reachai.env cp mysql:/tmp/reach_ai.sql (Join-Path $work 'reach_ai.sql') | Out-Null
-            & docker compose --env-file reachai.env exec -T mysql rm -f /tmp/reach_ai.sql
-        } finally { Pop-Location }
-    } else {
-        Say '  用的是你自己的 MySQL，请用你平时的方式备份数据库。这里只备份密钥、配置和制品文件。'
-    }
-    Copy-Item $EnvFile (Join-Path $work 'reachai.env')
-    $secrets = Join-Path $Dir 'data\secrets.properties'
-    if (Test-Path $secrets) { Copy-Item $secrets (Join-Path $work 'secrets.properties') }
-    foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts', 'plugins')) {
-        $srcDir = Join-Path $Dir "data\$artifactDir"
-        if (Test-Path -LiteralPath $srcDir) {
-            $dstParent = Join-Path $work 'data'
-            New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
-            Copy-Item -LiteralPath $srcDir -Destination (Join-Path $dstParent $artifactDir) -Recurse -Force
+$ArtifactFolders = @('knowledge-artifacts', 'skill-artifacts', 'plugins', 'runtime-skill-sandbox-admin')
+
+function Get-DataRoot {
+    $path = Get-EnvValue 'REACHAI_DATA_DIR'
+    if ($null -ne $env:REACHAI_DATA_DIR) { $path = $env:REACHAI_DATA_DIR }
+    if (-not $path) { $path = 'data' }
+    if ($path.Contains('$')) { throw 'REACHAI_DATA_DIR 请使用实际路径，不能包含未解析的变量。' }
+    return [IO.Path]::GetFullPath([IO.Path]::Combine($Dir, $path))
+}
+
+function Assert-Deployment {
+    if (-not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { throw '缺少 reachai.env' }
+    if ((Get-EnvValue 'COMPOSE_PROFILES').Contains('$')) { throw '请在 COMPOSE_PROFILES 中填写实际组件名，再执行备份或恢复。' }
+    foreach ($key in @('REACHAI_VERSION', 'REACHAI_IMAGE_REGISTRY', 'AI_MYSQL_DATABASE', 'COMPOSE_PROFILES', 'REACHAI_PROJECT_NAME')) {
+        $override = [Environment]::GetEnvironmentVariable($key, 'Process')
+        if ($null -ne $override -and $override -cne (Get-EnvValue $key)) {
+            throw "环境变量 $key 覆盖了 reachai.env，请先核对目标并清除冲突。"
         }
     }
+}
+
+function Get-DatabaseMode([string]$File = $EnvFile) {
+    if ((Get-EnvValue 'COMPOSE_PROFILES' $File) -match '(^|,)\s*mysql\s*(,|$)') { return 'mysql' }
+    if ((Get-EnvValue 'REACHAI_DB_TYPE' $File) -eq 'dm') { return 'external-dm' }
+    return 'external-mysql'
+}
+
+function Get-BackupHashes([string]$Folder) {
+    $hashes = [ordered]@{}
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in (Get-ChildItem -LiteralPath $Folder -File -Recurse -Force | Sort-Object FullName)) {
+            $path = $file.FullName.Substring($Folder.Length + 1).Replace('\', '/')
+            if ($path -eq 'manifest.json') { continue }
+            $stream = [IO.File]::OpenRead($file.FullName)
+            try { $hashes[$path] = [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '') }
+            finally { $stream.Dispose() }
+        }
+    } finally { $hash.Dispose() }
+    return $hashes
+}
+
+function Assert-Backup([string]$Folder, [switch]$Creating) {
+    $snapshot = Join-Path $Folder 'reachai.env'
+    $manifestPath = Join-Path $Folder 'manifest.json'
+    $mode = Get-DatabaseMode
+    $required = @('reachai.env')
+    if ($mode -eq 'mysql') { $required += 'reach_ai.sql' }
+    if ((Get-EnvValue 'REACHAI_BOOTSTRAP_GENERATE_SECRETS') -ne 'false') {
+        if (Test-Path -LiteralPath (Join-Path $Folder 'secrets.properties')) { $required += 'secrets.properties' }
+        else { $required += 'data\secrets.properties' }
+    }
+    foreach ($name in $required) {
+        $item = Get-Item -LiteralPath (Join-Path $Folder $name) -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer -or $item.Length -eq 0) { throw "备份缺少文件或文件为空：$name" }
+    }
+    if ((Get-DatabaseMode $snapshot) -ne $mode) { throw '备份与当前数据库类型不一致，已停止。' }
+    foreach ($key in @('REACHAI_VERSION', 'REACHAI_BOOTSTRAP_GENERATE_SECRETS', 'AI_MYSQL_DATABASE', 'REACHAI_DB_SCHEMA')) {
+        if ((Get-EnvValue $key $snapshot) -cne (Get-EnvValue $key)) {
+            throw "备份与当前配置的 $key 不一致。请先核对并准备旧版配置和镜像。"
+        }
+    }
+    if (-not (Test-Path -LiteralPath $manifestPath)) {
+        if ($Creating) { throw '未生成备份清单' }
+        Warn '旧备份没有校验清单，请确认来源及数据库和镜像版本。'
+        return
+    }
+    $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
+    $actual = Get-BackupHashes $Folder
+    if ($manifest.format -ne 1 -or $manifest.database -ne $mode -or
+        @($manifest.files.PSObject.Properties).Count -ne $actual.Count) { throw '备份清单不匹配' }
+    foreach ($entry in $manifest.files.PSObject.Properties) {
+        if ($actual[$entry.Name] -ne $entry.Value) { throw "备份校验失败：$($entry.Name)" }
+    }
+    if (-not $Creating) {
+        $registry = Get-EnvValue 'REACHAI_IMAGE_REGISTRY'; if (-not $registry) { $registry = 'ghcr.io/w8123' }
+        $version = Get-EnvValue 'REACHAI_VERSION'; if (-not $version) { $version = 'dev' }
+        foreach ($image in $manifest.images.PSObject.Properties) {
+            if ($image.Name -notin @('server', 'web')) { throw '未知镜像类型' }
+            $id = & docker image inspect --format '{{.Id}}' "$registry/reachai-$($image.Name)-public:$version"
+            if ($LASTEXITCODE -ne 0 -or $id -cne $image.Value) { throw "请先准备与备份一致的 $($image.Name) 镜像，ID 为 $($image.Value)" }
+        }
+    }
+}
+
+function Backup-ReachAI {
+    Assert-Deployment
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $dataDir = Get-DataRoot
+    $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + (Random-Secret 4)
+    $work = Join-Path $Dir "backups\tmp-$stamp"
     $archive = Join-Path $Dir "backups\reachai-$stamp.zip"
-    Compress-Archive -Path (Join-Path $work '*') -DestinationPath $archive -Force
-    Remove-Item -Recurse -Force $work
+    $pending = "$archive.partial"
+    New-Item -ItemType Directory -Path $work | Out-Null
+    try {
+        $mode = Get-DatabaseMode
+        if ($mode -eq 'mysql') {
+            Say '备份数据库...'
+            # 为每次导出使用单独的文件，检查复制结果后再清理容器。
+            $remote = "/tmp/reachai-$stamp.sql"
+            try {
+                Compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -uroot --single-transaction --routines --triggers --default-character-set=utf8mb4 --databases "$MYSQL_DATABASE" > "$1"' _ $remote | Out-Null
+                Compose cp "mysql:$remote" (Join-Path $work 'reach_ai.sql') | Out-Null
+                if ((Get-Item -LiteralPath (Join-Path $work 'reach_ai.sql')).Length -eq 0) { throw '数据库导出为空' }
+            } finally {
+                Compose exec -T mysql rm -f $remote | Out-Null
+            }
+        } else { Say '外部数据库请另行备份。这里只备份密钥、配置和制品文件。' }
+        Copy-Item -LiteralPath $EnvFile -Destination (Join-Path $work 'reachai.env')
+        $secrets = Join-Path $dataDir 'secrets.properties'
+        if (Test-Path -LiteralPath $secrets) { Copy-Item -LiteralPath $secrets -Destination $work }
+        foreach ($artifactDir in $ArtifactFolders) {
+            $srcDir = Join-Path $dataDir $artifactDir
+            if (Test-Path -LiteralPath $srcDir) {
+                $dstParent = Join-Path $work 'data'
+                New-Item -ItemType Directory -Force -Path $dstParent | Out-Null
+                Copy-Item -LiteralPath $srcDir -Destination $dstParent -Recurse -Force
+            }
+        }
+        $images = @{}
+        foreach ($service in @('control', 'web')) {
+            $container = Compose ps -q "reachai-$service"
+            if (-not $container) { Warn "$service 未运行，无法记录该镜像 ID。"; continue }
+            $id = & docker inspect --format '{{.Image}}' $container
+            if ($LASTEXITCODE -ne 0 -or $id -notmatch '^sha256:[a-f0-9]{64}$') { throw '运行镜像 ID 读取失败' }
+            if ($service -eq 'control') { $images.server = $id } else { $images.web = $id }
+        }
+        $manifest = @{format=1; database=$mode; images=$images; files=(Get-BackupHashes $work)}
+        [IO.File]::WriteAllText((Join-Path $work 'manifest.json'), ($manifest | ConvertTo-Json -Depth 4), $Utf8)
+        [IO.Compression.ZipFile]::CreateFromDirectory($work, $pending)
+        Remove-Item -LiteralPath $work -Recurse -Force
+        [IO.Compression.ZipFile]::ExtractToDirectory($pending, $work)
+        Assert-Backup $work -Creating
+        [IO.File]::Move($pending, $archive)
+    } finally {
+        if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+        if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+    }
     Say "已备份到 $archive"
-    Say '里面有数据库密码和密钥，请放到安全的地方；建议另外拷一份到别的机器。'
-    # 只保留最近 10 份
-    Get-ChildItem -Path (Join-Path $Dir 'backups') -Filter 'reachai-*.zip' -File -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -Skip 10 |
+    Say '里面有数据库密码和密钥，请放到安全的地方，建议另外拷一份到别的机器。'
+    Get-ChildItem -LiteralPath (Join-Path $Dir 'backups') -Filter 'reachai-*.zip' -File |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip 10 |
         Remove-Item -Force -ErrorAction SilentlyContinue
+    return $archive
 }
 
 function Restore-ReachAI {
+    Assert-Deployment
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     if (-not $Name -or -not (Test-Path -LiteralPath $Name -PathType Leaf)) {
         Fail "用法：.\reachai.ps1 restore <备份文件.zip> [-Yes]（备份在 $Dir\backups）"
     }
@@ -245,15 +360,17 @@ function Restore-ReachAI {
         if (@('y', 'Y', 'yes') -notcontains $answer) { Say '已取消'; return }
     }
     $archivePath = (Resolve-Path -LiteralPath $Name).Path
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $work = Join-Path ([System.IO.Path]::GetTempPath()) "reachai-restore-$stamp-$PID"
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    $stamp = [Guid]::NewGuid().ToString('N')
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) "reachai-restore-$stamp"
+    $dataDir = Get-DataRoot
+    New-Item -ItemType Directory -Path $work | Out-Null
     try {
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $work -Force
+        [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $work)
+        Assert-Backup $work
+        Say "恢复目录：$dataDir"
         $stopServices = @('reachai-model', 'reachai-knowledge', 'reachai-capability', 'reachai-runtime', 'reachai-control', 'reachai-web')
         if ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)document(,|$)') { $stopServices += 'reachai-document' }
         Compose stop @stopServices
-        $dataDir = Join-Path $Dir 'data'
         New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
         $extractedSecrets = if (Test-Path -LiteralPath (Join-Path $work 'secrets.properties')) { Join-Path $work 'secrets.properties' }
                             elseif (Test-Path -LiteralPath (Join-Path $work 'data\secrets.properties')) { Join-Path $work 'data\secrets.properties' }
@@ -261,7 +378,7 @@ function Restore-ReachAI {
         if ($extractedSecrets) {
             Copy-Item -LiteralPath $extractedSecrets -Destination (Join-Path $dataDir 'secrets.properties') -Force
         }
-        foreach ($artifactDir in @('knowledge-artifacts', 'skill-artifacts', 'plugins')) {
+        foreach ($artifactDir in $ArtifactFolders) {
             $srcDir = Join-Path $work "data\$artifactDir"
             if (Test-Path -LiteralPath $srcDir) {
                 $dstDir = Join-Path $dataDir $artifactDir
@@ -272,19 +389,14 @@ function Restore-ReachAI {
             }
         }
         $sqlFile = Join-Path $work 'reach_ai.sql'
-        if ((Test-Path -LiteralPath $sqlFile) -and ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)mysql(,|$)')) {
+        if ((Get-DatabaseMode) -eq 'mysql') {
             Say '恢复数据库...'
             Compose up -d --wait mysql
-            Push-Location $Dir
+            $remote = "/tmp/reachai-$stamp.sql"
             try {
-                # 先拷进容器再导入，避免 PowerShell 管道改动 UTF-8 编码
-                & docker compose --env-file reachai.env cp $sqlFile mysql:/tmp/reach_ai.sql | Out-Null
-                if ($LASTEXITCODE -ne 0) { Fail '复制数据库备份到 mysql 容器失败' }
-                & docker compose --env-file reachai.env exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 < /tmp/reach_ai.sql'
-                $importExit = $LASTEXITCODE
-                & docker compose --env-file reachai.env exec -T mysql rm -f /tmp/reach_ai.sql *> $null
-                if ($importExit -ne 0) { Fail '数据库恢复失败：确认 mysql 服务正常（.\reachai.ps1 logs mysql）' }
-            } finally { Pop-Location }
+                Compose cp $sqlFile "mysql:$remote" | Out-Null
+                Compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 < "$1"' _ $remote
+            } finally { Compose exec -T mysql rm -f $remote | Out-Null }
         }
         Compose up -d --wait
         Say '已恢复。reachai.env 没有覆盖，备份包里的那份可以手动对照。'
@@ -297,7 +409,7 @@ function Restore-ReachAI {
 
 function Version-ReachAI {
     $ver = Get-EnvValue 'REACHAI_VERSION'
-    if (-not $ver) { $ver = 'latest' }
+    if (-not $ver) { $ver = 'dev' }
     $reg = Get-EnvValue 'REACHAI_IMAGE_REGISTRY'
     if (-not $reg) { $reg = 'ghcr.io/w8123' }
     Say "镜像版本：$ver"
@@ -308,6 +420,11 @@ function Version-ReachAI {
 function Doctor-ReachAI {
     Say "ReachAI 体检（$Dir）"
     $problems = 0
+    $secrets = Join-Path (Get-DataRoot) 'secrets.properties'
+    if (Test-Path -LiteralPath $secrets -PathType Leaf) { Say "  ✓ 密钥文件 $secrets 存在" }
+    elseif ((Get-EnvValue 'REACHAI_BOOTSTRAP_GENERATE_SECRETS') -ne 'false') {
+        Say "  ! 未找到密钥文件 $secrets，请先核对数据目录和密钥配置。"
+    }
     & docker info *> $null
     if ($LASTEXITCODE -eq 0) { Say '  ✓ Docker 正在运行' } else { Say '  ✗ Docker Desktop 没有运行：请打开它'; $problems++ }
     Push-Location $Dir
@@ -347,10 +464,10 @@ function Uninstall-ReachAI {
         if ((Read-Host '确认全部删除请输入 delete') -ne 'delete') { Say '已取消，什么都没删'; return }
         if ((Test-Path $EnvFile) -and ((Get-EnvValue 'COMPOSE_PROFILES') -match '(^|,)mysql(,|$)')) {
             if (@('n', 'N', 'no', '否') -notcontains (Read-Host '删除前先导出一份备份到上一级目录吗？(y/n) [y]')) {
-                Backup-ReachAI
-                $latest = Get-ChildItem (Join-Path $Dir 'backups') -Filter 'reachai-*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                Move-Item $latest.FullName (Split-Path $Dir)
-                Say "已导出最后一份备份：$(Join-Path (Split-Path $Dir) $latest.Name)（里面有密码和密钥，不需要了就删掉）"
+                $archive = Backup-ReachAI
+                $outside = Join-Path (Split-Path $Dir) (Split-Path $archive -Leaf)
+                [IO.File]::Move($archive, $outside)
+                Say "已导出最后一份备份：$outside（里面有密码和密钥，不需要了就删掉）"
             }
         }
     }
@@ -393,12 +510,28 @@ switch ($Command) {
     'restart' { Compose up -d --force-recreate --wait @(Service-Name $Name) }
     'stop' { Compose stop }
     'start' { Compose up -d --wait }
-    'backup' { Backup-ReachAI }
+    'backup' { Backup-ReachAI | Out-Null }
     'restore' { Restore-ReachAI }
     'upgrade' {
-        if ($Name) { Set-EnvValue 'REACHAI_VERSION' $Name }
-        Backup-ReachAI
-        Compose pull --quiet
+        if ($Name -and $Name -cnotmatch '^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$') { throw '无效镜像标签' }
+        if ($Name -and $env:REACHAI_VERSION -and $Name -cne $env:REACHAI_VERSION) { throw '请先清除环境变量 REACHAI_VERSION' }
+        Backup-ReachAI | Out-Null
+        $pending = "$EnvFile.$([Guid]::NewGuid().ToString('N'))"
+        try {
+            if ($Name) {
+                Copy-Item -LiteralPath $EnvFile -Destination $pending
+                Set-EnvValue 'REACHAI_VERSION' $Name $pending
+                Push-Location $Dir
+                try {
+                    & docker compose --env-file $pending pull --quiet
+                    if ($LASTEXITCODE -ne 0) { throw '下载新镜像失败，保留原配置。' }
+                } finally { Pop-Location }
+                [IO.File]::Replace($pending, $EnvFile, "$pending.old")
+                Remove-Item -LiteralPath "$pending.old" -Force
+            } else { Compose pull --quiet }
+        } finally {
+            if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+        }
         Compose up -d --remove-orphans --wait --wait-timeout 600
         Doctor-ReachAI
     }

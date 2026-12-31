@@ -4,9 +4,7 @@ import com.enterprise.ai.control.a2a.domain.A2aDomainText;
 
 public enum A2aCredentialStatus {
     ACTIVE,
-    GRACE,
-    REVOKED,
-    EXPIRED;
+    REVOKED;
 
     public static A2aCredentialStatus parse(String value) {
         return A2aDomainText.parseEnum(A2aCredentialStatus.class, value, "credentialStatus");

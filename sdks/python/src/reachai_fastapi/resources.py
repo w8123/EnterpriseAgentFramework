@@ -10,14 +10,17 @@ import uuid
 from dataclasses import dataclass, field
 import base64
 from typing import Any, AsyncIterator, Callable, TypeVar, overload
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, TypeAdapter
 
+from ._project_client import _ProjectClient
 from .agent import ReachAgent
+from .index_client import BusinessIndex
 from .protocol import body_signature
 from .workflow import (
+    _validate_node_fields,
     ReachGraph,
     ReachWorkflowClient,
     WorkflowExecutionResult,
@@ -25,7 +28,6 @@ from .workflow import (
     WorkflowStreamEvent,
 )
 
-_PROJECT_CODE_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,95}$")
 _ALIAS_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 _STORE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$")
 _STORE_KEY_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}$")
@@ -165,10 +167,6 @@ class ChatMessage:
 
     @classmethod
     def user(cls, content: str, *, image_urls: list[str] | tuple[str, ...] = ()) -> ChatMessage:
-        return cls(role="user", content=content, image_urls=tuple(image_urls))
-
-    @classmethod
-    def user_with_images(cls, content: str, image_urls: list[str] | tuple[str, ...]) -> ChatMessage:
         return cls(role="user", content=content, image_urls=tuple(image_urls))
 
     @classmethod
@@ -348,55 +346,31 @@ class KnowledgeEvidence:
 
 @dataclass(frozen=True)
 class PromptTemplateView:
-    id: str | None = None
     project_code: str | None = None
     prompt_key: str = ""
     name: str | None = None
-    description: str | None = None
     version: int | None = None
-    version_no: int | None = None
     resolved_label: str | None = None
-    label: str | None = None
     labels: dict[str, int] | None = None
     model_alias: str | None = None
     model_options: dict[str, Any] | None = None
     system_template: str | None = None
-    system_prompt: str | None = None
     user_template: str | None = None
-    user_prompt: str | None = None
     messages_template: tuple[dict[str, str], ...] = ()
     variables_schema: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
     commit_message: str | None = None
     content_digest: str | None = None
-    digest: str | None = None
     created_by: str | None = None
     created_at: str | None = None
 
-    def __post_init__(self) -> None:
-        ver = self.version if self.version is not None else self.version_no
-        object.__setattr__(self, "version", ver)
-        object.__setattr__(self, "version_no", ver)
-        lbl = self.resolved_label if self.resolved_label is not None else self.label
-        object.__setattr__(self, "resolved_label", lbl)
-        object.__setattr__(self, "label", lbl)
-        sys_tpl = self.system_template if self.system_template is not None else self.system_prompt
-        object.__setattr__(self, "system_template", sys_tpl)
-        object.__setattr__(self, "system_prompt", sys_tpl)
-        usr_tpl = self.user_template if self.user_template is not None else self.user_prompt
-        object.__setattr__(self, "user_template", usr_tpl)
-        object.__setattr__(self, "user_prompt", usr_tpl)
-        dig = self.content_digest if self.content_digest is not None else self.digest
-        object.__setattr__(self, "content_digest", dig)
-        object.__setattr__(self, "digest", dig)
-
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PromptTemplateView:
-        raw_ver = data.get("version") if data.get("version") is not None else data.get("versionNo")
-        raw_lbl = data.get("resolvedLabel") if data.get("resolvedLabel") is not None else data.get("label")
-        raw_sys = data.get("systemTemplate") if data.get("systemTemplate") is not None else data.get("systemPrompt")
-        raw_usr = data.get("userTemplate") if data.get("userTemplate") is not None else data.get("userPrompt")
-        raw_dig = data.get("contentDigest") if data.get("contentDigest") is not None else data.get("digest")
+        raw_ver = data.get("version")
+        raw_lbl = data.get("resolvedLabel")
+        raw_sys = data.get("systemTemplate")
+        raw_usr = data.get("userTemplate")
+        raw_dig = data.get("contentDigest")
         raw_msgs = data.get("messagesTemplate")
         msgs_tuple = (
             tuple(
@@ -410,11 +384,9 @@ class PromptTemplateView:
         raw_labels = data.get("labels")
         labels_dict = {str(k): int(v) for k, v in raw_labels.items()} if isinstance(raw_labels, dict) else None
         return cls(
-            id=data.get("id"),
             project_code=data.get("projectCode"),
             prompt_key=str(data.get("promptKey") or ""),
             name=data.get("name"),
-            description=data.get("description"),
             version=int(raw_ver) if raw_ver is not None else None,
             resolved_label=raw_lbl,
             labels=labels_dict,
@@ -520,9 +492,7 @@ class RenderedPrompt:
     project_code: str | None = None
     prompt_key: str = ""
     version: int | None = None
-    version_no: int | None = None
     resolved_label: str | None = None
-    label: str | None = None
     model_alias: str | None = None
     model_options: dict[str, Any] | None = None
     system_prompt: str | None = None
@@ -531,51 +501,21 @@ class RenderedPrompt:
     resolved_variables: dict[str, Any] | None = None
     output_schema: dict[str, Any] | None = None
     content_digest: str | None = None
-    digest: str | None = None
-
-    def __post_init__(self) -> None:
-        ver = self.version if self.version is not None else self.version_no
-        object.__setattr__(self, "version", ver)
-        object.__setattr__(self, "version_no", ver)
-        lbl = self.resolved_label if self.resolved_label is not None else self.label
-        object.__setattr__(self, "resolved_label", lbl)
-        object.__setattr__(self, "label", lbl)
-        dig = self.content_digest if self.content_digest is not None else self.digest
-        object.__setattr__(self, "content_digest", dig)
-        object.__setattr__(self, "digest", dig)
 
     def to_chat_messages(self) -> list[ChatMessage]:
-        if self.messages:
-            multi: list[ChatMessage] = []
-            for item in self.messages:
-                role = str(item.get("role") or "").strip() if isinstance(item, dict) else ""
-                if role:
-                    content = item.get("content")
-                    multi.append(ChatMessage(role=role, content="" if content is None else str(content)))
-            if multi:
-                return multi
-        msgs: list[ChatMessage] = []
-        if self.system_prompt and self.system_prompt.strip():
-            msgs.append(ChatMessage.system(self.system_prompt))
-        if self.user_prompt and self.user_prompt.strip():
-            msgs.append(ChatMessage.user(self.user_prompt))
-        return msgs
+        return [ChatMessage(role=item["role"], content=item["content"]) for item in self.messages]
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RenderedPrompt:
-        raw_ver = data.get("version") if data.get("version") is not None else data.get("versionNo")
-        raw_lbl = data.get("resolvedLabel") if data.get("resolvedLabel") is not None else data.get("label")
-        raw_dig = data.get("contentDigest") if data.get("contentDigest") is not None else data.get("digest")
+        raw_ver = data.get("version")
+        raw_lbl = data.get("resolvedLabel")
+        raw_dig = data.get("contentDigest")
         raw_msgs = data.get("messages")
-        msgs_tuple = (
-            tuple(
-                {"role": str(m.get("role") or ""), "content": "" if m.get("content") is None else str(m.get("content"))}
-                for m in raw_msgs
-                if isinstance(m, dict) and str(m.get("role") or "").strip()
-            )
-            if isinstance(raw_msgs, list)
-            else ()
-        )
+        if not isinstance(raw_msgs, list) or any(
+                not isinstance(m, dict) or not isinstance(m.get("role"), str) or not m["role"].strip() for m in raw_msgs):
+            raise ValueError("Invalid rendered prompt messages")
+        msgs_tuple = tuple({"role": m["role"].strip(), "content": "" if m.get("content") is None else str(m["content"])}
+                           for m in raw_msgs)
         return cls(
             project_code=data.get("projectCode"),
             prompt_key=str(data.get("promptKey") or ""),
@@ -592,40 +532,8 @@ class RenderedPrompt:
         )
 
 
-class ReachAiResources:
+class ReachAiResources(_ProjectClient):
     """Async HMAC-signed client for project-scoped model, embedding, reranker, and knowledge resources."""
-
-    def __init__(
-        self,
-        registry_url: str,
-        project_code: str,
-        app_key: str,
-        app_secret: str,
-        http: httpx.AsyncClient | None = None,
-    ) -> None:
-        parts = urlsplit(registry_url)
-        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
-            raise ValueError("registry_url must be a valid HTTP(S) URL without embedded credentials")
-        if not _PROJECT_CODE_RE.fullmatch(project_code):
-            raise ValueError("project_code must be lowercase alphanumeric with _ or -")
-        if not app_key or not app_secret:
-            raise ValueError("app_key and app_secret are required")
-        self.registry_url = registry_url.rstrip("/")
-        self.project_code = project_code
-        self._app_key = app_key
-        self._app_secret = app_secret
-        self.http = http or httpx.AsyncClient(timeout=120.0, follow_redirects=False, trust_env=False)
-        self._owns_http = http is None
-
-    async def close(self) -> None:
-        if self._owns_http:
-            await self.http.aclose()
-
-    async def __aenter__(self) -> ReachAiResources:
-        return self
-
-    async def __aexit__(self, *_: Any) -> None:
-        await self.close()
 
     def _resource_path(self, operation: str) -> str:
         return f"/api/project-resources/{quote(self.project_code, safe='')}/{operation}"
@@ -645,16 +553,18 @@ class ReachAiResources:
         }
 
     async def _invoke(self, operation: str, payload: dict[str, Any]) -> Any:
-        path = self._resource_path(operation)
-        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
-        headers = self._sign_headers("POST", path, raw)
-        response = await self.http.post(self.registry_url + path, headers=headers, content=raw)
-        response.raise_for_status()
-        envelope = response.json()
+        envelope = await self._project_post(self._resource_path(operation), payload)
         if not isinstance(envelope, dict) or envelope.get("code") != 200 or envelope.get("data") is None:
             msg = envelope.get("message", "resource request failed") if isinstance(envelope, dict) else "invalid response"
             raise RuntimeError(f"ReachAI resource request failed: {msg}")
         return envelope["data"]
+
+    async def _project_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+        headers = self._sign_headers("POST", path, raw)
+        response = await self.http.post(self.registry_url + path, headers=headers, content=raw, follow_redirects=False)
+        response.raise_for_status()
+        return response.json()
 
     async def list_available_models(self, alias: str | None = None) -> list[dict[str, Any]]:
         return await self._invoke("model/capabilities", {"alias": _require_alias(alias)} if alias else {})
@@ -984,9 +894,6 @@ class ReachAiResources:
             raise RuntimeError("Expected knowledge evidence list")
         return [KnowledgeEvidence.from_dict(item) for item in data if isinstance(item, dict)]
 
-    async def search(self, knowledge_alias: str, query: str, top_k: int = 5) -> list[KnowledgeEvidence]:
-        return await self.search_knowledge(knowledge_alias, query, top_k)
-
     async def store_put(
         self,
         namespace: list[str] | tuple[str, ...] | str,
@@ -1078,7 +985,7 @@ class ReachAiResources:
         return [StoreNamespaceSummary.from_dict(item) for item in data if isinstance(item, dict)]
 
 
-class ReachAiClient:
+class ReachAiClient(_ProjectClient):
     """Unified async SDK entry point for project resources, published workflows, and code-defined asset sync."""
 
     def __init__(
@@ -1089,24 +996,12 @@ class ReachAiClient:
         app_secret: str,
         http: httpx.AsyncClient | None = None,
     ) -> None:
-        self._http = http or httpx.AsyncClient(timeout=120.0, follow_redirects=False, trust_env=False)
-        self._owns_http = http is None
-        self.resources = ReachAiResources(registry_url, project_code, app_key, app_secret, http=self._http)
-        self.workflows = ReachWorkflowClient(registry_url, project_code, app_key, app_secret, http=self._http)
-        self.registry_url = self.resources.registry_url
-        self.project_code = project_code
-        self._app_key = app_key
-        self._app_secret = app_secret
+        super().__init__(registry_url, project_code, app_key, app_secret, http)
+        self.resources = ReachAiResources(registry_url, project_code, app_key, app_secret, http=self.http)
+        self.workflows = ReachWorkflowClient(registry_url, project_code, app_key, app_secret, http=self.http)
 
-    async def close(self) -> None:
-        if self._owns_http:
-            await self._http.aclose()
-
-    async def __aenter__(self) -> ReachAiClient:
-        return self
-
-    async def __aexit__(self, *_: Any) -> None:
-        await self.close()
+    def business_index(self, code: str) -> BusinessIndex:
+        return BusinessIndex(self.project_code, code, self.resources._project_post)
 
     async def list_available_models(self, alias: str | None = None) -> list[dict[str, Any]]:
         return await self.resources.list_available_models(alias)
@@ -1281,28 +1176,47 @@ class ReachAiClient:
         return await self.workflows.signal(execution_id, action, values, message, idempotency_key, actor_id)
 
     async def sync_workflows(self, graphs: list[ReachGraph | dict[str, Any]], *, apply: bool = True) -> dict[str, Any]:
-        items = [g.to_definition_dict() if isinstance(g, ReachGraph) else dict(g) for g in graphs]
+        items = []
+        for graph in graphs:
+            if isinstance(graph, ReachGraph):
+                items.append(graph.to_definition_dict())
+                continue
+            for node in graph.get("graphSpec", {}).get("nodes", []):
+                _validate_node_fields(node["type"].strip().upper(), node.get("config") or {})
+            items.append(dict(graph))
         return await self._sync_registry_definitions("agent-graphs", "graphs", items, apply=apply)
 
-    async def sync_agents(self, agents: list[ReachAgent | dict[str, Any]], *, apply: bool = True) -> dict[str, Any]:
+    async def sync_agents(self, agents: list[ReachAgent | dict[str, Any]]) -> dict[str, Any]:
         items = [a.to_dict() if isinstance(a, ReachAgent) else dict(a) for a in agents]
-        return await self._sync_registry_definitions("agents", "agents", items, apply=apply)
+        return await self._sync_registry_definitions("agents", "agents", items)
 
     async def _sync_registry_definitions(
-        self, resource: str, collection_key: str, items: list[dict[str, Any]], *, apply: bool
+        self, resource: str, collection_key: str, items: list[dict[str, Any]], *, apply: bool = True
     ) -> dict[str, Any]:
         path = f"/api/registry/projects/{quote(self.project_code, safe='')}/{resource}/sync"
         body = {
             "syncId": str(uuid.uuid4()),
             "source": "SDK",
-            "apply": bool(apply),
+            **({"apply": apply} if collection_key == "graphs" else {}),
             collection_key: items,
         }
         raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
         headers = self.resources._sign_headers("POST", path, raw)
-        response = await self._http.post(self.registry_url + path, headers=headers, content=raw)
+        response = await self.http.post(self.registry_url + path, headers=headers, content=raw)
         response.raise_for_status()
         result = response.json()
-        if not isinstance(result, dict) or ("code" in result and str(result["code"]) != "200"):
-            raise RuntimeError(f"ReachAI {resource}/sync failed")
-        return result.get("data", result) if isinstance(result.get("data"), dict) else result
+        receipts = result.get("items") if isinstance(result, dict) else None
+        if (not isinstance(receipts, list) or "code" in result or "data" in result or len(receipts) != len(items)
+                or (collection_key == "graphs" and (type(result.get("received")) is not int or result["received"] != len(items)))):
+            raise RuntimeError("Invalid registry sync response")
+        for item, receipt in zip(items, receipts):
+            if not isinstance(receipt, dict) or not item.get("code"):
+                raise RuntimeError("Invalid registry sync receipt")
+            if collection_key == "graphs":
+                if receipt.get("graphCode") != item["code"]:
+                    raise RuntimeError("Invalid workflow receipt")
+            elif (receipt.get("code") != item["code"] or type(receipt.get("revision")) is not int
+                  or type(item.get("revision")) is not int or receipt["revision"] < item["revision"]
+                  or receipt.get("status") not in ("CREATED", "UPDATED", "UNCHANGED", "STALE", "SUPERSEDED")):
+                raise RuntimeError("Invalid Agent receipt")
+        return result

@@ -163,13 +163,20 @@ class ManagedExecutionRunProjectionPersistenceTest {
     }
 
     @Test
-    void openCodeRunProjectionUsesTheActualProviderAndCorrectsLegacyLabels() {
+    void openCodeRunProjectionUsesTheActualProviderAndRejectsIdentityDrift() {
         database.jdbc().update("UPDATE runtime_managed_execution SET executor_provider = 'OPENCODE' WHERE execution_id = ?", ID);
         transaction.executeWithoutResult(ignored -> projector.sync(ID));
         assertEquals("OPENCODE_HARNESS", root().getRuntimeType());
-        database.jdbc().update("UPDATE runtime_run SET runtime_type = 'CODEX_HARNESS' WHERE trace_id = ?", ID);
-        transaction.executeWithoutResult(ignored -> projector.sync(ID));
+        database.jdbc().update("UPDATE runtime_managed_execution SET executor_provider = 'CODEX' WHERE execution_id = ?", ID);
+        assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(ignored -> projector.sync(ID)));
         assertEquals("OPENCODE_HARNESS", root().getRuntimeType());
+    }
+
+    @Test
+    void unknownProviderCannotBeProjectedAsCodex() {
+        database.jdbc().update("UPDATE runtime_managed_execution SET executor_provider = 'UNKNOWN' WHERE execution_id = ?", ID);
+        assertThrows(IllegalStateException.class, () -> transaction.executeWithoutResult(ignored -> projector.sync(ID)));
+        assertEquals(0, count("runtime_run"));
     }
 
     @Test
@@ -327,6 +334,91 @@ class ManagedExecutionRunProjectionPersistenceTest {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(10, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void multipleApprovalsResumeTheSameRunWithoutRefreshingTheTotalWaitBudget() {
+        database.jdbc().update("UPDATE runtime_managed_execution SET approval_timeout_seconds=1800 WHERE execution_id=?", ID);
+        appendStart();
+        var runId = root().getId();
+        var end = LocalDateTime.now().withNano(0).minusHours(2);
+        int sequence = 2;
+        long cursor = 0;
+        for (int minutes : List.of(30, 30, 30, 29, 1)) {
+            String requestId = "request-" + sequence;
+            var request = approvalEvent(sequence++, requestId, "COMMAND", null);
+            var ack = appendWorkerEvent(request);
+            long limit = minutes == 1 ? 60_000 : 1_800_000;
+            assertEquals("WAITING_APPROVAL", ack.status());
+            assertTrue(ack.approvalRemainingMs() > limit - 5_000 && ack.approvalRemainingMs() <= limit + 1_000);
+            var replay = appendWorkerEvent(request);
+            assertTrue(replay.approvalRemainingMs() <= ack.approvalRemainingMs());
+            assertEquals("WAITING_APPROVAL", service.heartbeat(ID, workerToken, "worker-1").status());
+            String interactionId = executions.selectById(1L).getPendingInteractionId();
+            var decision = service.resolveApproval(ID, "tenant-a", "user-a", interactionId,
+                    new ApprovalDecisionRequest("APPROVE", requestId));
+            assertFalse(decision.expired());
+            var delivery = service.commands(ID, workerToken, "worker-1", cursor);
+            assertEquals(1, delivery.commands().size());
+            assertEquals(requestId, delivery.commands().get(0).data().get("approvalRequestId"));
+            cursor = delivery.cursor();
+            var resumed = appendWorkerEvent(approvalEvent(sequence++, requestId, "COMMAND", "accept"));
+            assertEquals("RUNNING", resumed.status());
+            assertNull(resumed.approvalRemainingMs());
+            assertEquals(runId, root().getId());
+            assertTrue(service.commands(ID, workerToken, "worker-1", cursor).commands().isEmpty());
+            // Advance the recorded, server-owned wait history without sleeping or changing the worker clock.
+            var start = end;
+            end = start.plusMinutes(minutes);
+            assertEquals(1, database.jdbc().update("""
+                    UPDATE runtime_interaction_session SET create_time=?, update_time=?, expires_at=?
+                    WHERE id=? AND status='COMPLETED'
+                    """, start, end, end, interactionId));
+        }
+        assertEquals(0L, appendWorkerEvent(approvalEvent(sequence++, "exhausted", "COMMAND", null)).approvalRemainingMs());
+        String interactionId = executions.selectById(1L).getPendingInteractionId();
+        var late = service.resolveApproval(ID, "tenant-a", "user-a", interactionId,
+                new ApprovalDecisionRequest("APPROVE", "too-late"));
+        assertTrue(late.expired());
+        assertEquals("decline", late.decision());
+        assertEquals("RUNNING", appendWorkerEvent(approvalEvent(sequence, "exhausted", "COMMAND", "cancel")).status());
+        assertEquals(1, count("runtime_run"));
+    }
+
+    @Test
+    void automaticDenialsAndOutOfOrderResultsCannotUnpauseAnUnrelatedApproval() {
+        appendStart();
+        assertThrows(ManagedExecutionException.class,
+                () -> appendWorkerEvent(approvalEvent(2, "unrequested", "COMMAND", "accept")));
+        appendWorkerEvent(approvalEvent(2, "human", "COMMAND", null));
+        String pending = executions.selectById(1L).getPendingInteractionId();
+        appendWorkerEvent(approvalEvent(3, "permission", "PERMISSIONS", null));
+        appendWorkerEvent(approvalEvent(4, "permission", "PERMISSIONS", "decline"));
+        appendWorkerEvent(approvalEvent(5, "other", "FILE_CHANGE", "cancel"));
+        assertEquals("SUSPENDED", root().getStatus());
+        assertEquals(pending, executions.selectById(1L).getPendingInteractionId());
+        assertEquals(1, count("runtime_interaction_session"));
+        assertThrows(ManagedExecutionException.class,
+                () -> appendWorkerEvent(approvalEvent(6, "other", "COMMAND", "accept")));
+        assertThrows(ManagedExecutionException.class, () -> appendWorkerEvent(new WorkerEventV1(
+                "reachai.managed-execution.event.v1", ID, 6, ID + ":6", Instant.now(), "TURN_COMPLETED",
+                "SUCCEEDED", "OPERATOR", "DURABLE", "Completed", Map.of())));
+        assertEquals("WAITING_APPROVAL", executions.selectById(1L).getStatus());
+        service.resolveApproval(ID, "tenant-a", "user-a", pending, new ApprovalDecisionRequest("REJECT", "no"));
+        assertEquals("RUNNING", appendWorkerEvent(approvalEvent(6, "human", "COMMAND", "decline")).status());
+    }
+
+    private ManagedExecutionViews.WorkerMutationView appendWorkerEvent(WorkerEventV1 event) {
+        return service.appendEvents(ID, workerToken, "worker-1", new WorkerEventBatchRequest(List.of(event)));
+    }
+
+    private WorkerEventV1 approvalEvent(int sequence, String requestId, String kind, String decision) {
+        boolean request = decision == null;
+        return new WorkerEventV1("reachai.managed-execution.event.v1", ID, sequence, ID + ":" + sequence,
+                Instant.now(), request ? "APPROVAL_REQUESTED" : "APPROVAL_RESOLVED",
+                request ? "WAITING_APPROVAL" : "RUNNING", "OPERATOR", "DURABLE", "Review",
+                request ? Map.of("approvalRequestId", requestId, "approvalKind", kind)
+                        : Map.of("approvalRequestId", requestId, "approvalKind", kind, "decision", decision));
     }
 
     @Test

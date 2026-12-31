@@ -15,11 +15,6 @@ public class SupervisorRunReplayExecutor implements RuntimeRunReplayExecutionPor
     private final RuntimeAgentExecutionService executionService;
 
     @Override
-    public Map<String, Object> executePublishedAgent(String agentId, Long configVersionId, Map<String, Object> input) {
-        return executionService.executePublishedConfig(agentId, configVersionId, input, true);
-    }
-
-    @Override
     public Map<String, Object> executePublishedAgent(String agentId, Long configVersionId,
                                                     Map<String, Object> input, WorkflowExecutionIdentity identity) {
         return executionService.executePublishedConfig(agentId, configVersionId, input, true,
