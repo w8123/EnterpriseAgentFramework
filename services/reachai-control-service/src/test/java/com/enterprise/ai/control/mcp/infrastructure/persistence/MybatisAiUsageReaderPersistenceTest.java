@@ -23,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /** Runs the real grouped SQL behind 「AI 使用情况」 against H2 in MySQL mode. */
 class MybatisAiUsageReaderPersistenceTest {
 
+    private static final LocalDateTime NOON = LocalDateTime.of(2026, 1, 15, 12, 0);
+
     private SqlSession session;
     private JdbcTemplate jdbc;
     private MybatisAiUsageReader reader;
@@ -94,16 +96,16 @@ class MybatisAiUsageReaderPersistenceTest {
 
     @Test
     void groupsEmployeeToolCallsAndSkipsListingAndApprovalStatusPolls() {
-        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, now.minusHours(1));
-        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", false, now.minusHours(2));
-        call(7, "yudao-erp", "tools/call", "yudao_erp_create_customer", true, now.minusHours(3));
-        call(7, "yudao-erp", "tools/list", null, true, now.minusHours(3));
-        call(7, "yudao-erp", "tools/call", "reachai_approval_status", true, now.minusHours(3));
-        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, now.minusDays(40));
-        call(8, "billing", "tools/call", "billing_list_invoices", true, now.minusHours(1));
-        call(null, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, now.minusHours(1));
+        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, NOON.minusHours(1));
+        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", false, NOON.minusHours(2));
+        call(7, "yudao-erp", "tools/call", "yudao_erp_create_customer", true, NOON.minusHours(3));
+        call(7, "yudao-erp", "tools/list", null, true, NOON.minusHours(3));
+        call(7, "yudao-erp", "tools/call", "reachai_approval_status", true, NOON.minusHours(3));
+        call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, NOON.minusDays(40));
+        call(8, "billing", "tools/call", "billing_list_invoices", true, NOON.minusHours(1));
+        call(null, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, NOON.minusHours(1));
 
-        List<AiUsageReader.CallRow> rows = reader.employeeCalls(now.minusDays(30), now, null).stream()
+        List<AiUsageReader.CallRow> rows = reader.employeeCalls(NOON.minusDays(30), NOON, null).stream()
                 .sorted(Comparator.comparing(AiUsageReader.CallRow::toolName)).toList();
         assertEquals(List.of("billing_list_invoices", "yudao_erp_create_customer", "yudao_erp_query_stock"),
                 rows.stream().map(AiUsageReader.CallRow::toolName).toList());
@@ -112,24 +114,41 @@ class MybatisAiUsageReaderPersistenceTest {
         assertEquals(2, stock.calls());
         assertEquals(1, stock.failed());
 
-        assertEquals(2, reader.employeeCalls(now.minusDays(30), now, "yudao-erp").size());
+        assertEquals(2, reader.employeeCalls(NOON.minusDays(30), NOON, "yudao-erp").size());
     }
 
     @Test
     void groupsApprovalsByStateWithTheConnectionsBusinessSystem() {
         jdbc.update("INSERT INTO control_ai_tool_connection (id, business_user_id, app_id, external_user_id, user_name, tool_kind, state) VALUES (7, 11, 'yudao-erp', '101', '张三', 'CLAUDE_CODE', 'ACTIVE')");
-        approval(7, "SUCCEEDED", now.minusHours(1));
-        approval(7, "SUCCEEDED", now.minusHours(2));
-        approval(7, "REJECTED", now.minusHours(2));
-        approval(7, "PENDING", now.minusDays(40));
+        approval(7, "SUCCEEDED", NOON.minusHours(1));
+        approval(7, "SUCCEEDED", NOON.minusHours(2));
+        approval(7, "REJECTED", NOON.minusHours(2));
+        approval(7, "PENDING", NOON.minusDays(40));
 
-        List<AiUsageReader.ApprovalRow> rows = reader.approvals(now.minusDays(30), now, "yudao-erp").stream()
+        List<AiUsageReader.ApprovalRow> rows = reader.approvals(NOON.minusDays(30), NOON, "yudao-erp").stream()
                 .sorted(Comparator.comparing(AiUsageReader.ApprovalRow::state)).toList();
         assertEquals(List.of("REJECTED", "SUCCEEDED"), rows.stream().map(AiUsageReader.ApprovalRow::state).toList());
         assertEquals(2, rows.get(1).count());
         assertEquals("yudao-erp", rows.get(1).appId());
         assertEquals("新建客户", rows.get(1).toolDescription());
         assertEquals(11L, rows.get(1).businessUserId());
+    }
+
+    @Test
+    void keepsCallsAndApprovalsFromDifferentCalendarDaysSeparate() {
+        var midnight = NOON.toLocalDate().atStartOfDay();
+        var times = List.of(midnight.minusMinutes(30), midnight.plusMinutes(30));
+        for (var at : times) {
+            call(7, "yudao-erp", "tools/call", "yudao_erp_query_stock", true, at);
+            approval(7, "SUCCEEDED", at);
+        }
+
+        var calls = reader.employeeCalls(NOON.minusDays(1), NOON, "yudao-erp");
+        var approvals = reader.approvals(NOON.minusDays(1), NOON, "yudao-erp");
+        assertEquals(times, calls.stream().map(AiUsageReader.CallRow::lastAt).sorted().toList());
+        assertEquals(times, approvals.stream().map(AiUsageReader.ApprovalRow::lastAt).sorted().toList());
+        assertEquals(List.of(1L, 1L), calls.stream().map(AiUsageReader.CallRow::calls).toList());
+        assertEquals(List.of(1L, 1L), approvals.stream().map(AiUsageReader.ApprovalRow::count).toList());
     }
 
     @Test

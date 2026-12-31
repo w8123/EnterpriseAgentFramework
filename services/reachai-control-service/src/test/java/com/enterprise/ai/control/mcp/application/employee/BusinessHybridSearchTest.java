@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import java.util.*;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -128,9 +129,15 @@ class BusinessHybridSearchTest {
 
     @Test void projectVectorsAreReusedAfterRestartAndOnlyChangedDocumentsAreEmbedded(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path folder) throws Exception {
-        var store = new DiscoveryVectorStore(folder.toString());
+        var savedScopes = new LinkedBlockingQueue<String>();
+        var store = spy(new DiscoveryVectorStore(folder.toString()));
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            savedScopes.add(invocation.getArgument(0, String.class));
+            return null;
+        }).when(store).save(anyString(), anyMap());
         search.storage(store);
-        var inputs = new java.util.concurrent.CopyOnWriteArrayList<List<String>>();
+        var inputs = new CopyOnWriteArrayList<List<String>>();
         when(models.embedForProject(any())).thenAnswer(inv -> {
             ProjectEmbeddingRequest req = inv.getArgument(0);
             inputs.add(req.texts());
@@ -138,14 +145,9 @@ class BusinessHybridSearchTest {
                     .map(t -> List.of(1f, 0f)).toList()));
         });
         search.warm("tenant", "p", docs, null);
-        java.nio.file.Path file = null;
-        for (int i = 0; i < 200 && file == null; i++) {
-            try (var files = java.nio.file.Files.list(folder)) {
-                file = files.filter(p -> p.toString().endsWith(".vectors")).findFirst().orElse(null);
-            }
-            if (file == null) Thread.sleep(10);
-        }
-        assertNotNull(file);
+        String scope = savedScopes.poll(5, TimeUnit.SECONDS);
+        assertNotNull(scope);
+        var file = folder.resolve(scope + ".vectors");
         assertFalse(new String(java.nio.file.Files.readAllBytes(file),java.nio.charset.StandardCharsets.UTF_8).contains("warehouse"));
         assertEquals(2, inputs.get(0).size());
         var restarted = new BusinessHybridSearch(models, "embed", "");
@@ -161,6 +163,13 @@ class BusinessHybridSearchTest {
             assertTrue(inputs.get(2).get(1).contains("changed"));
             restarted.discover("other","p",List.of("采购"), docs, 1, null);
             assertEquals(3, inputs.get(3).size());
+
+            // Both discoveries queue writes. Let the real saves finish before JUnit removes the directory.
+            assertEquals(scope, savedScopes.poll(5, TimeUnit.SECONDS));
+            String otherScope = savedScopes.poll(5, TimeUnit.SECONDS);
+            assertNotNull(otherScope);
+            assertNotEquals(scope, otherScope);
+            assertTrue(java.nio.file.Files.isRegularFile(folder.resolve(otherScope + ".vectors")));
         } finally { restarted.close(); }
     }
 
