@@ -54,9 +54,6 @@ class ModelApiUrlTest {
         assertEquals(
                 "https://api.openai.com/v1/chat/completions",
                 ModelApiUrl.join(root, "/chat/completions"));
-        assertEquals(
-                "https://api.openai.com/v1/chat/completions",
-                OpenAiCompatibleRuntimeClient.joinApiUrl(root, ModelApiUrl.DEFAULT_CHAT_PATH));
     }
 
     @Test

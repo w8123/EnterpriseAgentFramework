@@ -30,7 +30,8 @@ public class EmbedActivityController {
 
     private final PlatformEmbedTokenService tokenService;
     private final ActivityInsightService insightService;
-    private final Map<String, Long> recentUsed = new ConcurrentHashMap<>();
+    private record UsageKey(String project, String tenant, String userId, Long id) { }
+    private final Map<UsageKey, Long> recentUsed = new ConcurrentHashMap<>();
 
     public EmbedActivityController(PlatformEmbedTokenService tokenService, ActivityInsightService insightService) {
         this.tokenService = tokenService;
@@ -62,13 +63,14 @@ public class EmbedActivityController {
         } catch (PlatformEmbedTokenException ex) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(ApiResult.fail(401, ex.getMessage()));
         }
-        if (!allowCount(caller.project(), caller.userId(), id)) {
+        if (!allowCount(caller, id)) {
             return ResponseEntity.ok(ApiResult.ok(Map.of("counted", false)));
         }
-        return ResponseEntity.ok(ApiResult.ok(Map.of("counted", insightService.markUsed(caller.project(), id))));
+        return ResponseEntity.ok(ApiResult.ok(Map.of("counted", insightService.markUsed(
+                caller.project(), caller.tenantId(), caller.route(), caller.roles(), id))));
     }
 
-    private boolean allowCount(String project, String userId, Long id) {
+    private synchronized boolean allowCount(Caller caller, Long id) {
         if (id == null) return false;
         long now = System.currentTimeMillis();
         if (recentUsed.size() >= MAX_DEDUP_ENTRIES) {
@@ -77,11 +79,9 @@ public class EmbedActivityController {
                 recentUsed.clear();
             }
         }
-        String key = project + "\n" + (userId == null ? "" : userId) + "\n" + id;
+        UsageKey key = new UsageKey(caller.project(), caller.tenantId(), caller.userId(), id);
         Long previous = recentUsed.get(key);
-        if (previous != null && now - previous < USED_DEDUP_WINDOW_MS) {
-            return false;
-        }
+        if (previous != null && now - previous < USED_DEDUP_WINDOW_MS) return false;
         recentUsed.put(key, now);
         return true;
     }
@@ -91,18 +91,17 @@ public class EmbedActivityController {
             throw new PlatformEmbedTokenException("Authorization Bearer embed token is required");
         }
         PlatformEmbedTokenClaims claims = tokenService.verify(authorization.substring("Bearer ".length()).trim());
-        String project = StringUtils.hasText(claims.getProjectCode()) ? claims.getProjectCode().trim() : claims.getAppId();
-        if (!StringUtils.hasText(project)) throw new PlatformEmbedTokenException("embed token has no business system");
+        String project = claims.getProjectCode();
+        if (!StringUtils.hasText(project) || !StringUtils.hasText(claims.getTenantId())
+                || !StringUtils.hasText(claims.getExternalUserId())) {
+            throw new PlatformEmbedTokenException("embed token requires project, tenant and user");
+        }
         return new Caller(
                 project.trim().toLowerCase(java.util.Locale.ROOT),
-                claims.getTenantId(),
-                claims.getExternalUserId(),
+                claims.getTenantId().trim(),
+                claims.getExternalUserId().trim(),
                 claims.getRoute(),
                 claims.getRoles() == null ? List.of() : claims.getRoles());
-    }
-
-    String project(String authorization) {
-        return caller(authorization).project();
     }
 
     record Caller(String project, String tenantId, String userId, String route, List<String> roles) { }

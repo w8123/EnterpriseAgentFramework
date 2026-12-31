@@ -13,7 +13,7 @@
     <template #header="{ titleId }">
       <div class="inspector-heading">
         <div class="inspector-eyebrow">
-          HTTP API 目录 <span>/</span> {{ detail ? `${detail.summary.projectCode} · ${detail.summary.environment}` : '正在读取当前来源与连接状态' }}
+          HTTP API <span>/</span> {{ detail ? `${detail.summary.projectCode} · ${detail.summary.environment}` : '正在读取当前来源与连接状态' }}
         </div>
         <h2 :id="titleId">{{ detail ? `${detail.summary.httpMethod} ${detail.summary.routeTemplate}` : 'HTTP API 详情' }}</h2>
         <div v-if="detail" class="inspector-identifier">
@@ -26,11 +26,7 @@
     </template>
 
     <div v-if="!projectId" class="inspector-state">
-      <ProjectScopeState :allow-all="false" title="请先确认 API 所属项目"
-        :message="scope?.feedbackMessage.value || '请选择 API 所属项目后继续。'"
-        :status="scope?.status.value === 'blocked' ? 'blocked' : 'pending'"
-        :can-retry="scope?.recoveryAction.value === 'retry-catalog' || scope?.recoveryAction.value === 'retry-normalization'"
-        @retry="scope?.retryScope()" />
+        <p role="alert">请先确认 API 所属项目。</p>
     </div>
     <div v-else-if="pageError" class="inspector-state" role="alert">
       <el-icon><Warning /></el-icon>
@@ -58,7 +54,7 @@
                 <div><span>所属项目</span><strong>{{ detail.summary.projectCode }}</strong></div>
                 <div><span>环境</span><strong>{{ detail.summary.environment }}</strong></div>
                 <div><span>认证声明</span><strong>{{ authenticationLabel }}</strong></div>
-                <div><span>操作性质</span><strong>{{ displayContract?.sideEffect || '未知' }}</strong></div>
+                <div><span>操作性质</span><strong>{{ formatSideEffectLabel(displayContract?.sideEffect) }}</strong></div>
               </div>
               <h3>请求参数</h3>
               <el-table v-if="displayContract?.parameters?.length" :data="displayContract.parameters" class="api-contract-table">
@@ -77,6 +73,8 @@
                 <p class="api-muted">{{ displayContract.requestBody.required ? '必须提供' : '可选' }}请求体；类型、字段与约束来自来源声明。</p>
                 <pre>{{ pretty(displayContract.requestBody.schema) }}</pre>
               </div>
+              <InputDefaultPolicy v-if="detail.summary.projectCode && detail.summary.qualifiedName" :project-code="detail.summary.projectCode"
+                source-kind="HTTP_API" :source-ref="detail.summary.qualifiedName" :can-write="canWrite" />
               <h3>响应契约</h3>
               <div v-if="displayContract?.responses?.length" class="api-response-contract">
                 <div v-for="(response, index) in displayContract.responses" :key="index">
@@ -86,6 +84,13 @@
               </div>
               <p v-else class="api-muted">{{ displayContract ? '所展示契约未声明响应结构。' : '当前响应结构无法比较。' }}</p>
             </section>
+            <slot name="relations" />
+          </el-tab-pane>
+
+          <el-tab-pane label="业务语义" name="semantics" lazy>
+            <CapabilitySemanticPanel v-if="modelValue" asset-kind="HTTP_API"
+              :project-code="detail.summary.projectCode" :qualified-name="detail.summary.qualifiedName" :can-write="canWrite"
+              @navigate="navigate" @dirty-change="semanticDirty = $event" @saved="emit('semantic-saved')" />
           </el-tab-pane>
 
           <el-tab-pane label="试调用" name="invocation">
@@ -167,6 +172,7 @@
                     <div><strong>{{ usage.name || usage.id }}</strong>
                       <span>{{ referenceKindLabel(usage.kind) }} · {{ referenceStage(usage.stage) }}<template v-if="usage.version"> · {{ usage.version }}</template></span>
                       <small v-if="usage.nodeId">节点 {{ usage.nodeId }}</small>
+                    <small v-if="usage.kind === 'WORKFLOW' && usage.versionId">版本 ID {{ usage.versionId }}</small>
                       <small v-if="usage.kind === 'MCP' && usage.versionId">固定 Workflow 版本 ID {{ usage.versionId }} · {{ usage.workflowId }}</small>
                     </div>
                     <router-link v-if="usageRoute(usage)" :to="usageRoute(usage)!" class="api-usage-link"
@@ -183,10 +189,11 @@
               <div class="api-section-head"><div><p class="api-eyebrow">来源与接纳</p><h2 id="api-source-heading">当前契约</h2></div>
                 <LiquidGlassButton v-if="canAccept" type="primary" :loading="accepting" @click="acceptCurrent">接纳当前契约</LiquidGlassButton>
               </div>
-              <p v-if="detail.summary.sourceReason" class="api-warning" role="status">{{ detail.summary.sourceReason }}</p>
+              <p v-if="riskReview" class="api-warning" role="status">操作性质待核实。请在来源中确认是否修改业务数据，重新同步或导入后再接纳。</p>
+              <p v-else-if="detail.summary.sourceReason" class="api-warning" role="status">{{ detail.summary.sourceReason }}</p>
               <p v-else class="api-muted">{{ detail.summary.sourceStatus === 'ACCEPTED' ? '当前活动来源与已接纳契约一致。' : '来源已确认；接纳后才能配置本批受控试调用。' }}</p>
-              <p v-if="!canAccept && detail.summary.sourceStatus !== 'ACCEPTED'" class="api-muted">
-                {{ detail.summary.sourceStatus === 'CONFLICT' ? '先在来源修正差异并重新扫描；新试调用和新发布暂不可用。' : !detail.summary.sourceConfirmed ? marketSource ? '固定市场来源未确认，不能接纳；请返回 API 市场核对版本/Operation 并显式重新接入。' : '来源未确认，不能接纳；请重新扫描或同步。' : !canWrite ? '当前账号缺少此项目的写入权限。' : '当前契约不可接纳。' }}
+              <p v-if="!riskReview && !canAccept && detail.summary.sourceStatus !== 'ACCEPTED'" class="api-muted">
+                {{ detail.summary.sourceStatus === 'CONFLICT' ? '先在来源修正差异并重新扫描；新试调用和新发布暂不可用。' : !detail.summary.sourceConfirmed ? '来源未确认，不能接纳；请重新扫描或同步。' : !canWrite ? '当前账号缺少此项目的写入权限。' : '当前契约不可接纳。' }}
               </p>
               <p v-if="equivalentSources" class="api-muted" role="status">{{ sourceComparison.active.length }} 个活动来源等价：项目与环境、HTTP 方法、完整路由和 mapping conditions 相同，规范化请求、响应、认证及副作用契约 hash 一致。只需接纳和配置此 API 一次；不会自动新增调用授权。</p>
               <div class="api-contract-changes" aria-labelledby="api-change-heading">
@@ -236,9 +243,6 @@
                     <small>手工来源不会被 SDK 同步或文档重新导入删除；在「添加 API」里用同样的方法和路径再次保存即可修改。
                       <el-button v-if="canWrite" link type="danger" :loading="removingManual" @click="removeManualSource">删除这个手工来源</el-button></small>
                   </template>
-                  <template v-else-if="source.sourceKind === 'API_MARKET_OPERATION'">
-                    <small>固定目录选择 · 最近观察：{{ displayTime(source.observedAt) }}；目录变化不会自动改选或验证。</small>
-                  </template>
                   <template v-else>
                     <small>最近观察：{{ displayTime(source.observedAt) }} · 清单：{{ source.inventoryComplete ? '完整' : '部分或未知' }}</small>
                     <small>最近清单：{{ displayTime(source.latestInventoryAt) }} · 最近确认：{{ displayTime(source.confirmedAt) }}</small>
@@ -265,16 +269,6 @@
             <section class="inspector-section api-connection-section" aria-labelledby="api-connection-heading">
               <div class="api-section-head"><div><p class="api-eyebrow">测试环境</p><h2 id="api-connection-heading">配置接入</h2></div></div>
               <p class="api-muted">只保存服务 origin（协议、主机、端口）；完整路径来自已接纳契约，不重复填写 contextPath。</p>
-              <div v-if="marketSource" class="api-response-contract" aria-live="polite">
-                <h3>当前市场绑定验证 · {{ currentMarketVerified ? '已确认' : '未确认' }}</h3>
-                <p class="api-muted">{{ connection?.verification?.reason || '连接配置不是成功验证，请接纳并配置后完成一次真实 Console GET。' }}</p>
-                <p class="api-muted">验证绑定 API、已接纳契约、固定目录选择、连接与凭据修订；失败、未知或旧修订不支持新发布。</p>
-                <div v-if="connection?.verification?.runId" class="api-result-links">
-                  <router-link v-if="connection.verification.traceId" :to="`/runops/${connection.verification.traceId}`">验证 Run/Trace</router-link>
-                  <span>Run #{{ connection.verification.runId }} · Trace {{ connection.verification.traceId }}</span>
-                </div>
-                <el-button link type="primary" @click="backToMarketIntegrations">返回市场接入，创建稳定 API 引用草稿</el-button>
-              </div>
               <p v-if="connectionBlockingReason" class="api-warning" role="status">{{ connectionBlockingReason }}</p>
               <p v-if="connectionError" class="api-warning" role="alert">{{ connectionError }}
                 <el-button link type="primary" @click="load">刷新连接</el-button></p>
@@ -318,7 +312,7 @@
                     <p v-if="credentialsError" class="api-warning" role="alert">{{ credentialsError }} <el-button link @click="loadCredentials()">重读项目凭据</el-button></p>
                   </el-form-item>
                   <div class="api-form-actions"><el-button type="primary" native-type="submit" :loading="savingDefault"
-                    :disabled="!canWrite || !connection.projectDefault.configurationAllowed || savingDefault || (defaultAuthModeDraft !== 'NONE' && (credentialsLoading || !!credentialsError || !credentialsLoaded))">保存项目默认连接</el-button>
+                    :disabled="!canWrite || connection.projectDefault.configurationAllowed !== true || savingDefault || (defaultAuthModeDraft !== 'NONE' && (credentialsLoading || !!credentialsError || !credentialsLoaded))">保存项目默认连接</el-button>
                     <span v-if="!canWrite">当前账号缺少项目写入权限。</span>
                     <span v-else-if="connection.projectDefault.revision">项目默认修订 {{ connection.projectDefault.revision }}</span>
                   </div>
@@ -359,7 +353,7 @@
                   <div class="api-form-actions"><el-button type="primary" native-type="submit" :loading="saving"
                     :disabled="!canWrite || !sourceAccepted || !connectionConfigurationAllowed || saving || (authModeDraft !== 'NONE' && (credentialsLoading || !!credentialsError || !credentialsLoaded))">{{ connection?.projectDefault ? '保存覆盖连接' : '保存连接' }}</el-button>
                     <el-button v-if="overrideActive && connection?.projectDefault" native-type="button" :loading="removingOverride"
-                      :disabled="!canWrite || removingOverride || saving" @click="removeOverride">移除覆盖，改用项目默认</el-button>
+                      :disabled="!canWrite || !connectionConfigurationAllowed || removingOverride || saving" @click="removeOverride">移除覆盖，改用项目默认</el-button>
                     <span v-if="!canWrite">当前账号缺少项目写入权限。</span>
                     <span v-else-if="!sourceAccepted">请先接纳当前来源契约。</span>
                   </div>
@@ -389,9 +383,6 @@
             <el-tag v-if="connection" size="small" :type="connection.status === 'CONFIGURED' ? 'success' : 'warning'" effect="light">
               {{ connection.status === 'CONFIGURED' ? '连接已配置' : connection.status === 'BLOCKED' ? '连接受阻' : '连接未配置' }}
             </el-tag>
-            <el-tag v-if="marketSource" size="small" :type="currentMarketVerified ? 'success' : 'warning'" effect="light">
-              {{ currentMarketVerified ? '当前市场验证已确认' : '当前市场验证未确认' }}
-            </el-tag>
           </div>
           <p>{{ callBlocker || '契约已接纳且连接可用，可发起受控试调用。' }}</p>
           <el-button v-if="!sourceAccepted || connection?.status !== 'CONFIGURED'" text type="primary" :icon="ArrowRight" @click="tab = 'technical'">
@@ -402,7 +393,7 @@
         <section class="aside-section">
           <h3>调用须知</h3>
           <dl class="execution-facts">
-            <div><dt>操作性质</dt><dd>{{ displayContract?.sideEffect || '未知' }}</dd></div>
+            <div><dt>操作性质</dt><dd>{{ formatSideEffectLabel(displayContract?.sideEffect) }}</dd></div>
             <div><dt>认证声明</dt><dd>{{ authenticationLabel }}</dd></div>
             <div><dt>所属环境</dt><dd>{{ detail.summary.environment }}</dd></div>
           </dl>
@@ -440,7 +431,8 @@
   </AppDialog>
 
   <AppDialog v-model="discardOpen" title="放弃未提交的输入？" width="440px" append-to-body :close-on-click-modal="false">
-    <p class="discard-copy">当前试调用有未提交的输入。放弃后将清除页面内存中的输入；调用记录只保留 ID 和时间。</p>
+    <p v-if="semanticDirty" class="discard-copy">业务语义尚未保存。放弃后会清除本次编辑和未提交的试调用输入。</p>
+    <p v-else class="discard-copy">当前试调用有未提交的输入。放弃后将清除页面内存中的输入；调用记录只保留 ID 和时间。</p>
     <template #footer>
       <LiquidGlassButton ref="discardCancelButton" @click="cancelDiscard">继续编辑</LiquidGlassButton>
       <LiquidGlassButton type="danger" @click="confirmDiscard">放弃输入并离开</LiquidGlassButton>
@@ -449,14 +441,14 @@
 </template>
 
 <script setup lang="ts">
+import InputDefaultPolicy from '@/views/capability/components/InputDefaultPolicy.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter, type RouteLocationRaw } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, CircleCheck, CopyDocument, FolderOpened, Loading, Refresh, Warning } from '@element-plus/icons-vue'
-import { apiMarketLocation } from '@/views/api-market/apiMarketRoutes'
 import { LiquidGlassButton, LiquidGlassNotice, LiquidGlassTabs } from '@/components/common/liquid-glass'
-import ProjectScopeState from '@/components/common/ProjectScopeState.vue'
 import CredentialCreateDialog from '@/components/credential/CredentialCreateDialog.vue'
+import CapabilitySemanticPanel from '@/components/semantics/CapabilitySemanticPanel.vue'
 import AppDialog from '@/components/common/AppDialog.vue'
 import BusinessMethodInvocationInputEditor from '@/views/capability/components/BusinessMethodInvocationInputEditor.vue'
 import { readInvocationReferences, rememberInvocationReference, removeInvocationReferences } from '@/composables/consoleInvocationReferences'
@@ -467,8 +459,8 @@ import {
   PLATFORM_PERMISSION_CAPABILITY_INVOKE,
   PLATFORM_PERMISSION_WORKFLOW_CREDENTIAL_MANAGE,
 } from '@/auth/platformAccess'
-import { usePageProjectScope } from '@/composables/usePageProjectScope'
 import { listWorkflowCredentials } from '@/api/workflowCredential'
+import { formatSideEffectLabel } from '@/utils/capabilityLabels'
 import {
   acceptHttpApi,
   getHttpApi,
@@ -505,30 +497,26 @@ import type {
 
 const props = withDefaults(defineProps<{
   modelValue?: boolean
-  apiId?: number | null
+  apiId: number
+  resourceOwner: { projectId: number; projectCode: string; qualifiedName: string }
+  initialTab?: 'contract' | 'semantics'
 }>(), {
   modelValue: true,
-  apiId: null,
+  initialTab: 'contract',
 })
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   updated: []
+  'semantic-saved': []
 }>()
 
-const route = useRoute()
 const router = useRouter()
-const scope = usePageProjectScope()
-const resolvedApiId = computed(() => {
-  if (typeof props.apiId === 'number' && Number.isInteger(props.apiId) && props.apiId > 0) return props.apiId
-  const fromQuery = Number((route.query as Record<string, unknown> | undefined)?.apiDetail)
-  if (Number.isInteger(fromQuery) && fromQuery > 0) return fromQuery
-  const fromParam = Number((route.params as Record<string, unknown> | undefined)?.id)
-  return Number.isInteger(fromParam) && fromParam > 0 ? fromParam : 0
-})
-const projectId = computed(() => scope?.canLoadData.value ? scope.requestParams.value?.projectId ?? null : null)
+const resolvedApiId = computed(() => props.apiId)
+const projectId = computed(() => props.resourceOwner?.projectId)
 const detail = ref<HttpApiDetail | null>(null)
-const tab = ref('contract')
+const tab = ref<string>(props.initialTab)
+const semanticDirty = ref(false)
 const discardOpen = ref(false)
 const discardCancelButton = ref<{ $el?: HTMLElement } | null>(null)
 const pendingNavigation = ref<RouteLocationRaw | null>(null)
@@ -536,14 +524,6 @@ const pendingClose = ref(false)
 let leaveResolver: ((allowed: boolean) => void) | null = null
 let allowNextLeave = false
 const connection = ref<HttpApiConnection | null>(null)
-const marketSource = computed(() => detail.value?.summary.sourceKinds?.includes('API_MARKET_OPERATION') === true)
-const currentMarketVerified = computed(() => {
-  const owner = detail.value?.summary, proof = connection.value?.verification
-  return proof?.status === 'VERIFIED' && owner?.sourceConfirmed && owner.sourceStatus === 'ACCEPTED'
-    && proof.apiId === owner.id && proof.acceptedContractHash === owner.acceptedContractHash
-    && proof.sourceSetRevision === owner.sourceSetRevision && proof.connectionRevision === connection.value?.revision
-    && proof.credentialRevision === connection.value?.credentialRevision
-})
 const references = ref<AssetReferences | null>(null)
 const referencesLoading = ref(false)
 const referencesError = ref('')
@@ -607,7 +587,8 @@ const sourceAccepted = computed(() => detail.value?.summary.sourceConfirmed === 
   && detail.value.summary.sourceStatus === 'ACCEPTED'
   && !!detail.value.summary.acceptedContractHash
   && detail.value.summary.acceptedContractHash === detail.value.summary.candidateContractHash)
-const canAccept = computed(() => !!detail.value && detail.value.summary.sourceConfirmed
+const riskReview = computed(() => detail.value?.contract?.sideEffect === 'REVIEW_REQUIRED')
+const canAccept = computed(() => !!detail.value && !riskReview.value && detail.value.summary.sourceConfirmed
   && detail.value.summary.sourceStatus !== 'ACCEPTED' && canWrite.value)
 const displayContract = computed(() => detail.value?.contract || detail.value?.acceptedContract || null)
 const sourceComparison = computed(() => compareHttpApiSources(detail.value?.sources || []))
@@ -653,10 +634,8 @@ const eligibleDefaultCredentials = computed(() => credentials.value.filter((item
   && item.projectCode === detail.value?.summary.projectCode && item.type === defaultAuthModeDraft.value))
 const connectionInherited = computed(() => connection.value?.connectionSource === 'PROJECT_DEFAULT'
   || connection.value?.inherited === true)
-const overrideActive = computed(() => connection.value?.overrideActive
-  ?? (connection.value?.revision != null && !connectionInherited.value))
-const overrideExpectedRevision = computed(() => connection.value && 'overrideRevision' in connection.value
-  ? connection.value.overrideRevision ?? null : connection.value?.revision ?? null)
+const overrideActive = computed(() => connection.value?.overrideActive === true)
+const overrideExpectedRevision = computed(() => connection.value?.overrideRevision ?? null)
 const credentialDialogMode = computed(() => credentialDialogTarget.value === 'default'
   ? defaultAuthModeDraft.value : authModeDraft.value)
 const projectDefaultStatusLabel = computed(() => ({
@@ -675,21 +654,11 @@ const bodyJsonOnly = computed(() => {
   return !!schema && ((!!schema.type && schema.type !== 'object') || schema.format === 'password' || schema.writeOnly === true)
 })
 const bodyParameters = computed(() => httpApiBodyParameters(detail.value))
-const connectionConfigurationAllowed = computed(() => !!connection.value
-  && (connection.value.configurationAllowed === true || (connection.value.configurationAllowed == null
-    && ['CONFIGURED', 'UNCONFIGURED'].includes(connection.value.status))))
-const connectionBlockingReason = computed(() => {
-  const reason = connection.value?.blockingReason || ''
-  if (reason !== '首批仅支持 JSON 对象响应') return reason
-  const responses = detail.value?.acceptedContract?.responses || []
-  const successObjects = responses.filter((response) => (/^2\d\d$/.test(response.status) || response.status === 'DEFAULT')
-    && response.schema?.type === 'object')
-  if (successObjects.length && !successObjects.some((response) => response.contentTypes.some((type) => type.toLowerCase().includes('json')))) {
-    return '响应对象尚未声明 JSON 媒体类型。请在业务接口声明 produces=application/json 后重新同步并接纳契约。'
-  }
-  return reason
-})
+const connectionConfigurationAllowed = computed(() => connection.value?.configurationAllowed === true
+  && (!overrideActive.value || overrideExpectedRevision.value != null))
+const connectionBlockingReason = computed(() => connection.value?.blockingReason || '')
 const callBlocker = computed(() => {
+  if (riskReview.value) return '请先核实操作性质并更新来源。'
   if (detail.value?.summary.sourceStatus === 'CONFLICT') return '来源契约冲突；请先修正来源并重新扫描，当前不能发起新试调用。'
   if (!sourceAccepted.value) return '请先确认来源并接纳当前契约。'
   if (effectState.value === 'blocked') return '当前操作性质尚未确认，不能发起新试调用。'
@@ -740,12 +709,13 @@ async function focusCancel(event?: Event) { event?.preventDefault(); await nextT
 const invocationDirty = computed(() => !invocationId.value && (Object.values(parameterDraft).some(value => value !== '')
   || bodyDraft.value !== undefined || bodyRevision.value > 0))
 
+const hasUnsavedInput = computed(() => invocationDirty.value || semanticDirty.value)
 function openDiscardDialog() {
   discardOpen.value = true
   nextTick(() => discardCancelButton.value?.$el?.focus())
 }
 function requestDialogModelValue(value: boolean) {
-  if (!value && invocationDirty.value) {
+  if (!value && hasUnsavedInput.value) {
     pendingClose.value = true
     openDiscardDialog()
     return
@@ -753,7 +723,7 @@ function requestDialogModelValue(value: boolean) {
   emit('update:modelValue', value)
 }
 function handleDetailBeforeClose(done: () => void) {
-  if (invocationDirty.value) {
+  if (hasUnsavedInput.value) {
     pendingClose.value = true
     openDiscardDialog()
     return
@@ -768,16 +738,16 @@ function cancelDiscard() {
   leaveResolver = null
 }
 function navigate(target: RouteLocationRaw) {
-  if (invocationDirty.value) {
+  if (hasUnsavedInput.value) {
     pendingNavigation.value = target
     pendingClose.value = false
     openDiscardDialog()
     return
   }
-  emit('update:modelValue', false)
   void router.push(target)
 }
 function confirmDiscard() {
+  semanticDirty.value = false
   const target = pendingNavigation.value
   const shouldClose = pendingClose.value
   const resolve = leaveResolver
@@ -789,25 +759,25 @@ function confirmDiscard() {
   bodyDraft.value = undefined
   bodyRevision.value = 0
   if (resolve) {
-    emit('update:modelValue', false)
     resolve(true)
   } else if (target) {
-    emit('update:modelValue', false)
     allowNextLeave = true
     void Promise.resolve(router.push(target)).finally(() => { allowNextLeave = false })
   } else if (shouldClose) {
     emit('update:modelValue', false)
   }
 }
-onBeforeRouteLeave(() => {
+function confirmLeave() {
   if (!props.modelValue) return true
   if (allowNextLeave) { allowNextLeave = false; return true }
-  if (!invocationDirty.value) return true
+  if (!hasUnsavedInput.value) return true
   pendingNavigation.value = null
   pendingClose.value = false
   openDiscardDialog()
   return new Promise<boolean>(resolve => { leaveResolver?.(false); leaveResolver = resolve })
-})
+}
+onBeforeRouteLeave(confirmLeave)
+onBeforeRouteUpdate(confirmLeave)
 watch(discardOpen, open => {
   if (!open) {
     leaveResolver?.(false)
@@ -820,12 +790,6 @@ function openSourceProject() {
   const code = detail.value?.summary.projectCode
   if (!code) return
   navigate({ name: 'RegistryProjectDetail', params: { projectCode: code } })
-}
-function backToMarketIntegrations() {
-  const resolved = scope?.resolution.value
-  if (scope?.canLoadData.value && resolved?.kind === 'project') {
-    navigate(apiMarketLocation('integrations', route.query, resolved, route.hash))
-  }
 }
 function pretty(value: unknown) { return value == null ? '尚无可比较契约' : JSON.stringify(value, null, 2) }
 function displayTime(value: string | null) {
@@ -848,7 +812,6 @@ function sourceKind(value: string) {
     OPENAPI_SCAN: 'OpenAPI 导入',
     MANUAL: '手工添加',
     STARTER_MVC: 'Starter MVC 同步',
-    API_MARKET_OPERATION: 'API 市场固定 Operation',
   } as Record<string, string>)[value] || value
 }
 function authModeLabel(value: string) {
@@ -870,6 +833,7 @@ function outcomeStatus(value: string) {
 }
 
 function resetView() {
+  semanticDirty.value = false
   discardOpen.value = false; pendingNavigation.value = null; pendingClose.value = false
   bodyRevision.value = 0
   confirmationOpen.value = false; confirmationSnapshot.value = null; newAttemptOpen.value = false
@@ -897,8 +861,18 @@ async function load() {
   try {
     const { data } = await getHttpApi(resolvedApiId.value)
     if (current !== epoch) return
-    if (data.summary.projectId !== projectId.value) {
+    const owner = props.resourceOwner
+    if (data.summary.projectId !== projectId.value || data.summary.id !== resolvedApiId.value
+        || owner.projectCode !== data.summary.projectCode || owner.qualifiedName !== data.summary.qualifiedName) {
       pageError.value = '此 API 不属于当前项目，请切换项目范围后重试'; return
+    }
+    const prefix = `http-api:${owner.projectCode}:${data.summary.environment}:`
+    const supported = (kind: string) => ['STARTER_MVC', 'OPENAPI_SCAN', 'MANUAL'].includes(kind)
+    if (!owner.qualifiedName.startsWith(prefix) || !/^[a-f0-9]{64}$/.test(owner.qualifiedName.slice(prefix.length))
+        || !Array.isArray(data.summary.sourceKinds) || !data.summary.sourceKinds.every(supported)
+        || !Array.isArray(data.sources) || !data.sources.every(source => supported(source.sourceKind))) {
+      pageError.value = '该 HTTP API 来源或标识不受支持，不能配置或试调用'
+      return
     }
     detail.value = data
     loadActiveTabData(current)
@@ -998,7 +972,7 @@ async function credentialCreated(item: WorkflowCredential) {
 }
 async function saveProjectDefault() {
   const fallback = connection.value?.projectDefault
-  if (!detail.value || !canWrite.value || !connection.value || !fallback?.configurationAllowed || savingDefault.value) return
+  if (!detail.value || !canWrite.value || !connection.value || fallback?.configurationAllowed !== true || savingDefault.value) return
   projectDefaultError.value = ''; projectDefaultFieldError.value = ''
   if (!/^https?:\/\/[^/?#]+\/?$/i.test(defaultOriginDraft.value.trim())) {
     projectDefaultFieldError.value = '只填写 HTTP(S) 协议、主机和端口，不包含路径或查询'; return
@@ -1034,7 +1008,7 @@ async function saveProjectDefault() {
 }
 async function removeOverride() {
   const expected = overrideExpectedRevision.value
-  if (!detail.value || !canWrite.value || !overrideActive.value || expected == null || removingOverride.value) return
+  if (!detail.value || !canWrite.value || !overrideActive.value || !connectionConfigurationAllowed.value || expected == null || removingOverride.value) return
   const current = epoch
   removingOverride.value = true; overrideError.value = ''
   try {
@@ -1150,7 +1124,7 @@ async function dispatch(
   } catch (error) {
     if (current === epoch && invocationId.value === id) callError.value = httpApiTrialFailure(error, 'invoke')
   } finally {
-    if (current === epoch) { invoking.value = false; await refreshMarketVerification(current) }
+    if (current === epoch) invoking.value = false
   }
 }
 async function queryAttempt(expectedEpoch = epoch) {
@@ -1168,34 +1142,7 @@ async function queryAttempt(expectedEpoch = epoch) {
       callError.value = httpApiTrialFailure(error, 'query')
     }
   } finally {
-    if (expectedEpoch === epoch) { querying.value = false; await refreshMarketVerification(expectedEpoch) }
-  }
-}
-async function refreshMarketVerification(expectedEpoch: number) {
-  if (!marketSource.value || !connection.value) return
-  try {
-    const { data } = await getHttpApiConnection(resolvedApiId.value)
-    if (expectedEpoch !== epoch || !connection.value || data.qualifiedName !== connection.value.qualifiedName) return
-    connection.value = { ...connection.value, verification: data.verification }
-  } catch {
-    if (expectedEpoch === epoch && connection.value) {
-      connection.value = {
-        ...connection.value,
-        verification: {
-          status: 'UNKNOWN',
-          reason: '当前验证事实读取失败，请刷新；不把未知当作成功',
-          apiId: null,
-          acceptedContractHash: null,
-          sourceSetRevision: null,
-          connectionRevision: null,
-          credentialRevision: null,
-          invocationId: null,
-          runId: null,
-          traceId: null,
-          verifiedAt: null,
-        },
-      }
-    }
+    if (expectedEpoch === epoch) querying.value = false
   }
 }
 function newAttempt() {
@@ -1221,8 +1168,9 @@ watch(grants, () => {
     invoking.value = false; querying.value = false
   }
 }, { flush: 'sync', deep: true })
-watch([() => props.modelValue, resolvedApiId, () => scope?.requestKey.value, platformSessionId, () => platformSessionUser.value?.userId], () => {
-  epoch += 1; tab.value = 'contract'; resetView()
+watch([() => props.modelValue, resolvedApiId, projectId, () => props.resourceOwner?.projectCode,
+  () => props.resourceOwner?.qualifiedName, platformSessionId, () => platformSessionUser.value?.userId], () => {
+  epoch += 1; tab.value = props.initialTab; resetView()
   if (props.modelValue) void load()
 }, { flush: 'sync' })
 onMounted(() => { if (props.modelValue) void load() })

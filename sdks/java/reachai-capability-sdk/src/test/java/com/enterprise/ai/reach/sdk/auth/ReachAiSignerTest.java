@@ -15,7 +15,6 @@ class ReachAiSignerTest {
         ReachAiClientConfig config = ReachAiClientConfig.builder()
                 .endpoint("https://reachai.example.com/")
                 .projectCode("demo-project")
-                .projectName("Demo Project")
                 .appKey("demo-key")
                 .appSecret("secret")
                 .build();

@@ -13,6 +13,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeObservability.withSteps;
+
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.cancelled;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
+
 /**
  * Drives nested subgraphs owned by PARALLEL branches and LOOP bodies with unified error routing,
  * node-event emission, and trace collection.
@@ -58,6 +63,7 @@ final class RuntimeSubgraphRunner {
                                                           RuntimeGraphSpecExecutionCancellation cancel) {
         List<Map<String, Object>> steps = new ArrayList<>();
         List<Map<String, Object>> traces = new ArrayList<>();
+        var effects = new RuntimeNodeEffects();
         String current = branchEntry;
         RuntimeGraphSpecExecutionResult last = null;
         for (int guard = 0; guard < MAX_LINEAR_STEPS; guard++) {
@@ -66,19 +72,19 @@ final class RuntimeSubgraphRunner {
                         ? new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", "",
                                 null, "PARALLEL", List.of(), new LinkedHashMap<>())
                         : last;
-                return withSteps(done, steps, traces);
+                return effects.finish(withSteps(done, steps, traces));
             }
             if (cancel.isCancelled()) {
-                return withSteps(cancelled(current, null), steps, traces);
+                return effects.finish(withSteps(cancelled(current, null), steps, traces));
             }
             if (!branchNodeIds.contains(current)) {
-                return withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_ESCAPE",
-                        "PARALLEL branch left its nodes at " + current, current, null), steps, traces);
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_ESCAPE",
+                        "PARALLEL branch left its nodes at " + current, current, null), steps, traces));
             }
             GraphSpec.Node branchNode = nodesById.get(current);
             if (branchNode == null) {
-                return withSteps(failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
-                        "PARALLEL branch node missing: " + current, current, null), steps, traces);
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
+                        "PARALLEL branch node missing: " + current, current, null), steps, traces));
             }
             String nodeType = AgentGraphNodeType.normalize(branchNode.getType());
             String nodeName = firstText(branchNode.getName(), branchNode.getId());
@@ -86,6 +92,7 @@ final class RuntimeSubgraphRunner {
             eventSink.onNodeStarted(branchNode.getId(), nodeType, nodeName, safeNodePayload(branchNode, nodeType, null));
             RuntimeGraphSpecExecutionResult nodeResult = delegate.executeNodeWithPolicies(
                     branchNode, context, graph, eventSink, cancel, nodesById);
+            effects.record(nodeType, nodeResult);
             long endedAt = System.currentTimeMillis();
             long elapsed = Math.max(0L, endedAt - startedAt);
             appendNodeSteps(steps, branchNode.getId(), nodeResult);
@@ -94,11 +101,11 @@ final class RuntimeSubgraphRunner {
             trace.put("parallelBranch", true);
             traces.add(trace);
             if (cancel.isCancelled() || "RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
-                return withSteps(cancelled(branchNode.getId(), nodeType), steps, traces);
+                return effects.finish(withSteps(cancelled(branchNode.getId(), nodeType), steps, traces));
             }
             if (!nodeResult.success()) {
                 emitFailed(eventSink, branchNode, nodeType, nodeName, elapsed, nodeResult);
-                return withSteps(nodeResult, steps, traces);
+                return effects.finish(withSteps(nodeResult, steps, traces));
             }
             delegate.rememberNodeOutput(context, branchNode, nodeResult);
             String forced = delegate.forcedNextNodeId(nodeResult);
@@ -109,16 +116,16 @@ final class RuntimeSubgraphRunner {
             last = nodeResult;
             if (!StringUtils.hasText(nextNodeId)) {
                 if (!StringUtils.hasText(joinNodeId)) {
-                    return withSteps(last, steps, traces);
+                    return effects.finish(withSteps(last, steps, traces));
                 }
-                return withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_DEAD_END",
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_PARALLEL_BRANCH_DEAD_END",
                         "PARALLEL branch ended before reaching the join: " + branchNode.getId(),
-                        branchNode.getId(), nodeType), steps, traces);
+                        branchNode.getId(), nodeType), steps, traces));
             }
             current = nextNodeId;
         }
-        return withSteps(failure("RUNTIME_GRAPH_STEP_LIMIT_EXCEEDED",
-                "PARALLEL branch exceeded step limit: " + MAX_LINEAR_STEPS, current, null), steps, traces);
+        return effects.finish(withSteps(failure("RUNTIME_GRAPH_STEP_LIMIT_EXCEEDED",
+                "PARALLEL branch exceeded step limit: " + MAX_LINEAR_STEPS, current, null), steps, traces));
     }
 
     /**
@@ -135,20 +142,20 @@ final class RuntimeSubgraphRunner {
                                                     RuntimeGraphSpecExecutionCancellation cancel) {
         List<Map<String, Object>> steps = new ArrayList<>();
         List<Map<String, Object>> traces = new ArrayList<>();
+        var effects = new RuntimeNodeEffects();
         String current = bodyEntry;
-        RuntimeGraphSpecExecutionResult last = null;
         for (int guard = 0; guard < MAX_LINEAR_STEPS && StringUtils.hasText(current); guard++) {
             if (cancel.isCancelled()) {
-                return withSteps(cancelled(current, "LOOP"), steps, traces);
+                return effects.finish(withSteps(cancelled(current, "LOOP"), steps, traces));
             }
             if (!bodyNodeIds.contains(current)) {
-                return withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
-                        "LOOP body attempted to leave bodyNodeIds at " + current, current, null), steps, traces);
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
+                        "LOOP body attempted to leave bodyNodeIds at " + current, current, null), steps, traces));
             }
             GraphSpec.Node bodyNode = nodesById.get(current);
             if (bodyNode == null) {
-                return withSteps(failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
-                        "LOOP body node missing: " + current, current, null), steps, traces);
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_NEXT_NODE_INVALID",
+                        "LOOP body node missing: " + current, current, null), steps, traces));
             }
             String nodeType = AgentGraphNodeType.normalize(bodyNode.getType());
             String nodeName = firstText(bodyNode.getName(), bodyNode.getId());
@@ -156,6 +163,7 @@ final class RuntimeSubgraphRunner {
             eventSink.onNodeStarted(bodyNode.getId(), nodeType, nodeName, safeNodePayload(bodyNode, nodeType, null));
             RuntimeGraphSpecExecutionResult nodeResult = delegate.executeNodeWithPolicies(
                     bodyNode, context, graph, eventSink, cancel, nodesById);
+            effects.record(nodeType, nodeResult);
             long endedAt = System.currentTimeMillis();
             long elapsed = Math.max(0L, endedAt - startedAt);
             appendNodeSteps(steps, bodyNode.getId(), nodeResult);
@@ -164,37 +172,35 @@ final class RuntimeSubgraphRunner {
             trace.put("loopBody", true);
             traces.add(trace);
             if (cancel.isCancelled() || "RUNTIME_GRAPH_CANCELLED".equals(nodeResult.code())) {
-                return withSteps(cancelled(bodyNode.getId(), nodeType), steps, traces);
+                return effects.finish(withSteps(cancelled(bodyNode.getId(), nodeType), steps, traces));
             }
             if (!nodeResult.success()) {
                 emitFailed(eventSink, bodyNode, nodeType, nodeName, elapsed, nodeResult);
-                return withSteps(nodeResult, steps, traces);
+                return effects.finish(withSteps(nodeResult, steps, traces));
             }
             delegate.rememberNodeOutput(context, bodyNode, nodeResult);
             String forced = delegate.forcedNextNodeId(nodeResult);
-            last = nodeResult;
             if (!StringUtils.hasText(forced) && bodyExit.equals(bodyNode.getId())) {
                 emitCompleted(eventSink, bodyNode, nodeType, nodeName, elapsed, nodeResult, null);
-                return withSteps(nodeResult, steps, traces);
+                return effects.finish(withSteps(nodeResult, steps, traces));
             }
             String nextNodeId = StringUtils.hasText(forced)
                     ? forced
                     : delegate.resolveNextNodeId(graph, bodyNode.getId(), nodeResult);
             emitCompleted(eventSink, bodyNode, nodeType, nodeName, elapsed, nodeResult, nextNodeId);
             if (!StringUtils.hasText(nextNodeId)) {
-                return withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_EXIT",
-                        "LOOP body ended before bodyExit: " + bodyExit, bodyNode.getId(), nodeType), steps, traces);
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_EXIT",
+                        "LOOP body ended before bodyExit: " + bodyExit, bodyNode.getId(), nodeType), steps, traces));
             }
             if (!bodyNodeIds.contains(nextNodeId)) {
-                return withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
+                return effects.finish(withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_ESCAPE",
                         "LOOP body edge escapes bodyNodeIds: " + nextNodeId,
-                        bodyNode.getId(), nodeType), steps, traces);
+                        bodyNode.getId(), nodeType), steps, traces));
             }
             current = nextNodeId;
         }
-        return last == null
-                ? withSteps(failure("RUNTIME_GRAPH_LOOP_BODY_INVALID", "LOOP body did not execute", bodyEntry, null), steps, traces)
-                : withSteps(last, steps, traces);
+        return effects.finish(withSteps(failure("RUNTIME_GRAPH_STEP_LIMIT_EXCEEDED",
+                "LOOP body exceeded step limit", current, "LOOP"), steps, traces));
     }
 
     private void appendNodeSteps(List<Map<String, Object>> steps,
@@ -247,24 +253,6 @@ final class RuntimeSubgraphRunner {
         eventSink.onNodeCompleted(node.getId(), nodeType, nodeName, completedPayload);
     }
 
-    private static RuntimeGraphSpecExecutionResult withSteps(RuntimeGraphSpecExecutionResult result,
-                                                             List<Map<String, Object>> steps,
-                                                             List<Map<String, Object>> nodeTraces) {
-        Map<String, Object> metadata = result.metadata() == null
-                ? new LinkedHashMap<>()
-                : new LinkedHashMap<>(result.metadata());
-        metadata.put("workflowNodeTraces", List.copyOf(nodeTraces == null ? List.of() : nodeTraces));
-        return new RuntimeGraphSpecExecutionResult(
-                result.success(),
-                result.code(),
-                result.answer(),
-                result.nodeId(),
-                result.nodeType(),
-                List.copyOf(steps),
-                metadata,
-                result.resumeCheckpoint());
-    }
-
     private static Map<String, Object> safeNodePayload(GraphSpec.Node node, String nodeType, Long elapsedMs) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("nodeId", node.getId());
@@ -280,17 +268,6 @@ final class RuntimeSubgraphRunner {
         if (!StringUtils.hasText(answer)) return "";
         String trimmed = answer.trim();
         return trimmed.length() <= 240 ? trimmed : trimmed.substring(0, 240);
-    }
-
-    private static RuntimeGraphSpecExecutionResult cancelled(String nodeId, String nodeType) {
-        return failure("RUNTIME_GRAPH_CANCELLED", "Workflow execution cancelled", nodeId, nodeType);
-    }
-
-    private static RuntimeGraphSpecExecutionResult failure(String code, String answer, String nodeId, String nodeType) {
-        Map<String, Object> metadata = new LinkedHashMap<>();
-        if (StringUtils.hasText(nodeId)) metadata.put("nodeId", nodeId);
-        if (StringUtils.hasText(nodeType)) metadata.put("nodeType", nodeType);
-        return new RuntimeGraphSpecExecutionResult(false, code, answer, nodeId, nodeType, List.of(), metadata);
     }
 
     private static String firstText(String... values) {

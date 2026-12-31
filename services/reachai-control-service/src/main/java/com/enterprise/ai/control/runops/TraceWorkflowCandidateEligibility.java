@@ -62,6 +62,9 @@ public class TraceWorkflowCandidateEligibility {
 
         List<String> blockers = new ArrayList<>();
         List<String> evidence = new ArrayList<>();
+        if ("PERSONAL_APP".equals(summary.get("entryType")) || "HOSTED_APP".equals(summary.get("entryType"))) {
+            blockers.add("个人应用运行不能转换为项目流程候选");
+        }
         requireEquals(summary, "status", "COMPLETED",
                 "仅已完成运行可生成候选", blockers);
         requireEquals(summary, "runType", "AGENT",
@@ -107,7 +110,7 @@ public class TraceWorkflowCandidateEligibility {
                 blockers.add("Workflow-as-Tool 治理决策不是 ALLOW");
             }
             Map<String, Object> metadata = map(guard.get("metadata"));
-            if (!Boolean.TRUE.equals(strictBoolean(metadata.get("readOnly")))) {
+            if (!booleanValue(metadata.get("readOnly"))) {
                 blockers.add("治理证据未显式证明 Workflow-as-Tool 为只读");
             }
             String riskLevel = text(metadata.get("riskLevel"));
@@ -117,7 +120,7 @@ public class TraceWorkflowCandidateEligibility {
                     riskLevel.trim().toUpperCase(Locale.ROOT))) {
                 blockers.add("治理风险等级 " + riskLevel + " 不属于只读候选范围");
             }
-            if (Boolean.TRUE.equals(strictBoolean(metadata.get("readOnly")))
+            if (booleanValue(metadata.get("readOnly"))
                     && StringUtils.hasText(riskLevel)
                     && !UNSAFE_RISK_LEVELS.contains(
                     riskLevel.trim().toUpperCase(Locale.ROOT))) {
@@ -148,6 +151,9 @@ public class TraceWorkflowCandidateEligibility {
                 .count();
         if (workflowNodeCount == 0) {
             blockers.add("轨迹没有实际执行的 Workflow 节点路径");
+        } else if (executionPath.stream().anyMatch(item -> "WORKFLOW_NODE".equalsIgnoreCase(text(item.get("spanType")))
+                && (!(item.get("nodeId") instanceof String nodeId) || nodeId.isBlank()))) {
+            blockers.add("执行路径缺少 Workflow 节点 ID");
         } else if (executionPath.stream().anyMatch(item ->
                 !"SUCCESS".equalsIgnoreCase(text(item.get("status"))))) {
             blockers.add("执行路径包含非 SUCCESS 阶段");
@@ -263,7 +269,7 @@ public class TraceWorkflowCandidateEligibility {
         Long versionId = longValue(metadata.get("workflowVersionId"));
         String version = text(metadata.get("workflowVersion"));
         if (!StringUtils.hasText(workflowId)
-                || versionId == null
+                || versionId == null || versionId <= 0
                 || !StringUtils.hasText(version)) {
             blockers.add("WORKFLOW_TOOL span 缺少精确的 Workflow 版本身份");
             return null;
@@ -348,36 +354,17 @@ public class TraceWorkflowCandidateEligibility {
     }
 
     private static boolean booleanValue(Object value) {
-        return Boolean.TRUE.equals(strictBoolean(value));
-    }
-
-    private static Boolean strictBoolean(Object value) {
-        if (value instanceof Boolean bool) {
-            return bool;
-        }
-        if (value instanceof String text) {
-            if ("true".equalsIgnoreCase(text.trim())) return true;
-            if ("false".equalsIgnoreCase(text.trim())) return false;
-        }
-        return null;
+        return Boolean.TRUE.equals(value);
     }
 
     private static int intValue(Object value, int fallback) {
-        if (value instanceof Number number) return number.intValue();
-        try {
-            return value == null ? fallback : Integer.parseInt(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            return fallback;
-        }
+        Long count = longValue(value);
+        return count != null && count >= 0 && count <= Integer.MAX_VALUE ? count.intValue() : fallback;
     }
 
-    private static Long longValue(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        try {
-            return value == null ? null : Long.valueOf(String.valueOf(value));
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+    static Long longValue(Object value) {
+        if (value instanceof Integer number) return number.longValue();
+        return value instanceof Long number ? number : null;
     }
 
     private static String upper(Object value) {
@@ -412,7 +399,8 @@ public class TraceWorkflowCandidateEligibility {
             ObjectNode target,
             String key) {
         Object value = source.get(key);
-        if (value instanceof Number number) target.put(key, number.longValue());
+        Long number = longValue(value);
+        if (number != null) target.put(key, number);
     }
 
     private record WorkflowSource(

@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.a2a.api.protocol;
 
+import com.enterprise.ai.control.a2a.domain.publication.A2aPublicationRevision;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -51,7 +52,7 @@ public class A2aProtocolExceptionHandler {
     public ResponseEntity<ErrorEnvelope> handleMediaType(
             HttpMediaTypeNotSupportedException ignored, HttpServletRequest request) {
         return response(request, HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", "CONTENT_TYPE_NOT_SUPPORTED",
-                "Content-Type application/a2a+json is required");
+                "Content-Type must be application/a2a+json or application/json");
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
@@ -77,7 +78,7 @@ public class A2aProtocolExceptionHandler {
         errorInfo.put("domain", "a2a-protocol.org");
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(status)
                 .contentType(A2aResponseMediaTypes.negotiate(request))
-                .header(A2aProtocolRequestGuard.VERSION_HEADER, "1.0")
+                .header(A2aProtocolRequestGuard.VERSION_HEADER, A2aPublicationRevision.PROTOCOL_VERSION)
                 .cacheControl(org.springframework.http.CacheControl.noStore());
         if (status == HttpStatus.UNAUTHORIZED) {
             builder.header(HttpHeaders.WWW_AUTHENTICATE,

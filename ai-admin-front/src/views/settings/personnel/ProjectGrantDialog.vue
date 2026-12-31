@@ -176,6 +176,7 @@ import {
   isDateTimeExpired,
   isPersonActive,
   normalizeLocalDateTime,
+  parseLocalDateTime,
   PROJECT_ADMIN_ROLE_CODE,
   protectedProjectAdmins,
   resolveRoleName,
@@ -227,7 +228,7 @@ const dialogDescription = computed(() => {
   if (props.mode === 'add') {
     return props.detail?.platformAdmin
       ? '从人员目录选择成员并直接授予项目角色。'
-      : '从人员目录选择成员并直接授予项目角色；项目管理员（PROJECT_ADMIN）仅限平台管理员授予。'
+      : '可以为成员授予项目观察者或项目编辑者角色。其他角色需要平台管理员直接授权。'
   }
   return '可查看当前成员的全部权限来源、移除可编辑的直接授权，或补充新的直接角色授权。'
 })
@@ -304,12 +305,20 @@ function handleSubmitAdd() {
     validationMessage.value = '请选择要授权的目录人员'
     return
   }
+  if (!personOptions.value.some(person => person.id === userId && person.active)) {
+    validationMessage.value = '请选择在职且可授权的目录人员'
+    return
+  }
+  if (expiresAt.value && !parseLocalDateTime(expiresAt.value)) {
+    validationMessage.value = '授权期限无效，请重新选择日期和时间'
+    return
+  }
   if (!selectedRoleCode.value) {
     validationMessage.value = '请选择要授予的项目角色'
     return
   }
-  if (!canGrantProjectRole(selectedRoleCode.value, Boolean(props.detail?.platformAdmin))) {
-    validationMessage.value = `仅平台管理员可以授予 ${PROJECT_ADMIN_ROLE_CODE}`
+  if (!roleOptions.value.some(role => role.code === selectedRoleCode.value && role.grantable)) {
+    validationMessage.value = `当前人员无权直接授予 ${selectedRoleCode.value}`
     return
   }
   const trimmedReason = reason.value.trim()

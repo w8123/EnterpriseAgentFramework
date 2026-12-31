@@ -4,13 +4,12 @@
   "version": "1.0.0-SNAPSHOT",
   "format": "npm-tarball",
   "filename": "reachai-embed-chat-1.0.0-SNAPSHOT.tgz",
-  "integritySha256": "7d3a37f74ebdc490d413c370356df1b48c310c50874f590d28940160b5d8ea60",
+  "integritySha256": "b8312dddcfdd17e6b65314197042626f7c838d92ee8eba805f31e8e1256ee7f2",
   "downloadUrlTemplate": "/api/ai-assist/artifacts/embed-chat/{version}.tgz",
   "artifactPathWithinSkill": "reachai-onboarding/artifacts/reachai-embed-chat-1.0.0-SNAPSHOT.tgz",
   "installScriptWithinSkill": "reachai-onboarding/scripts/install-embed-chat.mjs",
   "vendoredArtifactPath": "vendor/reachai/reachai-embed-chat-1.0.0-SNAPSHOT.tgz",
   "installWorkingDirectory": "business-frontend-package-root",
-  "installCommand": "node \"{skillExtractDir}/reachai-onboarding/scripts/install-embed-chat.mjs\" --business-frontend-dir \".\"",
   "installCommandTemplate": "node \"{skillExtractDir}/reachai-onboarding/scripts/install-embed-chat.mjs\" --business-frontend-dir \".\"",
   "fallbackPolicy": "skill-zip-tarball",
   "requiredFiles": [
@@ -21,6 +20,7 @@
     "reachai-chat-embed.umd.js",
     "style.css",
     "README.md",
+    "LICENSE",
     "agent-prism.webp",
     "conversation-atmosphere.webp"
   ],

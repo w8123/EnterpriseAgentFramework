@@ -35,6 +35,7 @@ public class CapabilityScanProjectBlockerService {
         for (BusinessMethodAssetEntity method : businessMethodAssetMapper.selectList(
                 Wrappers.<BusinessMethodAssetEntity>lambdaQuery()
                         .eq(BusinessMethodAssetEntity::getProjectId, projectId)
+                        .ne(BusinessMethodAssetEntity::getStatus, "REMOVED")
                         .orderByAsc(BusinessMethodAssetEntity::getId))) {
             requireOwnedAsset(projectId, method.getProjectId(), method.getId(), method.getQualifiedName());
             assets.add(new ScanProjectBlockers.AssetRef("BUSINESS_METHOD", method.getId(),

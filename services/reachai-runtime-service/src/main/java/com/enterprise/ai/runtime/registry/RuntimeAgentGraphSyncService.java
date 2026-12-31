@@ -57,18 +57,12 @@ public class RuntimeAgentGraphSyncService {
         if (!StringUtils.hasText(projectCode)) throw new IllegalArgumentException("projectCode is required");
         Map<String, Object> body = capabilityClient.getProject(projectCode.trim());
         if (body == null) throw new IllegalArgumentException("Capability project lookup response is missing");
-        Long projectId = longValue(body.get("projectId"));
-        String resolvedCode = body.get("projectCode") == null ? projectCode.trim() : String.valueOf(body.get("projectCode")).trim();
-        if (projectId == null || projectId <= 0 || !StringUtils.hasText(resolvedCode)) {
+        Object rawId = body.get("projectId");
+        if (!(rawId instanceof Integer || rawId instanceof Long) || ((Number) rawId).longValue() <= 0
+                || !projectCode.trim().equals(body.get("projectCode"))) {
             throw new IllegalArgumentException("Capability project lookup response is incomplete: " + projectCode);
         }
-        return new ProjectRef(projectId, resolvedCode);
-    }
-
-    private Long longValue(Object value) {
-        if (value instanceof Number number) return number.longValue();
-        if (value instanceof String text && StringUtils.hasText(text)) return Long.parseLong(text.trim());
-        return null;
+        return new ProjectRef(((Number) rawId).longValue(), projectCode.trim());
     }
 
     private String writeJson(Object value) {

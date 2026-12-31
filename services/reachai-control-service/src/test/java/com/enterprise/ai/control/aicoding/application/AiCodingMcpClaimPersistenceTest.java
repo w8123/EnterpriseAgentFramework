@@ -5,8 +5,6 @@ import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskEventMapper;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskHandoffMapper;
 import com.enterprise.ai.control.aicoding.persistence.AiCodingTaskMapper;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationClient;
-import com.enterprise.ai.control.aicoding.domain.AiCodingTaskModels.ActivationCommand;
 import com.enterprise.ai.control.aicoding.security.AiCodingActivationAttemptService;
 import com.enterprise.ai.control.aicoding.security.AiCodingSecretDigester;
 import com.enterprise.ai.control.aicoding.security.AiCodingTaskTokenGuard;
@@ -70,7 +68,7 @@ class AiCodingMcpClaimPersistenceTest {
                 sql.getMapper(AiCodingTaskEventMapper.class), properties, policies, digester,
                 new AiCodingActivationAttemptService(handoffMapper));
         var claims = new AiCodingConnectionClaimService(tasks, handoffs);
-        var guard = new AiCodingTaskTokenGuard(tasks, handoffMapper, digester, properties);
+        var guard = new AiCodingTaskTokenGuard(tasks, handoffMapper, properties);
         var session = new PlatformAuthenticatedSession(new PlatformPrincipal(7L, "builder", "Builder"),
                 "s", LocalDateTime.now().plusHours(1), List.of(), List.of(), List.of());
         var connection = new ConnectionIdentity(41L, "CODEX", session);
@@ -80,44 +78,37 @@ class AiCodingMcpClaimPersistenceTest {
             String stored = jdbc.queryForObject("SELECT activation_code_hash FROM control_ai_coding_task_handoff", String.class);
             assertNotEquals(issued.activationCode(), stored);
             assertTrue(digester.matches(issued.activationCode(), stored));
-            var legacyCommand = new ActivationCommand(AiCodingHandoffApplicationService.ACTIVATION_SCHEMA,
-                    issued.activationCode(), new ActivationClient("CODEX", "legacy"));
-            String handoffId = handoffs.latest("task-1").getHandoffId();
-            assertEquals(410, assertThrows(ResponseStatusException.class,
-                    () -> handoffs.activate(handoffId, legacyCommand, "https://example.test")).getStatusCode().value());
-            assertEquals(410, assertThrows(ResponseStatusException.class,
-                    () -> handoffs.issue("task-1", "https://example.test", "builder")).getStatusCode().value());
             assertEquals(401, assertThrows(ResponseStatusException.class,
-                    () -> claims.claim("task-1", "wrong", connection, "https://example.test")).getStatusCode().value());
+                    () -> claims.claim("task-1", "wrong", connection)).getStatusCode().value());
             assertEquals(1, jdbc.queryForObject("SELECT activation_attempts FROM control_ai_coding_task_handoff", Integer.class));
 
-            var claim = claims.claim("task-1", issued.activationCode(), connection, "https://example.test");
+            var claim = claims.claim("task-1", issued.activationCode(), connection);
             assertFalse(claim.toString().contains("rtt_"));
             assertEquals("mcp-connection:41", guard.requireConnectionTaskAccess("task-1", 41).getClientSessionRef());
             assertEquals(403, assertThrows(ResponseStatusException.class,
                     () -> guard.requireConnectionTaskAccess("task-1", 42)).getStatusCode().value());
             assertEquals(409, assertThrows(ResponseStatusException.class,
-                    () -> claims.claim("task-1", issued.activationCode(), other, "https://example.test")).getStatusCode().value());
+                    () -> claims.claim("task-1", issued.activationCode(), other)).getStatusCode().value());
 
             var replacement = handoffs.issueClaimCode("task-1", "builder");
             assertEquals(403, assertThrows(ResponseStatusException.class,
                     () -> guard.requireConnectionTaskAccess("task-1", 41)).getStatusCode().value());
-            claims.claim("task-1", replacement.activationCode(), other, "https://example.test");
+            claims.claim("task-1", replacement.activationCode(), other);
             assertEquals("mcp-connection:42", guard.requireConnectionTaskAccess("task-1", 42).getClientSessionRef());
 
             var expiring = handoffs.issueClaimCode("task-1", "builder");
             jdbc.update("UPDATE control_ai_coding_task_handoff SET activation_expires_at = ? WHERE activation_code_hash = ?",
                     LocalDateTime.now().minusMinutes(1), digester.digest(expiring.activationCode()));
             assertEquals(410, assertThrows(ResponseStatusException.class,
-                    () -> claims.claim("task-1", expiring.activationCode(), connection, "https://example.test")).getStatusCode().value());
+                    () -> claims.claim("task-1", expiring.activationCode(), connection)).getStatusCode().value());
 
             var limited = handoffs.issueClaimCode("task-1", "builder");
             for (int i = 0; i < properties.getMaxActivationAttempts(); i++) {
                 assertEquals(401, assertThrows(ResponseStatusException.class,
-                        () -> claims.claim("task-1", "incorrect", connection, "https://example.test")).getStatusCode().value());
+                        () -> claims.claim("task-1", "incorrect", connection)).getStatusCode().value());
             }
             assertEquals(409, assertThrows(ResponseStatusException.class,
-                    () -> claims.claim("task-1", limited.activationCode(), connection, "https://example.test")).getStatusCode().value());
+                    () -> claims.claim("task-1", limited.activationCode(), connection)).getStatusCode().value());
         } finally {
             jdbc.execute("SHUTDOWN");
         }

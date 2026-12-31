@@ -1,5 +1,6 @@
 package com.enterprise.ai.control.config.pageworkbench;
 
+import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PageActionReferenceView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.PublishedWorkflowView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowDeliveryView;
 import com.enterprise.ai.control.pageworkbench.application.PageWorkbenchContract.WorkflowEngineeringDraftView;
@@ -42,6 +43,13 @@ public interface PageWorkbenchRuntimeClient {
     ResponseEntity<List<PublishedWorkflowView>> pageWorkbenchPublished(
             @PathVariable("projectCode") String projectCode,
             @RequestParam(value = "pageKey", required = false) String pageKey);
+
+    @RequestMapping(method = RequestMethod.GET,
+            path = "/internal/runtime/page-workbench/projects/{projectCode}/action-references")
+    ResponseEntity<List<PageActionReferenceView>> pageWorkbenchActionReferences(
+            @PathVariable("projectCode") String projectCode,
+            @RequestParam("pageKey") String pageKey,
+            @RequestParam("actionKey") String actionKey);
 
     @RequestMapping(method = RequestMethod.GET,
             path = "/internal/runtime/page-workbench/projects/{projectCode}/release-readiness")

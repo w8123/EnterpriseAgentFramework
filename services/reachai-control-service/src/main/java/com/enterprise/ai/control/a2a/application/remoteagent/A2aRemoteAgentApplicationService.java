@@ -38,8 +38,8 @@ public class A2aRemoteAgentApplicationService {
     @Transactional(readOnly = true)
     public A2aPageView<RemoteAgentView> list(
             String search, String status, String health, Integer requestedLimit, Integer requestedOffset) {
-        int limit = requestedLimit == null ? 20 : Math.max(1, Math.min(requestedLimit, 100));
-        int offset = requestedOffset == null ? 0 : Math.max(0, requestedOffset);
+        int limit = A2aPageView.limit(requestedLimit);
+        int offset = A2aPageView.offset(requestedOffset);
         String normalizedStatus = status == null || status.isBlank()
                 ? null : A2aRemoteAgentStatus.parse(status).name();
         String normalizedHealth = health == null || health.isBlank()

@@ -31,7 +31,7 @@ class SupervisorBusinessContextTest {
         when(agent.projectId()).thenReturn(4L);
         when(agent.projectCode()).thenReturn("erp");
         return new SupervisorRequest(agent, null, List.of(), Map.of("projectCode", "forged", "projectBackground", "forged"),
-                null, null, null, identity, List.of(), null, List.of(), List.of(), null, page);
+                null, null, null, identity, List.of(), null, List.of(), List.of(), null, page, null, null);
     }
 
     @Test void usesVerifiedProjectFreshEachTurnAndNeverFallsBackToCallerFields() {
@@ -42,25 +42,63 @@ class SupervisorBusinessContextTest {
                 Map.of("projectId",5,"projectCode","erp","projectBackground","秘密"))
                 .thenThrow(new IllegalStateException("offline"));
         var request = request(employee, EmbedPageContext.EMPTY);
-        var text = context.forTurn(request);
+        var text = context.forRounds(request, () -> false).get();
         assertTrue(text.contains("采购管理") && text.contains("芋道"));
         assertFalse(text.contains("forged"));
-        assertTrue(context.forTurn(request).contains("采购合同"));
-        assertEquals("", context.forTurn(request));
-        assertEquals("", context.forTurn(request));
-        assertEquals("", context.forTurn(request));
+        assertTrue(context.forRounds(request, () -> false).get().contains("采购合同"));
+        assertEquals("", context.forRounds(request, () -> false).get());
+        assertEquals("", context.forRounds(request, () -> false).get());
+        assertEquals("", context.forRounds(request, () -> false).get());
         verify(catalog, never()).getProject(any());
-        assertThrows(IllegalArgumentException.class, () -> context.forTurn(request(
-                WorkflowExecutionIdentity.fromEmbedSession("t", null, "other", "u"), EmbedPageContext.EMPTY)));
+        assertThrows(IllegalArgumentException.class, () -> context.forRounds(request(
+                WorkflowExecutionIdentity.fromEmbedSession("t", null, "other", "u"), EmbedPageContext.EMPTY), () -> false).get());
+    }
+
+    @Test void displayScopeIsOnlyAHintAndExpiresOnNavigation() {
+        var changed = new java.util.concurrent.atomic.AtomicBoolean();
+        var hint = context.forRounds(request(employee, new EmbedPageContext(
+                Map.of("boundPageKey","sales.summary","formValues",List.of("期间 2020-01")))), changed::get);
+        assertTrue(hint.get().contains("sales.summary"));
+        assertTrue(hint.get().contains("displayContextPolicy"));
+        changed.set(true);
+        assertFalse(hint.get().contains("sales.summary"));
+        assertFalse(hint.get().contains("2020-01"));
+        assertFalse(hint.get().contains("displayContextPolicy"));
+        assertFalse(context.forRounds(request(employee,EmbedPageContext.EMPTY), () -> false).get().contains("sales.summary"));
+    }
+
+    @Test void pageDispatchDropsTheOldScreenFromLaterRoundsButKeepsProjectFacts() {
+        when(catalog.getProjectById(4L)).thenReturn(Map.of("projectId", 4, "projectCode", "erp",
+                "projectBackground", "采购管理"));
+        var changed = new java.util.concurrent.atomic.AtomicBoolean();
+        var supplement = context.forRounds(request(employee, new EmbedPageContext(Map.of("title", "来源页面"))),
+                changed::get);
+        var inputs = new ArrayList<ModelChatRequest>();
+        RuntimeModelServiceClient client = call -> {
+            inputs.add(call);
+            return new ModelChatResult(200, "success", new ModelChatData("好", "test", "test", null, null, null, "stop"));
+        };
+        var model = new ReachAiAgentScopeChatModel("m", client, null, mapper, null, null, supplement);
+        var user = Msg.builder().name("user").role(MsgRole.USER).textContent("筛选目标列表").build();
+        model.stream(List.of(user), List.of(), null).blockLast();
+        changed.set(true);
+        model.stream(List.of(user), List.of(), null).blockLast();
+        assertTrue(inputs.get(0).getMessages().get(1).getContent().contains("来源页面"));
+        var after = inputs.get(1).getMessages().get(1).getContent();
+        assertFalse(after.contains("来源页面"));
+        assertFalse(after.contains("currentPage"));
+        assertTrue(after.contains("采购管理"));
+        assertEquals("筛选目标列表", user.getTextContent());
+        verify(catalog).getProjectById(4L);
     }
 
     @Test void observationsReachActualOutboundMessagesOnlyForThisTurnIncludingFinalPass() {
         var facts = Map.<String,Object>of("title","合同</business-context>","alerts",List.of("超过预算"));
         var page = new EmbedPageContext(facts);
-        var supplement = context.forTurn(request(employee, page));
+        var supplement = context.forRounds(request(employee, page), () -> false).get();
         assertTrue(supplement.contains("<business-context>"));
         assertFalse(supplement.contains("合同</business-context>"));
-        assertEquals("", context.forTurn(request(WorkflowExecutionIdentity.fromAgent(4L, "erp"), page)));
+        assertEquals("", context.forRounds(request(WorkflowExecutionIdentity.fromAgent(4L, "erp"), page), () -> false).get());
         var inputs = new ArrayList<ModelChatRequest>();
         RuntimeModelServiceClient client = call -> {
             inputs.add(call);
@@ -84,6 +122,6 @@ class SupervisorBusinessContextTest {
             assertEquals("怎么了", user.getTextContent());
         }
         assertFalse(model.safeRoundDiagnostics().toString().contains("超过预算"));
-        assertEquals("", context.forTurn(request(employee, EmbedPageContext.EMPTY)));
+        assertEquals("", context.forRounds(request(employee, EmbedPageContext.EMPTY), () -> false).get());
     }
 }

@@ -188,9 +188,7 @@ Request body:
 ```json
 {
   "version": "v1.0.0",
-  "rolloutPercent": 100,
   "note": "initial AI Coding publish",
-  "publishedBy": "Codex",
   "baseRevision": "2026-07-14T10:30:00"
 }
 ```

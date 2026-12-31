@@ -11,7 +11,7 @@
 | 替员工办业务 | 使用[员工个人连接](business/own-ai-tool.md)中该员工可见的业务工具。执行前确认项目、对象和影响，不能借平台连接提高业务权限 |
 | 对接项目级 AI Coding API | 通过[项目清单](ai-coding.md#入口和身份)发现可用端点。项目 Key、业务系统签名、领取码和平台连接各有自己的用途 |
 
-开发者使用 AI 和自己编写代码时都要核对相同的业务结果。先从[业务目标](developer/overview.md#从业务目标选路径)选择路径，再按任务读契约。平台 MCP 只接受 `tools/list` 返回的 8 个入口。目录操作按 `executor` 选择网关，操作名填 `tool`。调用示例和审批阶段见[开放协议](protocols.md#统一安全与执行协议)。
+开发者使用 AI 和自己编写代码时都要核对相同的业务结果。先从[业务目标](developer/overview.md#从业务目标选路径)选择路径，再按任务读契约。平台 MCP 的入口以当前连接协商后 `tools/list` 返回的名称为准。只有列表提供时，才可调用 `reachai_review` 或 `reachai_managed_review` 查看对应审批卡片。目录操作按 `executor` 选择网关，操作名填 `tool`。调用示例和审批阶段见[开放协议](protocols.md#统一安全与执行协议)。
 
 ## 获取文档
 

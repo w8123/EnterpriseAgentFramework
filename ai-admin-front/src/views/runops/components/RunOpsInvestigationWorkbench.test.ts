@@ -5,6 +5,65 @@ import type { RunDetail, RunSummary } from '@/types/runops'
 import RunOpsInvestigationWorkbench from './RunOpsInvestigationWorkbench.vue'
 
 describe('RunOps invocation evidence', () => {
+  it('shows the recorded workflow digest, metadata and version without projecting a published graph', async () => {
+    const summary: RunSummary = {
+      traceId: 'published', runType: 'WORKFLOW', entryType: 'API', status: 'COMPLETED',
+      workflowId: 'lookup', workflowVersionId: 8, workflowVersion: 'spring-release', metadata: { requestId: 'request-3' },
+    }
+    const snapshot = { workflowId: 'lookup', graphSpecDigest: 'digest-8', nodeCount: 2, nodeTypes: ['LLM', 'ANSWER'] }
+    const envelope = {
+      snapshot, snapshotJson: JSON.stringify(snapshot),
+      runtimeConfig: { mode: 'retired-config' }, graphSpec: { nodes: ['retired-graph'] },
+    }
+    const detail: RunDetail = {
+      summary, spans: [], toolCalls: [], guardDecisions: [], repairHints: [], snapshot: envelope,
+    }
+    const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })
+    try {
+      await wrapper.findAll('button').find(button => button.text() === '运行证据')!.trigger('click')
+      const view = wrapper.get('.metadata-view')
+      expect(view.isVisible()).toBe(true)
+      const blocks = view.findAll('details')
+      expect(blocks).toHaveLength(3)
+      expect(JSON.parse(blocks[0].get('pre').text())).toEqual(summary.metadata)
+      expect(JSON.parse(blocks[1].get('pre').text())).toEqual(snapshot)
+      expect(JSON.parse(blocks[2].get('pre').text())).toMatchObject({ workflowVersionId: 8, workflowVersion: 'spring-release' })
+      expect(view.text()).not.toContain('retired-')
+      expect(view.text()).not.toContain('已发布 GraphSpec')
+    } finally { wrapper.unmount() }
+  })
+
+  it('shows agent audit fields and clears them when the parsed snapshot is empty or absent', async () => {
+    const summary: RunSummary = { traceId: 'agent', runType: 'AGENT', entryType: 'DEBUG', status: 'COMPLETED' }
+    const snapshot = { agentConfigVersionId: 12, runtimeType: 'SUPERVISOR', workflowToolNames: ['lookup'] }
+    const detail: RunDetail = {
+      summary, spans: [], toolCalls: [], guardDecisions: [], repairHints: [],
+      snapshot: { snapshot, snapshotJson: JSON.stringify(snapshot) },
+    }
+    const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })
+    try {
+      const evidence = () => wrapper.get('.metadata-view').findAll('details')[1].get('pre').text()
+      expect(JSON.parse(evidence())).toEqual(snapshot)
+      await wrapper.setProps({ detail: { ...detail, snapshot: { snapshot: {}, snapshotJson: 'malformed raw data' } } })
+      expect(evidence()).toBe('未记录可用的运行快照')
+      await wrapper.setProps({ detail: { ...detail, snapshot: undefined } })
+      expect(evidence()).toBe('未记录可用的运行快照')
+    } finally { wrapper.unmount() }
+  })
+
+  it('does not attach a different attempt when a span ID was supplied or matching by name is ambiguous', () => {
+    const summary: RunSummary = { traceId: 'retry', entryType: 'DEBUG', runType: 'AGENT', status: 'COMPLETED' }
+    const detail: RunDetail = { summary, guardDecisions: [], repairHints: [], toolCalls: [],
+      spans: ['first', 'second'].map((spanId, index) => ({ id: index + 1, spanId, toolName: 'lookup', spanType: 'WORKFLOW_TOOL', status: 'SUCCESS' })) }
+    const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })
+    try {
+      const vm = wrapper.vm as unknown as { spanForItem: (item: { spanId?: string; toolName: string }) => { spanId: string } | undefined }
+      expect(vm.spanForItem({ spanId: 'second', toolName: 'lookup' })?.spanId).toBe('second')
+      expect(vm.spanForItem({ spanId: 'missing', toolName: 'lookup' })).toBeUndefined()
+      expect(vm.spanForItem({ toolName: 'lookup' })).toBeUndefined()
+    } finally { wrapper.unmount() }
+  })
+
   it('shows safe Console TLS/UNKNOWN facts and actual audits instead of legacy Tool count, without a false jump', async () => {
     const summary: RunSummary = { traceId: 'console-safe', runType: 'CONSOLE_HTTP_API', entryType: 'CONSOLE',
       runtimeType: 'HTTP_API', status: 'FAILED', toolCallCount: 1, errorCode: 'HTTP_API_DISPATCH_UNKNOWN',
@@ -12,7 +71,7 @@ describe('RunOps invocation evidence', () => {
     const detail: RunDetail = { summary, guardDecisions: [],
       repairHints: ['检查 Supervisor 调度链。', '检查 Workflow Tool 与 Workflow Node。'], toolCalls: [],
       spans: [{ id: 1, spanId: 'root', spanType: 'CONSOLE_CAPABILITY', runtimeType: 'HTTP_API',
-        toolName: 'http-api:owned:DEVELOPMENT:market:stable', status: 'ERROR', errorCode: 'HTTP_API_DISPATCH_UNKNOWN',
+        toolName: 'http-api:owned:DEVELOPMENT:' + 'a'.repeat(64), status: 'ERROR', errorCode: 'HTTP_API_DISPATCH_UNKNOWN',
         errorMessage: '[rejected:HTTP_API_DISPATCH_UNKNOWN]' }] }
     const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })
     try {
@@ -57,7 +116,7 @@ describe('RunOps invocation evidence', () => {
     const summary: RunSummary = { traceId: 'console-safe', runType: 'CONSOLE_HTTP_API', entryType: 'CONSOLE',
       runtimeType: 'HTTP_API', status: 'COMPLETED', toolCallCount: 99 }
     const detail: RunDetail = { summary, guardDecisions: [], repairHints: [],
-      toolCalls: [{ id: 1, toolName: 'owned-api', success: true, statusSourceSpanId: 'other-root' }],
+      toolCalls: [{ id: 1, toolName: 'owned-api', success: true, status: 'SUCCESS', statusSourceSpanId: 'other-root' }],
       spans: [{ id: 1, spanId: 'root', spanType: 'CONSOLE_CAPABILITY', runtimeType: 'HTTP_API', toolName: 'owned-api', status: 'SUCCESS' }] }
     const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })
     try {
@@ -124,7 +183,7 @@ describe('RunOps invocation evidence', () => {
     }
     const detail: RunDetail = {
       summary, guardDecisions: [], repairHints: [], toolCalls: [],
-      spans: [{ id: 1, spanId: 'root', spanType: 'NODE', runtimeType: 'HTTP_API',
+      spans: [{ id: 1, spanId: 'root', spanType: 'CONSOLE_CAPABILITY', runtimeType: 'HTTP_API',
         nodeId: 'orders.findOrder', status: 'SUCCESS' }],
     }
     const wrapper = mount(RunOpsInvestigationWorkbench, { props: { summary, detail }, global: { plugins: [ElementPlus] } })

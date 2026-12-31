@@ -5,7 +5,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Map;
 
-/** Adapter for registered SDK/OpenAPI HTTP Tools; signing remains in the existing executor. */
+/** Routes an accepted business method to its signed HTTP executor. */
 @Component
 public class CatalogHttpCapabilityInvoker implements CapabilityInvoker {
 
@@ -24,6 +24,11 @@ public class CatalogHttpCapabilityInvoker implements CapabilityInvoker {
     @Override
     public Map<String, Object> invoke(CapabilityInvocationAsset asset,
                                       CapabilityInvocationRequest request) {
-        return executionService.execute(asset.qualifiedName(), request.toLegacyExecutionMap());
+        if (!asset.qualifiedName().equals(request.qualifiedName())) {
+            throw new CapabilityInvocationPolicyException("CAPABILITY_POLICY_QUALIFIED_NAME_MISMATCH",
+                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                    "Invocation target differs from the resolved method");
+        }
+        return executionService.execute(request);
     }
 }

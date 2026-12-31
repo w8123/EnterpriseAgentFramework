@@ -114,6 +114,40 @@ class CapabilityEmbedCredentialPolicyInternalServiceTest {
         assertEquals(expected, response.getStatusCode());
     }
 
+    @Test
+    void derivesAllowedOriginFromProjectBusinessPageUrlWhenCredentialOriginsEmpty() {
+        RegistryCredentialMapper credentialMapper = mock(RegistryCredentialMapper.class);
+        RegistrySecurityService registrySecurityService = mock(RegistrySecurityService.class);
+        com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper scanProjectMapper =
+                mock(com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper.class);
+        CapabilityEmbedCredentialPolicyInternalService service =
+                new CapabilityEmbedCredentialPolicyInternalService(credentialMapper, new ObjectMapper(), registrySecurityService);
+        service.setScanProjectMapper(scanProjectMapper);
+
+        RegistryCredentialEntity entity = credential("newbee2", "app-nb2", "[]", "[]", 600);
+        entity.setId(5L);
+        entity.setProjectId(12L);
+        com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity project =
+                new com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity();
+        project.setId(12L);
+        project.setProjectCode("newbee2");
+        project.setBusinessPageUrl("https://mall.example.com/admin/#/dashboard");
+        when(scanProjectMapper.selectById(12L)).thenReturn(project);
+        when(credentialMapper.selectList(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(entity));
+        when(registrySecurityService.verifyRequired("newbee2",
+                new RegistrySecurityService.RegistrySignatureHeaders("app-nb2", "1700000000000", "n1", "s1")))
+                .thenReturn(entity);
+
+        var policies = service.listPolicies("newbee2", "ACTIVE", 20);
+        assertEquals("[\"https://mall.example.com\"]", policies.get(0).allowedOriginsJson());
+
+        var verified = service.verifyTokenExchange(
+                "app-nb2", "1700000000000", "n1", "s1",
+                new CapabilityEmbedCredentialPolicyInternalService.EmbedTokenExchangeVerificationRequest(
+                        "newbee2", "mall-assistant", "https://mall.example.com"));
+        assertEquals("newbee2", verified.projectCode());
+    }
+
     private RegistryCredentialEntity credential(String projectCode,
                                                 String appKey,
                                                 String allowedOriginsJson,

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import type { BusinessCatalog, BusinessItem } from '@/api/agentBusinessCatalog'
 import type { AgentWorkflowToolConfig } from '@/types/agent'
-import { entryEnabled, isSelected, moduleRule, selection, selectItems,
+import { entryEnabled, isProjectModule, isSelected, moduleRule, planWriteBatch, realWrite, selection, selectItems, writeVersion,
   type BusinessScope, type DiscoverySettings, type Rule } from './businessDiscovery'
 
 const props = defineProps<{
@@ -14,6 +14,7 @@ const props = defineProps<{
   preview: boolean
   bindings: AgentWorkflowToolConfig[]
   selectedCount: number
+  readOnlySources?: boolean
 }>()
 const emit = defineEmits<{ change: [scope: BusinessScope]; refresh: [] }>()
 const active = ref('all')
@@ -24,14 +25,17 @@ const pageSize = 15
 const custom = computed(() => props.scope.mode === 'CUSTOM')
 const source = computed(() => selection(props.scope))
 const chosen = (row: BusinessItem) => isSelected(source.value(row))
-const groupOf = (row: BusinessItem) => Object.keys(row.groups).length ? row.groups : { ungrouped: '未分类' }
-const kinds = { CAPABILITY: '业务接口', WORKFLOW: '员工发布流程', PAGE: '页面导航', ACTION: '页面操作' }
+function groupOf(row: BusinessItem) {
+  const formal = Object.entries(row.groups).filter(([key]) => isProjectModule(key))
+  return formal.length ? formal : [['ungrouped', '未归类']]
+}
+const kinds = { CAPABILITY: '业务接口', HTTP_API: 'HTTP 接口', WORKFLOW: '员工发布流程', PAGE: '页面导航', ACTION: '页面操作' }
 const enabled = computed(() => props.catalog.items.filter(row => entryEnabled(row, props.settings)))
 const groups = computed(() => {
   const index = new Map<string, { key: string; title: string; items: BusinessItem[]; count: number }>()
   index.set('all', { key: 'all', title: '全部能力', items: enabled.value, count: props.selectedCount })
   for (const row of enabled.value) {
-    for (const [key, name] of Object.entries(groupOf(row))) {
+    for (const [key, name] of groupOf(row)) {
       let group = index.get(key)
       if (!group) {
         group = { key, title: name || key, items: [], count: 0 }
@@ -45,11 +49,11 @@ const groups = computed(() => {
 })
 const group = computed(() => groups.value.find(item => item.key === active.value) || groups.value[0])
 const rule = computed(() => props.scope.modules[group.value.key] || 'FIXED')
-const ruleOptions = [
+const ruleOptions = computed(() => [
   { value: 'FIXED', label: '固定当前选择' },
-  { value: 'ALL', label: '跟随整个模块' },
-  { value: 'READ', label: '跟随只读能力' },
-]
+  { value: 'ALL', label: '只读与页面草稿' },
+  { value: 'READ', label: '仅选只读能力' },
+].filter(option => !props.readOnlySources || option.value !== 'ALL'))
 const references = computed(() => {
   const result = new Map<string, Set<string>>()
   for (const ref of props.catalog.references?.items || []) {
@@ -76,13 +80,35 @@ const matches = computed(() => {
       case 'excluded': return source.value(row) === '已排除'
       case 'read': return row.readOnly
       case 'write': return !row.readOnly
+      case 'writeOnly': return realWrite(row)
       case 'visible': return chosen(row) && row.bytes != null
       case 'all': return true
       default: return row.type === filter.value
     }
   })
 })
-const count = computed(() => matches.value.filter(chosen).length)
+const batch = computed(() => matches.value.filter(row => !realWrite(row)))
+const count = computed(() => batch.value.filter(chosen).length)
+const writeBatch = computed(() => !props.readOnlySources && props.catalog.opened && props.catalog.modulesComplete
+  && props.settings.interfaces ? planWriteBatch(props.scope, matches.value) : null)
+const lastBatch = shallowRef<{ before: BusinessScope; after: string; count: number }>()
+// Preserve undo across searches and pagination, never across a different draft, catalog or individual edit.
+watch([() => props.catalog, () => props.editable, () => props.readOnlySources], () => { lastBatch.value = undefined })
+watch(() => props.scope, scope => {
+  if (lastBatch.value && lastBatch.value.after !== JSON.stringify(scope)) lastBatch.value = undefined
+})
+function addWrites() {
+  const plan = writeBatch.value
+  if (!props.editable || !plan?.next) return
+  lastBatch.value = { before: props.scope, after: JSON.stringify(plan.next), count: plan.count }
+  emit('change', plan.next)
+}
+function undoWrites() {
+  const previous = lastBatch.value
+  if (!props.editable || props.readOnlySources || !previous || previous.after !== JSON.stringify(props.scope)) return
+  lastBatch.value = undefined
+  emit('change', previous.before)
+}
 const pageRows = computed(() => matches.value.slice((page.value - 1) * pageSize, page.value * pageSize))
 watch([keyword, filter, active], () => { page.value = 1 })
 watch(() => matches.value.length, size => { page.value = Math.min(page.value, Math.max(1, Math.ceil(size / pageSize))) })
@@ -91,23 +117,26 @@ watch(custom, () => { if (filter.value === 'excluded') filter.value = 'all' })
 watch(groups, list => { if (!list.some(g => g.key === active.value)) active.value = 'all' })
 
 function setRule(value: Rule | 'FIXED') {
-  if (!props.editable || !custom.value) return
+  if (!props.editable || !custom.value || !isProjectModule(group.value.key) || (props.readOnlySources && value === 'ALL')) return
   // A module rule always applies to the whole module, including entries hidden by type switches.
   const key = group.value.key
   emit('change', moduleRule(props.scope, key, value, props.catalog.items.filter(row => Object.prototype.hasOwnProperty.call(row.groups, key))))
 }
 function change(rows: BusinessItem[], checked: boolean | 'READ') {
+  if (props.readOnlySources && rows.some(realWrite)) return
   if (props.editable && custom.value) emit('change', selectItems(props.scope, rows, checked))
 }
 function forget(key: string) {
   const modules = { ...props.scope.modules }
+  const writes = { ...props.scope.writes }
+  delete writes[key]
   delete modules[key]
-  emit('change', { ...props.scope, modules, include: props.scope.include.filter(k => k !== key), exclude: props.scope.exclude.filter(k => k !== key) })
+  emit('change', { ...props.scope, modules, writes, include: props.scope.include.filter(k => k !== key), exclude: props.scope.exclude.filter(k => k !== key) })
 }
 </script>
 
 <template>
-  <details v-if="custom && missing.length" class="missing">
+  <details v-if="custom && missing.length && !(readOnlySources && preview)" class="missing">
     <summary>当前目录中找不到 {{ missing.length }} 条选择规则，已保留原配置</summary>
     <div v-for="key in missing" :key="key">{{ key }} <el-button v-if="editable" text @click="forget(key)">移除规则</el-button></div>
   </details>
@@ -115,8 +144,8 @@ function forget(key: string) {
     <nav class="modules" aria-label="业务模块">
       <strong>业务模块</strong>
       <button v-for="g in groups" :key="g.key" type="button" :aria-pressed="group.key === g.key" @click="active = g.key">
-        <span>{{ g.title }}<small v-if="g.key.startsWith('group:')"> · 分类</small>
-          <small v-if="custom && scope.modules[g.key]" class="follow">{{ scope.modules[g.key] === 'READ' ? '跟随只读' : '跟随新增' }}</small>
+        <span>{{ g.title }}
+          <small v-if="custom && scope.modules[g.key]" class="follow">{{ scope.modules[g.key] === 'READ' ? '仅只读' : '只读与草稿' }}</small>
         </span>
         <span class="amount">{{ g.count }}/{{ g.items.length }}</span>
       </button>
@@ -125,10 +154,10 @@ function forget(key: string) {
       <div class="toolbar">
         <div class="inline">
           <strong>{{ group.title }}</strong>
-          <span class="counter" aria-live="polite">项目已选 {{ selectedCount }} / {{ enabled.length }} 项</span>
+          <span class="counter" aria-live="polite">{{ readOnlySources ? '系统已选' : '项目已选' }} {{ selectedCount }} / {{ enabled.length }} 项</span>
           <el-button text :icon="Refresh" aria-label="刷新项目能力" @click="emit('refresh')" />
         </div>
-        <div v-if="custom && !['all', 'ungrouped'].includes(group.key)" class="inline">
+        <div v-if="custom && isProjectModule(group.key)" class="inline">
           <span class="caption">整个模块</span>
           <el-select class="rule" :disabled="!editable" :model-value="rule" aria-label="模块选择方式" @change="setRule">
             <el-option v-for="o in ruleOptions" :key="o.value" :value="o.value" :label="o.label" />
@@ -143,17 +172,36 @@ function forget(key: string) {
           <el-option v-if="preview" value="visible" label="员工可用" />
           <el-option v-if="custom" value="excluded" label="已排除" />
           <el-option value="read" label="只读" />
-          <el-option value="write" label="写入或草稿" />
-          <el-option v-for="(label, key) in kinds" :key="key" :value="key" :label="label" />
+          <el-option v-if="!readOnlySources" value="writeOnly" label="真实写入" />
+          <el-option v-if="!readOnlySources" value="write" label="写入或草稿" />
+          <template v-for="(label, key) in kinds" :key="key">
+            <el-option v-if="!readOnlySources || key === 'HTTP_API' || key === 'CAPABILITY'" :value="key" :label="label" />
+          </template>
         </el-select>
         <el-button v-if="custom" :disabled="!editable || !matches.length" @click="change(matches, 'READ')">匹配项仅选只读</el-button>
+      </div>
+      <div v-if="editable && (writeBatch || lastBatch)" class="toolbar write-batch">
+        <div v-if="writeBatch" aria-live="polite">
+          <strong>当前筛选全部页</strong> · 已选写入 {{ writeBatch.selected }} 项
+          <span v-if="writeBatch.count"> · 可添加 {{ writeBatch.count }} 项（需项目审批 {{ writeBatch.approval }} 项，无需项目审批 {{ writeBatch.direct }} 项）</span>
+          <small v-if="writeBatch.excluded">已排除 {{ writeBatch.excluded }} 项，需逐项勾选才能重新加入。</small>
+          <small v-if="writeBatch.changed">版本变化 {{ writeBatch.changed }} 项，请逐项核对后重新勾选。</small>
+          <small v-if="writeBatch.unavailable">缺少有效写入契约 {{ writeBatch.unavailable }} 项，暂不可选。</small>
+          <small v-if="writeBatch.overLimit" role="alert">选择和排除合计不能超过 20,000 项，请缩小范围。</small>
+        </div>
+        <div class="inline">
+          <el-button v-if="writeBatch?.count" :disabled="!writeBatch.next" plain type="warning" @click="addWrites">
+            添加 {{ writeBatch.count }} 项写入到草稿
+          </el-button>
+          <el-button v-if="lastBatch" text @click="undoWrites">撤回本次添加（{{ lastBatch.count }} 项）</el-button>
+        </div>
       </div>
       <div class="listing" role="table" aria-label="项目业务能力">
         <div class="record header" role="row">
           <span role="columnheader">
-            <el-checkbox v-if="custom" :disabled="!editable || !matches.length" :indeterminate="count > 0 && count < matches.length"
-              :model-value="count > 0 && count === matches.length" @change="change(matches, Boolean($event))">
-              全选当前 {{ matches.length }} 项
+            <el-checkbox v-if="custom" :disabled="!editable || !batch.length" :indeterminate="count > 0 && count < batch.length"
+              :model-value="count > 0 && count === batch.length" @change="change(batch, Boolean($event))">
+              {{ readOnlySources ? '全选只读' : '全选只读与草稿' }} {{ batch.length }} 项
             </el-checkbox>
             <template v-else>能力名称 · {{ matches.length }} 项</template>
           </span>
@@ -161,11 +209,12 @@ function forget(key: string) {
         </div>
         <div v-for="row in pageRows" :key="row.key" role="row" class="record">
           <div class="name" role="cell">
-            <el-checkbox v-if="custom" :aria-label="row.title || row.name" :disabled="!editable" :model-value="chosen(row)"
+            <el-checkbox v-if="custom" :aria-label="row.title || row.name" :disabled="!editable || (realWrite(row) && (readOnlySources || !writeVersion(row)))" :model-value="chosen(row)"
               @change="change([row], Boolean($event))" />
             <div class="detail">
               <strong>{{ row.title || row.name }}</strong>
-              <code v-if="row.title !== row.name">{{ row.name }}</code>
+              <code v-if="readOnlySources">{{ row.key }}</code>
+              <code v-else-if="row.title !== row.name">{{ row.name }}</code>
               <small v-if="row.description && row.description !== row.title">{{ row.description }}</small>
               <small v-if="references.has(row.key)" class="workflow">流程引用 · {{ [...references.get(row.key)!].join('、') }}</small>
             </div>
@@ -173,7 +222,7 @@ function forget(key: string) {
           <span role="cell">{{ kinds[row.type] }}</span>
           <span role="cell" :class="{ write: !row.readOnly }">
             {{ row.type === 'PAGE' ? '打开页面' : row.type === 'ACTION' ? (row.readOnly ? '读取页面' : '填写草稿') :
-              row.readOnly ? '只读' : row.approval ? '写入 · 审批' : '直接写入' }}
+              row.readOnly ? '只读' : row.approval ? '写入 · 项目审批' : '写入 · 免项目审批' }}
           </span>
           <span role="cell" :class="{ selected: chosen(row) }">
             {{ source(row) }}
@@ -206,6 +255,9 @@ function forget(key: string) {
 .caption,small,code,.header { color:var(--text-secondary); font-size:12px; }
 .filter,.rule { width:150px; }
 .filters { justify-content:flex-start; margin:12px 0; }
+.write-batch { margin-bottom:12px; padding:10px; background:var(--surface-hover); border-radius:var(--radius-md); font-size:13px; line-height:1.65; }
+.write-batch small { display:block; }
+.write-batch .el-button + .el-button { margin-left:0; }
 .search { flex:1 1 195px; max-width:480px; }
 .record { display:grid; grid-template-columns:minmax(0,1fr) 110px 108px 98px; align-items:center; gap:12px; padding:13px 10px;
   border-bottom:1px solid var(--border-divider); font-size:13px; overflow-wrap:anywhere; }

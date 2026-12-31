@@ -30,6 +30,14 @@ public class PlatformRequestAuthorization {
         throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "platform session is required");
     }
 
+    public PlatformAuthenticatedSession requireInteractive(HttpServletRequest request) {
+        var session = requireAuthenticated(request);
+        if (!ResourceAccessPolicy.interactive(session)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请使用本人的有效登录会话");
+        }
+        return session;
+    }
+
     public PlatformAuthenticatedSession requireGlobalPermission(
             HttpServletRequest request,
             String permission) {

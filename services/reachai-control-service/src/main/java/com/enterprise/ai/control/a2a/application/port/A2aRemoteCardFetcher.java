@@ -9,9 +9,7 @@ public interface A2aRemoteCardFetcher {
     FetchResult fetch(URI cardUri);
 
     record FetchResult(
-            URI normalizedUri,
             byte[] body,
-            String contentType,
             String httpEtag,
             String httpLastModified,
             String tlsIdentitySha256,

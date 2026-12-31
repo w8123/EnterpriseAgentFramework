@@ -1,11 +1,10 @@
 import type {
   ConversationSnapshot,
   ConversationTurnInput,
-  UiSubmitPayload,
 } from '../core/conversationTypes'
 import type { ConversationEventEnvelope } from '../core/conversationEvents'
 
-export type { ConversationSnapshot, ConversationTurnInput, UiSubmitPayload }
+export type { ConversationSnapshot, ConversationTurnInput }
 
 export interface ConversationTransportCapabilities {
   eventStreaming: boolean

@@ -47,7 +47,7 @@ export interface WorkflowCreateFormState {
 export function useWorkflowCreateDialog(options: {
   router: Router
   pageProjectScope: NonNullable<ReturnType<typeof usePageProjectScope>>
-  canCreatePlatformWorkflow: ComputedRef<boolean>
+  canCreateIndependentWorkflow: ComputedRef<boolean>
   canCreateWorkflowInCurrentScope: ComputedRef<boolean>
   canUseWorkflowPermission: (permission: string, projectCode?: string | null) => boolean
   isUnmounted: () => boolean
@@ -55,7 +55,7 @@ export function useWorkflowCreateDialog(options: {
   const {
     router,
     pageProjectScope,
-    canCreatePlatformWorkflow,
+    canCreateIndependentWorkflow,
     canCreateWorkflowInCurrentScope,
     canUseWorkflowPermission,
     isUnmounted,
@@ -241,7 +241,7 @@ export function useWorkflowCreateDialog(options: {
     if (createScopeSnapshot.value?.resolution.kind === 'project') {
       return createTargetProject.value?.name || '当前项目'
     }
-    return createProjectOptions.value.length ? '可选项目' : '暂无可写项目'
+    return canCreateIndependentWorkflow.value ? '独立应用（不绑定系统）' : '请选择项目'
   })
 
   const createProjectHint = computed(() => {
@@ -250,6 +250,7 @@ export function useWorkflowCreateDialog(options: {
     if (!createScopeAddressIsCurrent.value) {
       return '项目地址或登录会话已变化，请关闭此窗口后重新打开。'
     }
+    if (createIndependent.value) return '创建后可查看应用 ID。调用模型前，须为该工作流授予模型使用权并在「用量与限额」配置独立限额。'
     if (pageProjectScope.isCatalogLoading.value) {
       return '正在刷新项目目录，已保留输入；完成后可继续创建。'
     }
@@ -290,7 +291,7 @@ export function useWorkflowCreateDialog(options: {
         return '所选项目的 Workflow 写权限已变化，请重新选择项目。'
       }
     }
-    if (canCreatePlatformWorkflow.value) return '留空创建平台级 Workflow，不归属项目。'
+    if (createForm.projectId != null) return '使用所选项目的资源与授权。'
     return '请选择一个有 Workflow 写权限的项目。'
   })
 
@@ -308,7 +309,7 @@ export function useWorkflowCreateDialog(options: {
         && project?.projectCode?.trim() === snapshot.resolution.project.projectCode
         && canUseWorkflowPermission(PLATFORM_PERMISSION_WORKFLOW_WRITE, project?.projectCode)
     }
-    if (createForm.projectId === null) return canCreatePlatformWorkflow.value
+    if (createForm.projectId === null) return canCreateIndependentWorkflow.value
     const project = createTargetProject.value
     return Boolean(
       createTargetIdentityMatches.value
@@ -317,11 +318,13 @@ export function useWorkflowCreateDialog(options: {
     )
   })
 
+  const createIndependent = computed(() => createScopeSnapshot.value?.resolution.kind === 'all'
+    && createForm.projectId === null && canCreateIndependentWorkflow.value)
+
   const createSubmitDisabled = computed(() => (
     creating.value
       || !createTargetPermissionValid.value
-      || pageProjectScope.isCatalogLoading.value
-      || pageProjectScope.hasCatalogError.value
+      || (!createIndependent.value && (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value))
   ))
 
   function normalizeCreateProjectId(value: unknown): number | null {
@@ -339,6 +342,11 @@ export function useWorkflowCreateDialog(options: {
   function handleCreateProjectSelection(value: unknown) {
     if (createScopeSnapshot.value?.resolution.kind === 'project') return
     const projectId = normalizeCreateProjectId(value)
+    if (projectId === null && value !== 'independent') {
+      createTargetIdentity.value = null
+      ElMessage.warning('请选择有效项目或独立应用')
+      return
+    }
     createForm.projectId = projectId
     if (projectId === null) {
       createTargetIdentity.value = null
@@ -351,12 +359,6 @@ export function useWorkflowCreateDialog(options: {
       return
     }
     createTargetIdentity.value = { id: project.id, projectCode }
-  }
-
-  function clearCreateProjectSelection() {
-    if (createScopeSnapshot.value?.resolution.kind === 'project') return
-    createForm.projectId = null
-    createTargetIdentity.value = null
   }
 
   async function retryCreateCatalog() {
@@ -430,7 +432,7 @@ export function useWorkflowCreateDialog(options: {
       ElMessage.warning('项目地址或登录会话已变化，请关闭窗口后重新打开')
       return null
     }
-    if (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value) {
+    if (!createIndependent.value && (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value)) {
       ElMessage.warning('项目目录暂时不可用，请恢复后再试')
       return null
     }
@@ -459,7 +461,7 @@ export function useWorkflowCreateDialog(options: {
     }
 
     if (createForm.projectId === null) {
-      if (!canCreatePlatformWorkflow.value) {
+      if (!canCreateIndependentWorkflow.value) {
         ElMessage.warning('请选择一个有 Workflow 写权限的项目')
         return null
       }
@@ -494,12 +496,11 @@ export function useWorkflowCreateDialog(options: {
       !createScopeIsCurrent.value
         || createScopeSnapshot.value !== snapshot
         || pageProjectScope.requestKey.value !== snapshot.requestKey
-        || pageProjectScope.isCatalogLoading.value
-        || pageProjectScope.hasCatalogError.value
+        || (target.projectId !== null && (pageProjectScope.isCatalogLoading.value || pageProjectScope.hasCatalogError.value))
     ) return false
     const resolution = pageProjectScope.resolution.value
     if (!resolution || !sameResolvedScope(resolution, snapshot.resolution)) return false
-    if (target.projectId === null) return canCreatePlatformWorkflow.value
+    if (target.projectId === null) return canCreateIndependentWorkflow.value
     const project = pageProjectScope.readableProjects.value.find((item) => item.id === target.projectId)
     return Boolean(
       project
@@ -530,6 +531,10 @@ export function useWorkflowCreateDialog(options: {
     if (creating.value || !validateCreateForm()) return
     const target = resolveCreateTarget()
     if (!target) return
+    if (!target.projectId && createForm.workflowKind === 'PAGE_ASSISTANT') {
+      ElMessage.warning('页面助手需要明确选择所属项目。')
+      return
+    }
     const snapshot = createScopeSnapshot.value
     if (!snapshot) return
 
@@ -582,7 +587,6 @@ export function useWorkflowCreateDialog(options: {
     handleImportFile,
     importWorkflowFile,
     handleCreateProjectSelection,
-    clearCreateProjectSelection,
     retryCreateCatalog,
     openCreateDialog,
     fillKeySlugFromName,

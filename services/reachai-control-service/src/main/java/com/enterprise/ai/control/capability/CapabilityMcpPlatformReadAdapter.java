@@ -16,6 +16,12 @@ final class CapabilityMcpPlatformReadAdapter implements McpPlatformCapabilityRea
     private final HttpApiReferenceController httpApiReferences;
     private final CapabilityReviewConsoleController reviews;
     private final PlatformDelegatedRequestScope scope;
+    private final InputDefaultPolicyController inputDefaults;
+
+    @Override
+    public ResponseEntity<?> inputDefaultPolicy(PlatformAuthenticatedSession actor, String projectCode, String sourceKind, String sourceRef) {
+        return scope.run(actor, request -> ResponseEntity.ok(inputDefaults.get(request, projectCode, sourceKind, sourceRef).getData()));
+    }
 
     @Override
     public ResponseEntity<?> listBusinessMethods(PlatformAuthenticatedSession actor, long projectId,

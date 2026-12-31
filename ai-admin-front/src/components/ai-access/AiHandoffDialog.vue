@@ -15,7 +15,6 @@
       :missing-hint="missingHint"
     >
       <template v-if="$slots.notice" #notice><slot name="notice" /></template>
-      <template v-if="$slots.fallback" #fallback><slot name="fallback" /></template>
     </AiHandoffPanel>
     <template v-if="$slots.footer" #footer>
       <slot name="footer" />

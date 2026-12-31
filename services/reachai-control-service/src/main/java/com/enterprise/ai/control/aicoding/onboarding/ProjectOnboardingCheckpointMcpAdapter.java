@@ -8,11 +8,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.List;
 import java.util.Map;
 
 /**
  * Bridges Platform MCP tools {@code reachai_onboarding_checkpoint},
- * {@code reachai_onboarding_checkpoint_report}, and {@code reachai_onboarding_await_decision}
+ * {@code reachai_onboarding_checkpoint_report}, {@code reachai_onboarding_modules_select}
+ * and {@code reachai_onboarding_await_decision}
  * to {@link ProjectOnboardingCheckpointService}.
  */
 @Component
@@ -33,6 +35,12 @@ class ProjectOnboardingCheckpointMcpAdapter implements McpPlatformOnboardingChec
         } catch (IllegalStateException conflict) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, conflict.getMessage(), conflict);
         }
+    }
+
+    @Override
+    public ResponseEntity<?> selectModules(ConnectionIdentity actor, String projectCode, List<String> selectedModuleKeys,
+                                            int expectedRevision) {
+        return ResponseEntity.ok(checkpointService.selectModulesFromMcp(actor, projectCode, selectedModuleKeys, expectedRevision));
     }
 
     @Override

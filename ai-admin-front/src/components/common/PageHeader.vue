@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId, useSlots, watchEffect } from 'vue'
+import { useId, useSlots, watchEffect } from 'vue'
 import { ArrowLeft } from '@element-plus/icons-vue'
 import { densityClass, type WorkbenchDensity } from './glassWorkbench'
 import LiquidGlassLayer from './LiquidGlassLayer.vue'
@@ -25,7 +25,6 @@ const props = withDefaults(
     variant?: PageHeaderVariant
     heightPreset?: PageHeaderHeightPreset
     domain?: PageHeaderDomain
-    compact?: boolean
     collapsed?: boolean
     artwork?: boolean
     presentation?: 'panel' | 'plain'
@@ -38,7 +37,6 @@ const props = withDefaults(
     density: 'comfortable',
     variant: 'standard',
     domain: 'platform',
-    compact: false,
     collapsed: false,
     artwork: true,
     presentation: 'panel',
@@ -53,14 +51,8 @@ const emit = defineEmits<{ back: [] }>()
 const slots = useSlots()
 const titleId = useId()
 
-const hasDock = computed(() => Boolean(slots.actions || (!props.collapsed && slots.mode)))
-const hasTrailing = computed(() => Boolean((!props.collapsed && slots.summary) || hasDock.value))
-
 if (import.meta.env.DEV) {
   watchEffect(() => {
-    if (props.compact && props.variant !== 'standard') {
-      console.warn('[PageHeader] compact 仅适用于 standard 标题栏。')
-    }
     if (slots.summary && props.variant !== 'overview') {
       console.warn('[PageHeader] summary 插槽仅适用于 overview 标题栏。')
     }
@@ -81,11 +73,10 @@ if (import.meta.env.DEV) {
       `app-page-header--${props.domain}`,
       props.heightPreset ? `app-page-header--height-${props.heightPreset}` : undefined,
       {
-        'is-compact': props.compact,
         'is-collapsed': props.collapsed,
         'has-artwork': props.artwork,
         'has-leading': props.showBack || Boolean($slots.leading),
-        'has-trailing': hasTrailing,
+        'has-trailing': Boolean((!props.collapsed && $slots.summary) || $slots.actions || (!props.collapsed && $slots.mode)),
         'has-title-tags': props.tagPlacement === 'title' && Boolean($slots.tags),
       },
     ]"
@@ -154,12 +145,15 @@ if (import.meta.env.DEV) {
       </div>
     </div>
 
-    <div v-if="hasTrailing" class="app-page-header__trailing">
+    <div
+      v-if="(!props.collapsed && $slots.summary) || $slots.actions || (!props.collapsed && $slots.mode)"
+      class="app-page-header__trailing"
+    >
       <div v-if="$slots.summary && !props.collapsed" class="app-page-header__summary">
         <slot name="summary" />
       </div>
       <div
-        v-if="hasDock"
+        v-if="$slots.actions || (!props.collapsed && $slots.mode)"
         class="app-page-header__action-dock"
         :class="{ 'glass-surface-shell liquid-glass-host': props.presentation !== 'plain' && props.actionPresentation === 'dock' }"
       >
@@ -250,12 +244,6 @@ if (import.meta.env.DEV) {
 
 .app-page-header--entity {
   min-height: var(--layout-page-header-height-standard);
-}
-
-.app-page-header--standard.is-compact {
-  min-height: var(--layout-page-header-height-compact);
-  padding-block: var(--layout-page-header-compact-padding-block);
-  padding-inline: var(--layout-page-header-compact-padding-inline);
 }
 
 .app-page-header--height-compact {
@@ -633,10 +621,6 @@ if (import.meta.env.DEV) {
   .app-page-header--overview,
   .app-page-header--workbench {
     min-height: var(--layout-page-header-height-emphasis);
-  }
-
-  .app-page-header--standard.is-compact {
-    min-height: var(--layout-page-header-height-compact);
   }
 
   .app-page-header--height-compact {

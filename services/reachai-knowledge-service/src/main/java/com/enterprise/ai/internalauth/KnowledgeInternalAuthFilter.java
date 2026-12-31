@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import com.enterprise.ai.common.internalauth.InternalTransportSecurityPolicy;
 import org.springframework.core.env.Environment;
 import org.springframework.http.MediaType;
 import org.springframework.lang.Nullable;
@@ -25,7 +26,6 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -95,26 +95,7 @@ public class KnowledgeInternalAuthFilter extends OncePerRequestFilter {
         this.consoleMaxBodyBytes = Math.max(0, consoleMaxBodyBytes);
         this.projectIngressMaxBodyBytes = Math.max(0, projectIngressMaxBodyBytes);
         this.nonceStore = nonceStore;
-        this.objectMapper = objectMapper == null ? new ObjectMapper() : objectMapper;
-    }
-
-    public KnowledgeInternalAuthFilter(String secret,
-                                       String acceptedServiceSecrets,
-                                       long skewSeconds,
-                                       long maxBodyBytes,
-                                       KnowledgeInternalNonceStore nonceStore) {
-        this(secret, acceptedServiceSecrets, skewSeconds, maxBodyBytes, maxBodyBytes,
-                nonceStore, new ObjectMapper(), null);
-    }
-
-    public KnowledgeInternalAuthFilter(String secret,
-                                       String acceptedServiceSecrets,
-                                       long skewSeconds,
-                                       KnowledgeInternalNonceStore nonceStore,
-                                       ObjectMapper objectMapper,
-                                       @Nullable Environment environment) {
-        this(secret, acceptedServiceSecrets, skewSeconds, DEFAULT_JSON_MAX_BODY_BYTES, DEFAULT_JSON_MAX_BODY_BYTES,
-                nonceStore, objectMapper, environment);
+        this.objectMapper = java.util.Objects.requireNonNull(objectMapper);
     }
 
     @Override
@@ -264,10 +245,11 @@ public class KnowledgeInternalAuthFilter extends OncePerRequestFilter {
                     && InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL.equals(source)
                     && tenant != null && tenant.matches("[a-z0-9][a-z0-9_-]{0,95}")
                     && actor != null && actor.matches("credential:[1-9][0-9]{0,18}")
-                    && (path.startsWith(PROJECT_INGRESS_PREFIX + "/" + tenant + "/biz-index/")
-                        || ("POST".equalsIgnoreCase(method)
-                            && (path.equals(PROJECT_INGRESS_PREFIX + "/" + tenant + "/knowledge/search")
-                                || path.equals(PROJECT_INGRESS_PREFIX + "/" + tenant + "/knowledge/resolve"))));
+                    && "POST".equalsIgnoreCase(method)
+                    && (path.matches(PROJECT_INGRESS_PREFIX + "/" + tenant
+                            + "/biz-index/[A-Za-z][A-Za-z0-9_]{1,62}/(upsert|batch|delete|status|declare|search)")
+                        || path.equals(PROJECT_INGRESS_PREFIX + "/" + tenant + "/knowledge/search")
+                        || path.equals(PROJECT_INGRESS_PREFIX + "/" + tenant + "/knowledge/resolve"));
             case PERSONAL_MEMORY -> InternalServiceAuthHeaders.CALLER_CONTROL.equals(caller)
                     && SOURCE_MEMORY_INDEXER.equals(source)
                     && StringUtils.hasText(tenant) && tenant.length() <= 96
@@ -364,9 +346,8 @@ public class KnowledgeInternalAuthFilter extends OncePerRequestFilter {
     }
 
     private static boolean isProduction(@Nullable Environment environment) {
-        return environment != null && Arrays.stream(environment.getActiveProfiles())
-                .map(profile -> profile.trim().toLowerCase(Locale.ROOT))
-                .anyMatch(profile -> "prod".equals(profile) || "production".equals(profile));
+        return environment != null && (InternalTransportSecurityPolicy.isProduction(environment.getActiveProfiles())
+                || InternalTransportSecurityPolicy.isProduction(environment.getDefaultProfiles()));
     }
 
     private static void reject(HttpServletResponse response,

@@ -19,7 +19,7 @@
           >
             {{ label }} → v{{ ver }}
           </el-tag>
-          <span v-if="!Object.keys(activeLabels).length" class="muted-text">暂未分配环境标签（默认读取 latest v{{ templateSummary.latestVersion }}）</span>
+          <span v-if="!Object.keys(activeLabels).length" class="muted-text">暂未分配环境标签。SDK 未指定版本和标签时读取 latest v{{ templateSummary.latestVersion }}，Agent 和 Workflow 引用请固定版本或指定已分配的标签。</span>
         </div>
         <LiquidGlassButton
           v-if="canWrite && selectedVersion"
@@ -73,7 +73,7 @@
             </aside>
 
             <section v-if="selectedVersion" class="version-inspector">
-              <div v-if="canWrite" class="promote-bar">
+              <div v-if="canPublish" class="promote-bar">
                 <span>将 <strong>v{{ selectedVersion.version }}</strong> 设为：</span>
                 <LiquidGlassButton
                   v-for="envLabel in STANDARD_PROMPT_LABELS"
@@ -171,7 +171,7 @@
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="在线渲染与 SDK 调用" name="render">
+        <el-tab-pane :label="projectCode ? '在线渲染与 SDK 调用' : '在线渲染'" name="render">
           <div class="render-workspace">
             <div class="render-controls">
               <div class="render-selector-row">
@@ -212,14 +212,18 @@
               </article>
             </div>
 
-            <div v-if="sdkSnippets" class="sdk-snippet-section">
+            <div v-if="projectCode && sdkSnippets" class="sdk-snippet-section">
               <div class="sdk-snippet-head">
-                <strong>三端 SDK 调用示例（按环境标签免发版热切换）</strong>
+                <strong>SDK 渲染提示词并调用模型</strong>
                 <el-radio-group v-model="sdkLang" size="small">
                   <el-radio-button value="java">Java</el-radio-button>
                   <el-radio-button value="python">Python</el-radio-button>
                   <el-radio-button value="node">Node.js / TS</el-radio-button>
                 </el-radio-group>
+              </div>
+              <div class="sdk-snippet-head">
+                <span>调用模型需要已启用「业务代码直调」的模型别名。请按实际配置替换示例中的 default-llm。</span>
+                <router-link v-if="grantLink" :to="grantLink.to" target="_blank" rel="noopener noreferrer">{{ grantLink.label }} ↗</router-link>
               </div>
               <pre class="sdk-code-box">{{ sdkSnippets[sdkLang] }}</pre>
             </div>
@@ -248,6 +252,8 @@ import type {
   RenderedPromptView,
 } from '@/types/prompt'
 import { formatDateTime } from '@/utils/dateTime'
+import { usePageProjectScope } from '@/composables/usePageProjectScope'
+import { sdkDirectGrantLink } from '@/views/registry/sdkDirectGrantLink'
 import {
   buildPromptSdkSnippets,
   buildSamplePromptVariables,
@@ -259,6 +265,7 @@ const props = defineProps<{
   projectCode: string
   templateSummary: PromptTemplateSummary | null
   canWrite: boolean
+  canPublish: boolean
 }>()
 
 const emit = defineEmits<{
@@ -296,6 +303,10 @@ const selectedVersion = computed(() =>
   versions.value.find((item) => item.version === selectedVersionNumber.value) || versions.value[0] || null,
 )
 
+const projectScope = usePageProjectScope()
+const grantLink = computed(() => sdkDirectGrantLink(projectScope?.readableProjects.value.find(project =>
+  project.id === projectScope.requestParams.value?.projectId && project.projectCode === props.projectCode,
+)))
 const sdkSnippets = computed(() => {
   if (!selectedVersion.value) return null
   let sampleVariables: Record<string, unknown> = {}
@@ -309,7 +320,7 @@ const sdkSnippets = computed(() => {
   }
   const preferredLabel = Object.entries(activeLabels.value).find(
     ([, ver]) => ver === selectedVersion.value?.version,
-  )?.[0] || 'production'
+  )?.[0]
   return buildPromptSdkSnippets({
     promptKey: selectedVersion.value.promptKey,
     label: preferredLabel,
@@ -353,7 +364,8 @@ function resetSampleVariables() {
 async function loadVersions() {
   const targetProjectCode = props.projectCode
   const targetPromptKey = props.templateSummary?.promptKey
-  if (!targetPromptKey || !targetProjectCode) {
+  const target = targetProjectCode ? targetPromptKey : props.templateSummary?.templateId
+  if (!targetPromptKey || !target) {
     invalidateAllRequests()
     versions.value = []
     selectedVersionNumber.value = null
@@ -374,7 +386,7 @@ async function loadVersions() {
   loading.value = true
   localLabels.value = { ...(props.templateSummary?.labels || {}) }
   try {
-    const res = await listPromptVersions(targetProjectCode, targetPromptKey)
+    const res = await listPromptVersions(targetProjectCode, target)
     if (
       seq !== versionsSeq
       || props.projectCode !== targetProjectCode
@@ -382,7 +394,7 @@ async function loadVersions() {
     ) {
       return
     }
-    const rows = ((res as unknown as { data?: PromptVersionView[] })?.data ?? res) as PromptVersionView[]
+    const rows = res.data
     versions.value = Array.isArray(rows) ? rows : []
     if (versions.value.length) {
       const latest = versions.value[0]
@@ -420,19 +432,21 @@ async function loadVersions() {
 }
 
 async function promoteLabel(label: string, versionNumber: number) {
+  if (!props.canPublish) return
   const targetProjectCode = props.projectCode
   const targetPromptKey = props.templateSummary?.promptKey
-  if (!targetPromptKey || !targetProjectCode) return
+  const target = targetProjectCode ? targetPromptKey : props.templateSummary?.templateId
+  if (!targetPromptKey || !target) return
   promotingLabel.value = label
   try {
     const res = await assignPromptLabel(
       targetProjectCode,
-      targetPromptKey,
+      target,
       label,
       versionNumber,
     )
     if (props.projectCode !== targetProjectCode || props.templateSummary?.promptKey !== targetPromptKey) return
-    const summary = ((res as unknown as { data?: PromptTemplateSummary })?.data ?? res) as PromptTemplateSummary
+    const summary = res.data
     localLabels.value = { ...(summary?.labels || {}), [label]: versionNumber }
     ElMessage.success(`已将 ${label} 指针切换到 v${versionNumber}`)
     emit('updated')
@@ -450,9 +464,10 @@ async function promoteLabel(label: string, versionNumber: number) {
 async function loadDiff() {
   const targetProjectCode = props.projectCode
   const targetPromptKey = props.templateSummary?.promptKey
+  const target = targetProjectCode ? targetPromptKey : props.templateSummary?.templateId
   const targetFrom = diffFromVersion.value
   const targetTo = diffToVersion.value
-  if (!targetPromptKey || !targetProjectCode || versions.value.length < 2) {
+  if (!targetPromptKey || !target || versions.value.length < 2) {
     diffSeq += 1
     diffLoading.value = false
     diffLoadError.value = ''
@@ -466,7 +481,7 @@ async function loadDiff() {
   try {
     const res = await diffPromptVersions(
       targetProjectCode,
-      targetPromptKey,
+      target,
       targetFrom,
       targetTo,
     )
@@ -479,7 +494,7 @@ async function loadDiff() {
     ) {
       return
     }
-    diffView.value = ((res as unknown as { data?: PromptVersionDiffView })?.data ?? res) as PromptVersionDiffView
+    diffView.value = res.data
   } catch (err) {
     if (
       seq !== diffSeq
@@ -521,7 +536,9 @@ async function runRenderPreview() {
   const seq = ++previewSeq
   rendering.value = true
   try {
-    const res = await renderPromptPreview(targetPromptKey, {
+    const target = targetProjectCode ? targetPromptKey : props.templateSummary?.templateId
+    if (!target) return
+    const res = await renderPromptPreview(target, {
       projectCode: targetProjectCode,
       version: targetVersion,
       variables,
@@ -534,7 +551,7 @@ async function runRenderPreview() {
     ) {
       return
     }
-    renderedPreview.value = ((res as unknown as { data?: RenderedPromptView })?.data ?? res) as RenderedPromptView
+    renderedPreview.value = res.data
   } catch (err) {
     if (
       seq !== previewSeq

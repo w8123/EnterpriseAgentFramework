@@ -39,7 +39,7 @@ class RuntimeDocumentExtractBinaryTest {
         RuntimeDocumentExtractSupport.ExtractedDocument extractedMd = support.extract(
                 dataUri,
                 "markdown",
-                List.of(Map.of("name", "invoiceNo", "type", "string", "source", "/(INV-\\d+-\\d+)/")));
+                List.of(Map.of("name", "invoiceNo", "type", "string", "source", "/(INV-\\d+-\\d+)/")), "wf_files_1");
 
         assertTrue(extractedMd.answer().contains("# Invoice"));
         @SuppressWarnings("unchecked")
@@ -56,7 +56,7 @@ class RuntimeDocumentExtractBinaryTest {
         httpBinaryOutput.put("dataUri", dataUri);
 
         RuntimeDocumentExtractSupport.ExtractedDocument extractedFromHttp = support.extract(
-                httpBinaryOutput, "text", List.of());
+                httpBinaryOutput, "text", List.of(), "wf_files_1");
         assertTrue(extractedFromHttp.answer().contains("Invoice No: INV-2026-09"));
     }
 
@@ -66,7 +66,7 @@ class RuntimeDocumentExtractBinaryTest {
         String pdfBase64 = Base64.getEncoder().encodeToString("%PDF-1.7".getBytes(StandardCharsets.UTF_8));
         IllegalArgumentException ex = assertThrows(
                 IllegalArgumentException.class,
-                () -> support.extract("data:application/pdf;base64," + pdfBase64, "text", List.of()));
+                () -> support.extract("data:application/pdf;base64," + pdfBase64, "text", List.of(), "wf_files_1"));
         assertTrue(ex.getMessage().contains("application/pdf"));
     }
 
@@ -84,7 +84,7 @@ class RuntimeDocumentExtractBinaryTest {
                         2)));
 
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, null, null, null);
+                objectMapper, null, null, null, null, null, null);
         executor.setKnowledgeDocumentParseClient(parseClient);
 
         String docxBase64 = Base64.getEncoder().encodeToString("PK-docx-bytes".getBytes(StandardCharsets.UTF_8));
@@ -96,10 +96,9 @@ class RuntimeDocumentExtractBinaryTest {
                                 "outputAlias", "params",
                                 "fields", List.of(Map.of("name", "contract", "type", "file", "required", true)))),
                         Map.of("id", "extract", "type", "DOCUMENT_EXTRACT", "config", Map.of(
-                                "documentExtractConfig", Map.of(
                                         "sourceExpression", "params.contract",
                                         "format", "markdown",
-                                        "fields", List.of())))),
+                                        "fields", List.of()))),
                 "edges", List.of(Map.of("from", "start", "to", "extract"))));
 
         RuntimeGraphSpecExecutionResult result = executor.execute(graphJson, Map.of(
@@ -149,7 +148,7 @@ class RuntimeDocumentExtractBinaryTest {
                         "年度营收 5.2 亿元", "# 财报\n年度营收 5.2 亿元", "PDF", "DOCLING", 1)));
 
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
-                objectMapper, null, null, null, null, null, null, null);
+                objectMapper, null, null, null, null, null, null);
         executor.setKnowledgeDocumentParseClient(parseClient);
         executor.setKnowledgeWorkflowFileClient(fileClient);
 
@@ -159,10 +158,10 @@ class RuntimeDocumentExtractBinaryTest {
                 "nodes", List.of(Map.of(
                         "id", "extract",
                         "type", "DOCUMENT_EXTRACT",
-                        "config", Map.of("documentExtractConfig", Map.of(
+                        "config", Map.of(
                                 "sourceExpression", "params.doc",
                                 "format", "text",
-                                "fields", List.of()))))));
+                                "fields", List.of())))));
 
         RuntimeGraphSpecExecutionResult result = executor.execute(graphJson, Map.of(
                 "workflowId", "wf_files_1",

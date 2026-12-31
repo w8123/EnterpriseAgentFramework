@@ -9,6 +9,14 @@ vi.mock('@/api/request', () => ({ controlRequest: request }))
 describe('执行器版本与委派', () => {
   beforeEach(() => vi.resetAllMocks())
 
+  it('拒绝未封装的执行器快照', async () => {
+    request.get.mockResolvedValueOnce({ revision: 1, executors: [] })
+    const view = mount(SandboxExecutors, { props: { environments: [] } })
+    await flushPromises()
+    expect(view.get('[data-testid="executors-error"]').text()).toContain('执行器快照格式无效')
+    view.unmount()
+  })
+
   it('在所选环境验证前不能激活，验证后使用新修订号', async () => {
     const snapshot = (revision: number, verified: boolean) => ({
       data: {
@@ -90,16 +98,20 @@ describe('执行器版本与委派', () => {
         autoRouteEnabled: false,
         sandboxProfile: 'ANALYZE_READONLY',
         acceptanceProfile: 'PROJECT_DEFAULT',
+        maxWallTimeSeconds: 600,
+        approvalTimeoutSeconds: 1800,
       },
     })
     await view.setProps({ modelValue: json })
+    expect(view.text()).toContain('等待人工审批时暂停计时')
+    expect(view.text()).toContain('累计最多等待 2 小时')
     await view.get('input[value="off"]').setValue(true)
     expect(JSON.parse(String(view.emitted('update:modelValue')?.[2]?.[0]))).toEqual({ keep: true })
     view.unmount()
   })
 
   it('保留旧版未知执行器，替换为已就绪的只读执行器时不沿用写权限', async () => {
-    request.get.mockResolvedValue({ providers: [{ provider: 'ANTIGRAVITY', ready: true }] })
+    request.get.mockResolvedValue({ data: { providers: [{ provider: 'ANTIGRAVITY', ready: true }] } })
     const view = mount(ExecutorChoice, { props: { modelValue: JSON.stringify({
       managedExecutor: { enabled: true, executorProvider: 'UNKNOWN', sandboxProfile: 'WORKSPACE_PATCH',
         allowedTools: ['managed_executor.status'], autoRouteEnabled: true },
@@ -118,8 +130,36 @@ describe('执行器版本与委派', () => {
     view.unmount()
   })
 
+  it('非交互执行器不展示暂停计时或审批设置', async () => {
+    request.get.mockResolvedValue({ data: { providers: [{ provider: 'OPENCODE', ready: true }] } })
+    const view = mount(ExecutorChoice, { props: { modelValue: JSON.stringify({
+      managedExecutor: { enabled: true, executorProvider: 'OPENCODE', approvalTimeoutSeconds: 120 },
+    }) } })
+    await flushPromises()
+    expect(view.text()).toContain('执行时限')
+    expect(view.text()).not.toContain('暂停计时')
+    expect(view.find('input[max="1800"]').exists()).toBe(false)
+    expect(view.emitted('update:modelValue')).toBeUndefined()
+    view.unmount()
+  })
+
+  it('已有审批值保持不变，清空审批值时仅恢复单次审批默认时限', async () => {
+    request.get.mockResolvedValue({ data: { providers: [{ provider: 'CODEX', ready: true }] } })
+    const view = mount(ExecutorChoice, { props: { modelValue: JSON.stringify({
+      managedExecutor: { enabled: true, executorProvider: 'CODEX', maxWallTimeSeconds: 360, approvalTimeoutSeconds: 120 },
+    }) } })
+    await flushPromises()
+    const approval = view.get<HTMLInputElement>('input[max="1800"]')
+    expect(approval.element.value).toBe('120')
+    await approval.setValue('')
+    expect(approval.element.value).toBe('1800')
+    expect(JSON.parse(String(view.emitted('update:modelValue')?.[0]?.[0])).managedExecutor)
+      .toMatchObject({ maxWallTimeSeconds: 360, approvalTimeoutSeconds: 1800 })
+    view.unmount()
+  })
+
   it.each([true, false])('切换策略保留权限和预算，平台自动路由 %s', async (autoRouteEnabled) => {
-    request.get.mockResolvedValue({ autoRouteEnabled, providers: [{ provider: 'CODEX', ready: true }] })
+    request.get.mockResolvedValue({ data: { autoRouteEnabled, providers: [{ provider: 'CODEX', ready: true }] } })
     const policy = {
       enabled: true, executorProvider: 'CODEX', sandboxProfile: 'WORKSPACE_PATCH',
       allowedTools: ['managed_executor.start'], maxWallTimeSeconds: 420,

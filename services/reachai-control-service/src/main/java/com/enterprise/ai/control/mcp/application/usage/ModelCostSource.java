@@ -17,10 +17,6 @@ public interface ModelCostSource {
     record TokenRow(LocalDate day, String appId, String externalUserId, String userId, String projectCode,
                     String entryType, String modelInstanceId, long calls, long inputTokens, long outputTokens,
                     long runs, String tenantId, String globalUserId, long dayRuns, long modelRuns) {
-        public TokenRow(LocalDate day, String app, String account, String user, String project, String entry,
-                        String model, long calls, long input, long output, long runs) {
-            this(day, app, account, user, project, entry, model, calls, input, output, runs, "default", null, runs, runs);
-        }
     }
 
     record PriceRow(String modelInstanceId, String name, String modelName, String status,

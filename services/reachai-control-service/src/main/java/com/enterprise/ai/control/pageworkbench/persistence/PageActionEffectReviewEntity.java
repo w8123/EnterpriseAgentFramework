@@ -18,6 +18,8 @@ public class PageActionEffectReviewEntity {
     private String pageKey;
     private String actionKey;
     private Long revision;
+    @com.baomidou.mybatisplus.annotation.TableField(exist = false)
+    private Long currentRevision;
     private String decision;
     private String effect;
     private String catalogHash;

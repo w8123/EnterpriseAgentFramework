@@ -37,7 +37,7 @@ class CapabilityInvocationConsoleControllerTest {
     @Test
     void platformSessionRoutesAreExplicitlyProtected() {
         assertEquals(PlatformConsoleRoutePolicy.CredentialDomain.PLATFORM_SESSION,
-                PlatformConsoleRoutePolicy.credentialDomainFor("/api/business-methods/orders.lookup/invocations"));
+                PlatformConsoleRoutePolicy.credentialDomainFor("/api/business-methods/lookup/invocations"));
         assertEquals(PlatformConsoleRoutePolicy.CredentialDomain.PLATFORM_SESSION,
                 PlatformConsoleRoutePolicy.credentialDomainFor("/api/business-method-invocations/00000000-0000-0000-0000-000000000001"));
     }
@@ -45,7 +45,7 @@ class CapabilityInvocationConsoleControllerTest {
     @Test
     void unconfirmedWriteNeverReachesRuntime() {
         Fixture fixture = fixture("WRITE", ControlToolAclDecisionService.DECISION_ALLOW);
-        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "lookup", Map.of(
                 "invocationId", "00000000-0000-0000-0000-000000000001",
                 "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64), "input", Map.of("orderNo", "O-1"),
                 "confirmedSideEffect", false));
@@ -58,7 +58,7 @@ class CapabilityInvocationConsoleControllerTest {
     @Test
     void aclDenyFailsClosedBeforeRuntimeDispatch() {
         Fixture fixture = fixture("READ_ONLY", ControlToolAclDecisionService.DECISION_DENY_NO_MATCH);
-        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "lookup", Map.of(
                 "invocationId", "00000000-0000-0000-0000-000000000002",
                 "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64), "input", Map.of("orderNo", "O-2"),
                 "confirmedSideEffect", false));
@@ -74,7 +74,7 @@ class CapabilityInvocationConsoleControllerTest {
         when(fixture.runtime.invoke(any(), eq("42"))).thenAnswer(call -> ResponseEntity.ok(outcome(
                 call.getArgument(0, ConsoleCapabilityInvocationContracts.InvocationCommand.class), "SUCCEEDED")));
 
-        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "lookup", Map.of(
                 "invocationId", "00000000-0000-0000-0000-000000000003",
                 "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64), "input", Map.of("orderNo", "O-3", "password", "browser-secret"),
                 "confirmedSideEffect", false));
@@ -84,7 +84,7 @@ class CapabilityInvocationConsoleControllerTest {
                 ConsoleCapabilityInvocationContracts.InvocationCommand.class);
         verify(fixture.runtime).invoke(command.capture(), eq("42"));
         assertEquals("42", command.getValue().platformActorId());
-        assertEquals("orders.lookup", command.getValue().qualifiedName());
+        assertEquals("orders:lookup", command.getValue().qualifiedName());
         assertEquals(List.of("password"), command.getValue().sensitiveInputNames());
         assertTrue(command.getValue().input().containsKey("password"));
     }
@@ -95,7 +95,7 @@ class CapabilityInvocationConsoleControllerTest {
             Fixture fixture = fixture("READ_ONLY", ControlToolAclDecisionService.DECISION_ALLOW, declared);
             when(fixture.runtime.invoke(any(), eq("42"))).thenAnswer(call -> ResponseEntity.ok(outcome(
                     call.getArgument(0, ConsoleCapabilityInvocationContracts.InvocationCommand.class), "ACCEPTED")));
-            fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+            fixture.controller.invoke(fixture.request, "lookup", Map.of(
                     "invocationId", java.util.UUID.randomUUID().toString(), "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64),
                     "input", Map.of("orderNo", "O-timeout"), "confirmedSideEffect", false));
             ArgumentCaptor<ConsoleCapabilityInvocationContracts.InvocationCommand> command = ArgumentCaptor.forClass(
@@ -116,7 +116,7 @@ class CapabilityInvocationConsoleControllerTest {
                 "projectId", 99L, "projectCode", "other", "qualifiedName", "other.method", "terminal", true,
                 "message", "private other project result")));
 
-        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "lookup", Map.of(
                 "invocationId", "00000000-0000-0000-0000-000000000007", "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64),
                 "input", Map.of(), "confirmedSideEffect", false));
 
@@ -129,7 +129,7 @@ class CapabilityInvocationConsoleControllerTest {
         Fixture fixture = fixture("READ_ONLY", ControlToolAclDecisionService.DECISION_ALLOW);
         when(fixture.runtime.get("00000000-0000-0000-0000-000000000008", "42")).thenReturn(ResponseEntity.ok(Map.of(
                 "contractVersion", 1, "invocationId", "00000000-0000-0000-0000-000000000009",
-                "projectId", 7L, "projectCode", "orders", "qualifiedName", "orders.lookup", "terminal", true,
+                "projectId", 7L, "projectCode", "orders", "qualifiedName", "orders:lookup", "terminal", true,
                 "message", "private mismatched result")));
 
         ResponseEntity<Object> response = fixture.controller.get(fixture.request,
@@ -149,7 +149,7 @@ class CapabilityInvocationConsoleControllerTest {
         impossible.put("traceId", "trace-10");
         impossible.put("projectId", 7L);
         impossible.put("projectCode", "orders");
-        impossible.put("qualifiedName", "orders.lookup");
+        impossible.put("qualifiedName", "orders:lookup");
         impossible.put("identityMode", "PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY");
         impossible.put("status", "UNKNOWN");
         impossible.put("dispatchStage", "CONFIRMED");
@@ -175,7 +175,7 @@ class CapabilityInvocationConsoleControllerTest {
         impossible.put("traceId", "trace-11");
         impossible.put("projectId", 7L);
         impossible.put("projectCode", "orders");
-        impossible.put("qualifiedName", "orders.lookup");
+        impossible.put("qualifiedName", "orders:lookup");
         impossible.put("identityMode", "PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY");
         impossible.put("status", "ACCEPTED");
         impossible.put("dispatchStage", "ACCEPTED");
@@ -196,7 +196,7 @@ class CapabilityInvocationConsoleControllerTest {
         Fixture fixture = fixture("READ_ONLY", ControlToolAclDecisionService.DECISION_ALLOW);
         when(fixture.runtime.invoke(any(), eq("42"))).thenThrow(new IllegalStateException("private transport detail"));
 
-        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "orders.lookup", Map.of(
+        ResponseEntity<Object> response = fixture.controller.invoke(fixture.request, "lookup", Map.of(
                 "invocationId", "00000000-0000-0000-0000-000000000004",
                 "expectedContractHash", "a".repeat(64), "expectedExecutionRevision", "d".repeat(64), "input", Map.of("orderNo", "O-4"),
                 "confirmedSideEffect", false));
@@ -226,8 +226,8 @@ class CapabilityInvocationConsoleControllerTest {
                         new PlatformPermissionGrant(PlatformPermissions.CAPABILITY_INVOKE, "GLOBAL", "*")));
         when(authorization.requirePermission(request, PlatformPermissions.PLATFORM_READ)).thenReturn(session);
         when(authorization.requirePermission(request, PlatformPermissions.CAPABILITY_INVOKE)).thenReturn(session);
-        when(capability.getBusinessMethodInvocationContext("orders.lookup", "42")).thenReturn(ResponseEntity.ok(context(sideEffect, timeoutMs)));
-        when(acl.decide(eq(session.roles()), eq(7L), eq("orders"), eq("TOOL"), eq("orders.lookup")))
+        when(capability.getBusinessMethodInvocationContext("lookup", "42")).thenReturn(ResponseEntity.ok(context(sideEffect, timeoutMs)));
+        when(acl.decide(eq(session.roles()), eq(7L), eq("orders"), eq("TOOL"), eq("orders:lookup")))
                 .thenReturn(aclDecision);
         return new Fixture(new CapabilityInvocationConsoleController(capability, runtime, authorization, acl,
                 new ObjectMapper()), request, runtime);
@@ -235,8 +235,8 @@ class CapabilityInvocationConsoleControllerTest {
 
     private Map<String, Object> context(String sideEffect, long timeoutMs) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("contractVersion", 1); result.put("name", "orders.lookup");
-        result.put("qualifiedName", "orders.lookup"); result.put("sourceQualifiedName", "orders.lookup");
+        result.put("contractVersion", 1); result.put("name", "lookup");
+        result.put("qualifiedName", "orders:lookup"); result.put("sourceQualifiedName", "orders:lookup");
         result.put("assetType", "BUSINESS_METHOD"); result.put("projectId", 7L); result.put("projectCode", "orders");
         result.put("currentContractHash", "a".repeat(64)); result.put("acceptedContractHash", "a".repeat(64));
         result.put("executionRevision", "d".repeat(64));

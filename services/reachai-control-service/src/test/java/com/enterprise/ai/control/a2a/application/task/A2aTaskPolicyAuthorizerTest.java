@@ -134,7 +134,7 @@ class A2aTaskPolicyAuthorizerTest {
         A2aPrincipalContext principal = new A2aPrincipalContext(
                 7L, "partner-principal", A2aPrincipalType.REMOTE_AGENT, null,
                 A2aAuthenticationMethod.API_KEY, A2aTrustLevel.KNOWN,
-                principalScopes, null);
+                principalScopes);
         A2aTrustProfile trust = new A2aTrustProfile(
                 10L, "partner-default", "Partner default", null, A2aDirection.INBOUND,
                 A2aEnvironment.DEVELOPMENT, A2aTrustLevel.KNOWN,

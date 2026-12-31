@@ -90,7 +90,7 @@ export async function executeManagedJob(
         executionId: job.executionId, workspaceRoot: job.workspaceRoot, objective: job.objective,
         maxWallTimeMs: job.maxWallTimeMs, model: job.model, signal: options.signal,
       });
-    } else if ((job.executorProvider || 'CODEX') === 'OPENCODE') {
+    } else if (job.executorProvider === 'OPENCODE') {
       runResult = await new OpenCodeExecutorHarness(sink).run({
         executionId: job.executionId,
         workspaceRoot: job.workspaceRoot,
@@ -119,6 +119,7 @@ export async function executeManagedJob(
         sandboxProfile: job.sandboxProfile,
         maxWallTimeMs: job.maxWallTimeMs,
         approvalTimeoutMs: job.approvalTimeoutMs,
+        approvalWaitBudgetMs: job.approvalWaitBudgetMs,
         ...(job.model ? { model: job.model } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
       });
@@ -139,12 +140,12 @@ export async function executeManagedJob(
   }
 
   const verificationOutcome = evidence?.tests.outcome ?? 'NOT_RUN';
-  const succeeded = completedTurn
+  const cancelled = options.signal?.aborted === true;
+  const succeeded = completedTurn && !cancelled
     && !runError
     && evidence !== null
     && !evidence.readonlyViolation
     && verificationOutcome !== 'FAILED';
-  const cancelled = options.signal?.aborted === true;
   const summary: ExecutionSummaryV1 = {
     schema: 'reachai.managed-executor.execution-summary.v1',
     executionId: job.executionId,
@@ -163,26 +164,17 @@ export async function executeManagedJob(
   };
   await writeJsonArtifact(path.join(job.outputDirectory, EXECUTION_SUMMARY_FILE), summary);
 
-  const manifestFiles = [
-    { name: EVENT_LOG_FILE, mediaType: 'application/x-ndjson' },
-    { name: EXECUTION_SUMMARY_FILE, mediaType: 'application/json' },
-    ...(evidence ? [
-      { name: PATCH_FILE, mediaType: 'text/x-diff' },
-      { name: TEST_REPORT_FILE, mediaType: 'application/json' },
-    ] : []),
-  ];
-  const manifest = await buildEvidenceManifest(job.executionId, job.outputDirectory, manifestFiles);
-  await writeJsonArtifact(path.join(job.outputDirectory, EVIDENCE_MANIFEST_FILE), manifest);
-
   const artifactFiles: ManagedJobArtifactFile[] = [
     { artifactType: 'EVENT_LOG', name: EVENT_LOG_FILE, mediaType: 'application/x-ndjson' },
     { artifactType: 'EXECUTION_SUMMARY', name: EXECUTION_SUMMARY_FILE, mediaType: 'application/json' },
-    { artifactType: 'EVIDENCE_MANIFEST', name: EVIDENCE_MANIFEST_FILE, mediaType: 'application/json' },
     ...(evidence ? [
       { artifactType: 'PATCH' as const, name: PATCH_FILE, mediaType: 'text/x-diff' },
       { artifactType: 'TEST_REPORT' as const, name: TEST_REPORT_FILE, mediaType: 'application/json' },
     ] : []),
   ];
+  const manifest = await buildEvidenceManifest(job.executionId, job.outputDirectory, artifactFiles);
+  await writeJsonArtifact(path.join(job.outputDirectory, EVIDENCE_MANIFEST_FILE), manifest);
+  artifactFiles.push({ artifactType: 'EVIDENCE_MANIFEST', name: EVIDENCE_MANIFEST_FILE, mediaType: 'application/json' });
   return {
     exitCode: succeeded ? 0 : 1,
     summary,
@@ -198,9 +190,9 @@ export async function executeManagedJob(
 
 function compositeSink(first: ManagedEventSink, second: ManagedEventSink): ManagedEventSink {
   return {
-    async emit(event: ManagedExecutionEventV1): Promise<void> {
+    async emit(event: ManagedExecutionEventV1) {
       await first.emit(event);
-      await second.emit(event);
+      return second.emit(event);
     },
   };
 }

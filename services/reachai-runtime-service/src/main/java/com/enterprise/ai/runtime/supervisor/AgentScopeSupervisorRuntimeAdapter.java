@@ -1,19 +1,15 @@
 package com.enterprise.ai.runtime.supervisor;
 
-import com.enterprise.ai.runtime.a2a.RuntimeA2aDelegationService;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentMemoryPolicy;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillRepositoryFactory;
 import com.enterprise.ai.runtime.agent.RuntimeAgentSkillRepositoryFactory.PreparedSkills;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
-import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeResolvedWorkflowTarget;
 import com.enterprise.ai.runtime.agentscope.AgentScopeAnswerPhase;
 import com.enterprise.ai.runtime.agentscope.ModelStreamFailure;
 import com.enterprise.ai.runtime.agentscope.ReachAiAgentScopeChatModel;
-import com.enterprise.ai.runtime.prompt.RuntimePromptReferences;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
-import com.enterprise.ai.runtime.sandbox.PluginToolExecutionPort;
 import com.enterprise.ai.runtime.client.model.RuntimeModelServiceClient;
 import com.enterprise.ai.runtime.client.model.RuntimeModelStreamHttpClient;
 import com.enterprise.ai.runtime.execution.RuntimeAgentExecutionCancellation;
@@ -25,7 +21,6 @@ import com.enterprise.ai.runtime.memory.RuntimeSessionOwnershipException;
 import com.enterprise.ai.runtime.supervisor.SupervisorExecutionTraceService.TraceHandle;
 import com.enterprise.ai.runtime.trace.usage.RuntimeModelUsageRecorder;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowExecutionQuery;
-import com.enterprise.ai.runtime.workflow.RuntimeWorkflowInputProtectionService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
@@ -38,10 +33,8 @@ import io.agentscope.core.tool.ToolkitConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -51,127 +44,12 @@ import java.util.function.Consumer;
 
 import static com.enterprise.ai.runtime.supervisor.SupervisorPromptSupport.*;
 
-@Component
-public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdapter {
+@org.springframework.stereotype.Component
+@org.springframework.boot.autoconfigure.condition.ConditionalOnProperty(
+        name = "eaf.agent.agentscope.enabled", havingValue = "true", matchIfMissing = true)
+public class AgentScopeSupervisorRuntimeAdapter extends SupervisorPlatform {
 
     private static final Logger log = LoggerFactory.getLogger(AgentScopeSupervisorRuntimeAdapter.class);
-
-    final RuntimeModelServiceClient modelClient;
-    final RuntimeModelStreamHttpClient modelStreamClient;
-    final SupervisorPageQueryRouter pageQueryRouter;
-    final TrustedPageDraftRouter pageDraftRouter;
-    final RuntimeWorkflowExecutionQuery workflowQuery;
-    final RuntimeGraphSpecExecutor graphSpecExecutor;
-    final RuntimeWorkflowInteractionSessionService interactionSessionService;
-    final RuntimeSessionMemoryService sessionMemoryService;
-    final SupervisorToolPolicyService policyService;
-    final SupervisorExecutionTraceService traceService;
-    final RuntimeControlCatalogClient pluginCatalog;
-    private PluginToolExecutionPort pluginTools;
-
-    @Autowired
-    void setPluginTools(PluginToolExecutionPort pluginTools) {
-        this.pluginTools = pluginTools;
-    }
-    final ObjectMapper objectMapper;
-    private final RuntimePromptReferences promptReferences;
-    final RuntimeContextEngineeringService contextEngineeringService;
-    final RuntimeAgentSkillRepositoryFactory skillRepositoryFactory;
-    volatile RuntimeModelUsageRecorder usageRecorder;
-    RuntimeA2aDelegationService a2aDelegationService;
-    ManagedExecutorAgentDelegationService managedExecutorDelegationService;
-    RuntimeWorkflowInputProtectionService workflowInputProtection;
-    SupervisorBusinessMethodRiskGuard businessMethodRiskGuard;
-    SupervisorRepeatableReadPolicy repeatableReadPolicy;
-    SupervisorProjectCapabilityToolbox capabilityToolbox;
-    SupervisorSkillScriptToolbox skillScriptToolbox;
-    SupervisorWorkspaceToolbox workspaceToolbox;
-    SupervisorDirectFlowRouteMemory directFlowRouteMemory;
-    SupervisorProjectEvalSettings projectEvalSettings;
-    SupervisorMiddlewarePipeline middlewarePipeline;
-    @Autowired
-    private SupervisorBusinessContext businessContext;
-    SupervisorAgentHandoffService agentHandoffService;
-
-    @Autowired(required = false)
-    public void setModelUsageRecorder(RuntimeModelUsageRecorder usageRecorder) {
-        this.usageRecorder = usageRecorder;
-    }
-
-    @Autowired
-    public void setRepeatableReadPolicy(SupervisorRepeatableReadPolicy policy) {
-        this.repeatableReadPolicy = policy;
-    }
-
-    Set<String> repeatableToolNames(List<RuntimeResolvedWorkflowTarget> targets) {
-        Set<String> names = new LinkedHashSet<>();
-        if (repeatableReadPolicy != null && targets != null) {
-            for (RuntimeResolvedWorkflowTarget target : targets) {
-                if (target != null && target.tool() != null && StringUtils.hasText(target.tool().getToolName())
-                        && repeatableReadPolicy.isRepeatable(target.tool(), target)) {
-                    names.add(target.tool().getToolName().trim());
-                }
-            }
-        }
-        return names;
-    }
-
-    @Autowired
-    public void setBusinessMethodRiskGuard(SupervisorBusinessMethodRiskGuard guard) {
-        this.businessMethodRiskGuard = guard;
-    }
-
-    @Autowired
-    public void setWorkflowInputProtection(RuntimeWorkflowInputProtectionService service) {
-        this.workflowInputProtection = service;
-    }
-
-    @Autowired(required = false)
-    void setA2aDelegationService(RuntimeA2aDelegationService service) {
-        this.a2aDelegationService = service;
-    }
-
-    @Autowired(required = false)
-    void setManagedExecutorDelegationService(ManagedExecutorAgentDelegationService service) {
-        this.managedExecutorDelegationService = service;
-    }
-
-    @Autowired(required = false)
-    void setDirectFlowRouteMemory(SupervisorDirectFlowRouteMemory memory) {
-        this.directFlowRouteMemory = memory;
-    }
-
-    @Autowired(required = false)
-    void setCapabilityToolbox(SupervisorProjectCapabilityToolbox toolbox) {
-        this.capabilityToolbox = toolbox;
-    }
-
-    @Autowired(required = false)
-    void setSkillScriptToolbox(SupervisorSkillScriptToolbox toolbox) {
-        this.skillScriptToolbox = toolbox;
-    }
-
-    @Autowired(required = false)
-    void setWorkspaceToolbox(SupervisorWorkspaceToolbox toolbox) {
-        if (toolbox != null) {
-            this.workspaceToolbox = toolbox;
-        }
-    }
-
-    @Autowired(required = false)
-    void setProjectEvalSettings(SupervisorProjectEvalSettings settings) {
-        this.projectEvalSettings = settings;
-    }
-
-    @Autowired(required = false)
-    void setMiddlewarePipeline(SupervisorMiddlewarePipeline pipeline) {
-        this.middlewarePipeline = pipeline;
-    }
-
-    @Autowired(required = false)
-    void setAgentHandoffService(SupervisorAgentHandoffService service) {
-        this.agentHandoffService = service;
-    }
 
     @Autowired
     public AgentScopeSupervisorRuntimeAdapter(
@@ -186,32 +64,20 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             SupervisorExecutionTraceService traceService,
             ObjectMapper objectMapper,
             RuntimeContextEngineeringService contextEngineeringService,
-            RuntimeAgentSkillRepositoryFactory skillRepositoryFactory) {
-        this.promptReferences = new RuntimePromptReferences(controlCatalogClient);
-        this.pluginCatalog = controlCatalogClient;
-        this.modelClient = modelClient;
-        this.modelStreamClient = modelStreamClient;
-        this.pageQueryRouter = new SupervisorPageQueryRouter(controlCatalogClient, objectMapper);
-        this.pageDraftRouter = new TrustedPageDraftRouter(controlCatalogClient, objectMapper);
-        this.workflowQuery = workflowQuery;
-        this.graphSpecExecutor = graphSpecExecutor;
-        this.interactionSessionService = interactionSessionService;
-        this.sessionMemoryService = sessionMemoryService;
-        this.policyService = policyService;
-        this.traceService = traceService;
-        this.objectMapper = objectMapper;
-        this.contextEngineeringService = contextEngineeringService;
-        this.skillRepositoryFactory = skillRepositoryFactory;
-        this.middlewarePipeline = new SupervisorMiddlewarePipeline(objectMapper, null);
-        this.workspaceToolbox = new SupervisorWorkspaceToolbox(objectMapper);
+            RuntimeAgentSkillRepositoryFactory skillRepositoryFactory,
+            SupervisorMiddlewarePipeline middlewarePipeline,
+            SupervisorWorkspaceToolbox workspaceToolbox) {
+        super(modelClient, modelStreamClient, controlCatalogClient, workflowQuery, graphSpecExecutor,
+                interactionSessionService, sessionMemoryService, policyService, traceService, objectMapper,
+                contextEngineeringService, skillRepositoryFactory, middlewarePipeline, workspaceToolbox);
     }
+
 
     @Override
-    public SupervisorResult execute(SupervisorRequest request) {
-        return executeWithContinuation(request, null);
-    }
+    public String interactiveEngine() { return "AGENTSCOPE"; }
 
-    SupervisorResult executeWithContinuation(SupervisorRequest request, SupervisorExecutionCallCounts continuationCounts) {
+    @Override
+    SupervisorResult executeNative(SupervisorRequest request, SupervisorExecutionCallCounts continuationCounts) {
         RuntimeAgentView agent = request.agent();
         RuntimeAgentConfigSnapshot config = request.config();
         Map<String, Object> input = request.input() == null ? Map.of() : request.input();
@@ -229,101 +95,142 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             deadline.remaining();
             state.turnLeaseOwner = sessionMemoryService.acquireTurn(state.memoryKey(), agent, config.getId());
             cancellation.throwIfCancelled();
-            if (request.approvalGrant() != null) {
-                SupervisorResult resumed = SupervisorTurnFinalizer.resumeApprovedAction(this, state);
-                if (resumed != null) return resumed;
+            var fencedStateStore = sessionMemoryService.stateStoreForTurn(state.memoryKey(), state.turnLeaseOwner);
+            if (state.capabilities != null && !state.capabilities.readOnlySession()) {
+                state.capabilities.filters.begin(fencedStateStore, state.memoryKey(), config.getId());
             }
-            SupervisorMiddlewarePipeline effectiveMw = middlewarePipeline != null
-                    ? middlewarePipeline : new SupervisorMiddlewarePipeline(objectMapper, null);
-            SupervisorMiddlewarePipeline.MiddlewareSpec mwSpec = effectiveMw.parse(config);
-            SupervisorMiddlewarePipeline.BeforeModelOutcome beforeMw = effectiveMw.applyBeforeModel(
+            SupervisorMiddlewarePipeline.MiddlewareSpec mwSpec = middlewarePipeline.parse(config);
+            SupervisorMiddlewarePipeline.BeforeModelOutcome beforeMw = middlewarePipeline.applyBeforeModel(
                     mwSpec, "", state.userMessage(), input, resolveTrustedIdentity(request),
                     agent.projectCode(), request.evalContext().isEvaluation());
             if (beforeMw.blocked()) {
                 return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_GUARDRAIL_BLOCKED",
                         beforeMw.blockReason(), Map.of("guardrailPhase", "BEFORE_MODEL", "contentStreamed", false));
             }
-            boolean holdStreamForAfterGuard = mwSpec.configured()
+            state.allowedTool = beforeMw::allowsTool;
+            if (request.approvalGrant() != null) {
+                if (!state.allowedTool.test(request.approvalGrant().toolName()))
+                    return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_GUARDRAIL_BLOCKED",
+                            "当前策略不再允许办理该操作。", Map.of());
+                SupervisorResult resumed = SupervisorTurnFinalizer.resumeApprovedAction(this, state);
+                if (resumed != null) return resumed;
+            }
+            boolean outputGuard = mwSpec.configured()
                     && (!mwSpec.redactPiiTypes().isEmpty() || !mwSpec.redactRegexes().isEmpty()
                     || !mwSpec.blockedKeywords().isEmpty() || !mwSpec.blockedRegexes().isEmpty()
                     || StringUtils.hasText(mwSpec.afterModelCapability()));
 
+            boolean holdStreamForAfterGuard = state.usesPolicies() || outputGuard;
+            boolean resumedUi = SupervisorUiTools.resumed(state);
+            if (resumedUi) {
+                state.workflowCallCount.set(request.ui().query().calls());
+                if (state.capabilities != null) state.capabilities.prepare(beforeMw::allowsTool);
+                boolean read = SupervisorUiTools.dispatch(state, beforeMw::allowsTool);
+                if (state.policyTerminal) return WorkflowDelivery.finish(state);
+                if (!read) {
+                    return SupervisorTurnFinalizer.finish(this, state, false, "AGENT_INPUT_QUERY_FAILED",
+                            "无法继续该查询，请核对输入、权限和当前版本后重新提问。", Map.of());
+                }
+            }
+
+            // The UI can project only the last completed read. Keep tool calls ordered for those turns.
+            boolean uiEnabled = !outputGuard && !state.requiredRoute() && SupervisorUiTools.enabled(state, beforeMw::allowsTool);
+            boolean parallelReads = !state.usesPolicies() && !uiEnabled && Boolean.TRUE.equals(config.getParallelReadOnly());
             Toolkit toolkit = new Toolkit(ToolkitConfig.builder()
-                    .parallel(Boolean.TRUE.equals(config.getParallelReadOnly()))
+                    .parallel(parallelReads)
                     .build());
             Set<String> registered = new LinkedHashSet<>();
-            Consumer<AgentTool> register = tool -> {
+            Consumer<AgentTool> registerPlanTool = tool -> {
                 toolkit.registerAgentTool(tool);
                 registered.add(tool.getName());
             };
-            register.accept(SupervisorToolFactoryAndDelegationRunner.planTool(state));
+            Consumer<AgentTool> register = tool -> {
+                if (!state.requiredRoute()) registerPlanTool.accept(tool);
+            };
+            if (!resumedUi) registerPlanTool.accept(SupervisorToolFactoryAndDelegationRunner.planTool(state));
             register.accept(SupervisorToolFactoryAndDelegationRunner.finalAnswerTool(state));
-            for (RuntimeResolvedWorkflowTarget target : state.targets()) {
-                if (beforeMw.allowsTool(target.tool().getToolName())) {
-                    register.accept(SupervisorToolFactoryAndDelegationRunner.workflowTool(state, target.tool(), target));
-                }
-            }
-            for (RemoteAgentBinding binding : request.remoteAgents()) {
-                if (beforeMw.allowsTool(binding.getToolName())) {
-                    register.accept(SupervisorDelegationTools.remoteAgent(
-                            binding, objectMapper, args -> SupervisorToolFactoryAndDelegationRunner.executeRemoteAgent(state, binding, args)));
-                }
-            }
-            for (String toolName : state.managedExecutorToolNames()) {
-                if (beforeMw.allowsTool(toolName)) {
-                    register.accept(SupervisorDelegationTools.managedExecutor(
-                            toolName, args -> SupervisorToolFactoryAndDelegationRunner.executeManagedExecutor(state, toolName, args)));
-                }
-            }
-            if (agentHandoffService != null && state.handoffTargets != null) {
-                for (SupervisorAgentHandoffService.HandoffTarget ht : state.handoffTargets) {
-                    if (beforeMw.allowsTool(ht.toolName())) {
-                        register.accept(agentHandoffService.buildHandoffTool(state, ht));
+            if (!resumedUi) {
+                for (RuntimeResolvedWorkflowTarget target : state.targets()) {
+                    if (beforeMw.allowsTool(target.tool().getToolName())) {
+                        registerPlanTool.accept(SupervisorToolFactoryAndDelegationRunner.workflowTool(state, target.tool(), target));
                     }
                 }
             }
-            if (state.capabilities != null) {
-                state.capabilities.prepare(beforeMw::allowsTool);
-                state.capabilities.tools().stream()
-                        .filter(t -> beforeMw.allowsTool(t.getName()))
-                        .forEach(register);
-            }
-            if (state.workspace != null) {
-                state.workspace.tools().stream()
-                        .filter(t -> beforeMw.allowsTool(t.getName()))
-                        .forEach(register);
-            }
+            if (!resumedUi && !state.requiredRoute()) {
+                for (RemoteAgentBinding binding : request.remoteAgents()) {
+                    if (beforeMw.allowsTool(binding.getToolName())) {
+                        register.accept(SupervisorDelegationTools.remoteAgent(
+                                binding, objectMapper, args -> SupervisorToolFactoryAndDelegationRunner.executeRemoteAgent(state, binding, args)));
+                    }
+                }
+                for (String toolName : state.managedExecutorToolNames()) {
+                    if (beforeMw.allowsTool(toolName)) {
+                        register.accept(SupervisorDelegationTools.managedExecutor(
+                                toolName, args -> SupervisorToolFactoryAndDelegationRunner.executeManagedExecutor(state, toolName, args)));
+                    }
+                }
+                if (agentHandoffService != null && state.handoffTargets != null) {
+                    for (SupervisorAgentHandoffService.HandoffTarget ht : state.handoffTargets) {
+                        if (beforeMw.allowsTool(ht.toolName())) {
+                            register.accept(agentHandoffService.buildHandoffTool(state, ht));
+                        }
+                    }
+                }
+                if (state.capabilities != null) {
+                    state.capabilities.prepare(beforeMw::allowsTool);
+                    state.capabilities.tools().stream()
+                            .filter(t -> beforeMw.allowsTool(t.getName()))
+                            .forEach(register);
+                }
+                if (state.workspace != null) {
+                    state.workspace.tools().stream()
+                            .filter(t -> beforeMw.allowsTool(t.getName()))
+                            .forEach(register);
+                }
+                if (state.personalMemory != null) {
+                    state.personalMemory.tools().stream()
+                            .filter(t -> beforeMw.allowsTool(t.getName()))
+                            .forEach(register);
+                }
 
-            state.plugins = SupervisorPluginExtensions.open(state, pluginCatalog, pluginTools);
-            if (state.plugins != null) {
-                state.plugins.onMessage("message.received", state.userMessage());
-                state.plugins.register(beforeMw::allowsTool, registered, register);
+                SupervisorMarketTools.register(state, market, beforeMw::allowsTool, registered, register);
+                state.plugins = SupervisorPluginExtensions.open(state, pluginCatalog, pluginTools);
+                if (state.plugins != null) {
+                    state.plugins.onMessage("message.received", state.userMessage());
+                    state.plugins.register(beforeMw::allowsTool, registered, register);
+                }
             }
+            if (uiEnabled) SupervisorUiTools.register(state, beforeMw::allowsTool, registered, register);
 
             // The shortcut paths record plans too. They must see the same effective grants as the model.
             state.executionPlan.restrictToRegistered(registered);
-            if (request.approvalGrant() == null && !(input.get("officeFileIds") instanceof List<?> files && !files.isEmpty())) {
+            if (!state.usesPolicies() && !resumedUi && request.approvalGrant() == null && !(input.get("officeFileIds") instanceof List<?> files && !files.isEmpty())) {
                 SupervisorResult shortcut = SupervisorTurnFinalizer.tryRuleFirstPageQuery(this, state);
                 if (shortcut == null) shortcut = SupervisorTurnFinalizer.tryRememberedDirectFlow(this, state);
                 if (shortcut != null) return shortcut;
             }
 
             AgentScopeAnswerPhase answerPhase = state.answerPhase;
+            var coverage = new BusinessAnswerCoverage(state);
             ReachAiAgentScopeChatModel model = new ReachAiAgentScopeChatModel(
                     config.getModelInstanceId(),
                     modelClient,
                     modelStreamClient,
                     objectMapper,
                     text -> {
-                        if (!holdStreamForAfterGuard
-                                && StringUtils.hasText(text)
+                        if (!holdStreamForAfterGuard && !coverage.buffering()
+                                && (state.capabilities == null || state.capabilities.collectionNotice() == null)
+                                && text != null && !text.isEmpty()
                                 && !cancellation.isCancelled()
                                 && state.shouldPublishAnswerText()) {
                             request.eventSink().emit("message.delta", Map.of("text", text));
                         }
                     },
-                    answerPhase, businessContext == null ? "" : businessContext.forTurn(request));
-            model.bindProject(agent.projectCode());
+                    answerPhase, businessContext == null ? () -> "" : businessContext.forRounds(request,
+                            () -> state.capabilities != null && state.capabilities.initialPageInvalidated()));
+            model.bindProject(agent.modelBillingScope());
+            boolean pinnedModel = com.enterprise.ai.runtime.model.AgentModelSelection.read(config.getConfigJson()).isPresent();
+            if (pinnedModel) model.pinModel();
             var recorder = usageRecorder;
             if (recorder != null) {
                 String usageTraceId = trace.traceId();
@@ -337,7 +244,8 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                                     config.getModelInstanceId(),
                                     state.memoryKey(),
                                     trace.traceId(),
-                                    state.turnLeaseOwner);
+                                    state.turnLeaseOwner,
+                                    RuntimeAgentMemoryPolicy.of(config), agent.modelBillingScope(), pinnedModel);
             cancellation.onCancel(() -> {
                 answerPhase.markCancelled();
                 model.cancelActiveStream();
@@ -345,12 +253,16 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
             });
             GenerateOptions options = GenerateOptions.builder()
                     .temperature(0.1D)
-                    .parallelToolCalls(Boolean.TRUE.equals(config.getParallelReadOnly()))
+                    .parallelToolCalls(parallelReads)
                     .build();
             Hook publicFinalHook = SupervisorFinalAnswerGenerator.publicFinalHook(answerPhase);
-            try (PreparedSkills preparedSkills = skillRepositoryFactory == null
+            try (PreparedSkills preparedSkills = resumedUi || skillRepositoryFactory == null
                     ? new PreparedSkills(List.of(), List.of(), "")
-                    : skillRepositoryFactory.prepare(request.skills(), agent.projectCode())) {
+                    : request.skills() != null && request.skills().stream().anyMatch(skill -> skill != null
+                            && "INDEPENDENT".equalsIgnoreCase(skill.getVisibility()))
+                        ? skillRepositoryFactory.prepareForApplication(request.skills(), agent.projectCode(),
+                                "AGENT", agent.projectId() == null ? agent.id() : null)
+                        : skillRepositoryFactory.prepare(request.skills(), agent.projectCode())) {
                 var skillTrustedIdentity = resolveTrustedIdentity(request);
                 SupervisorSandboxConfig sandboxConfig = SupervisorSandboxConfig.parse(
                         objectMapper, config.getConfigJson());
@@ -358,7 +270,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                         && agent.keySlug() != null
                         ? agent.keySlug() : agent.id();
                 String sandboxSource = SupervisorSandboxConfig.agentSource(agent.keySlug(), agent.id());
-                state.skillScripts = skillScriptToolbox == null
+                state.skillScripts = state.requiredRoute() || resumedUi || skillScriptToolbox == null
                         ? null
                         : skillScriptToolbox.open(
                                 preparedSkills,
@@ -373,8 +285,8 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                             officeAgentId, trace.traceId());
                 }
                 if (state.skillScripts != null) {
-                    if (sandboxConfig.enabled() && sandboxConfig.readFiles() && input.containsKey("officeFileIds") && config.getConfigJson()!=null
-                            && objectMapper.readTree(config.getConfigJson()).path("sandbox").path("visionEnabled").asBoolean(false)) {
+                    if (sandboxConfig.enabled() && sandboxConfig.readFiles() && sandboxConfig.visionEnabled()
+                            && input.containsKey("officeFileIds")) {
                         model.bindTurnImages(state.skillScripts.selectedPngImages());
                     }
                     state.skillScripts.tools().stream()
@@ -390,7 +302,8 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                         preparedSkills.activeBindings(), preparedSkills.skippedSkills(),
                         skillScriptEnabled,
                         skillScriptEnabled ? state.skillScripts.backendName() : null);
-                String instructions = promptReferences.agent(agent.projectId(), config.getSystemPrompt());
+                String instructions = promptReferences.agent(agent.projectId(),
+                        agent.projectCode() == null ? agent.id() : null, config.getSystemPrompt());
                 String boundSkillPrompt = SupervisorPromptSupport.systemPrompt(
                         objectMapper, request, state, instructions, visibleTools);
                 if (StringUtils.hasText(beforeMw.enrichedSystemPrompt())) {
@@ -403,7 +316,6 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                             + "approval policy. Skill metadata never grants additional tools or permissions.\n"
                             + preparedSkills.alwaysInstructions();
                 }
-                var fencedStateStore = sessionMemoryService.stateStoreForTurn(state.memoryKey(), state.turnLeaseOwner);
                 SupervisorAgentStateStore agentStateStore = fencedStateStore == null ? null
                         : new SupervisorAgentStateStore(fencedStateStore, state.memoryKey());
                 ReActAgent.Builder agentBuilder = ReActAgent.builder()
@@ -418,13 +330,16 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                                     : SupervisorProjectCapabilityToolbox.MAX_SEARCHES
                                             + SupervisorProjectCapabilityToolbox.MAX_CALLS)
                             + (state.skillScripts == null ? 0 : state.skillScripts.maxCalls())
-                            + (state.workspace == null ? 0 : SupervisorWorkspaceToolbox.MAX_CALLS)))
+                            + (state.workspace == null ? 0 : SupervisorWorkspaceToolbox.MAX_CALLS)
+                            + (state.personalMemory == null ? 0 : state.personalMemory.maxCalls())))
                     .generateOptions(options)
                     .hook(publicFinalHook)
-                    .hook(new SupervisorInteractionPauseHook(() -> state.confirmationPending()
+                    .hook(coverage.hook(model))
+                    .hook(new SupervisorInteractionPauseHook(() -> state.policyTerminal || state.confirmationPending()
                             || state.unplannedToolAttemptLimitReached()
                             || state.pageActionPreconditionFailed
                             || state.publicReadRefusal != null
+                            || state.verifiedReadAnswer != null
                             || state.deterministicKnowledgeAnswer != null))
                     .defaultSessionId(agentStateStore == null ? state.sessionId() : agentStateStore.defaultSessionId())
                     .stateStore(agentStateStore);
@@ -457,6 +372,11 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 deadline.remaining();
                 state.agentStateContainsTurn = state.memoryKey().persistent();
                 cancellation.throwIfCancelled();
+                if (state.policyTerminal) return WorkflowDelivery.finish(state);
+                if (state.requiredRoute() && !state.confirmationPending()) {
+                    return SupervisorTurnFinalizer.finish(this, state, false, "AGENT_WORKFLOW_REQUIRED",
+                            "必须通过指定流程办理，本次未完成。请核对流程所需信息。", Map.of());
+                }
                 if (state.pageActionPreconditionFailed) {
                     state.answerPhase.markFailed();
                     state.phases.terminateActive("failed", "页面操作条件不满足");
@@ -465,11 +385,11 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 }
                 if (state.publicReadRefusal != null) return SupervisorTurnFinalizer.finishReadRefusal(this, state);
                 String answer = response == null ? null : response.getTextContent();
-                boolean directTerminal = isDirectTerminalResponse(state, answer, model);
+                boolean directTerminal = SupervisorFinalAnswerGenerator.isDirectTerminalResponse(state, answer, model);
                 boolean incompletePlan = !state.confirmationPending()
                         && state.finalAnswerBlockReason() != null;
                 if (!state.confirmationPending() && !incompletePlan && state.deterministicKnowledgeAnswer == null
-                        && !model.didStreamContent()) {
+                        && state.verifiedReadAnswer == null && !model.didStreamContent()) {
                     String deterministic = state.singleKnowledgeNoEvidenceAnswer();
                     if (deterministic != null) {
                         state.deterministicKnowledgeAnswer = deterministic;
@@ -488,6 +408,15 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 } else if (incompletePlan) {
                     state.answerPhase.markFailed();
                     state.phases.terminateActive("failed", "执行计划尚未完成");
+                } else if (state.verifiedReadAnswer != null && !model.didStreamContent()) {
+                    cancellation.throwIfCancelled();
+                    if (!answerPhase.enterPublicFinal()) {
+                        throw new IllegalStateException("Cannot deliver a verified display after termination");
+                    }
+                    state.forcedFinalAnswer = true;
+                    state.phases.emit("final-answer", "final_answer", "started", "runtime_fallback",
+                            "生成最终回答", "正在交付已核实的查询结果");
+                    answer = state.verifiedReadAnswer;
                 } else if (state.deterministicKnowledgeAnswer != null) {
                     // The fixed no-evidence ANSWER is the public result, not another model draft.
                     answer = state.deterministicKnowledgeAnswer;
@@ -500,10 +429,10 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                         return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_PAGE_ACTION_NOT_EXECUTED",
                                 "本轮没有执行请求的操作，请确认所需信息后重试。", Map.of("contentStreamed", false));
                     }
-                    answer = acceptDirectTerminalAnswer(model, state, answer);
+                    answer = SupervisorFinalAnswerGenerator.acceptDirectTerminalAnswer(model, state, answer);
                 } else if (!model.didStreamContent()) {
                     // 模型未进入 PUBLIC_FINAL：不得公开 INTERNAL 文本；确定性补救一次 no-tool final pass
-                    answer = forcePublicFinalPass(
+                    answer = SupervisorFinalAnswerGenerator.forcePublicFinalPass(
                             model,
                             state,
                             answer,
@@ -528,9 +457,15 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 if (response != null && response.getMetadata() != null) {
                     responseMeta.putAll(response.getMetadata());
                 }
+                // A forced final pass does not go through AgentScope's reasoning hooks.
+                if (state.forcedFinalAnswer && coverage.buffering() && !state.confirmationPending() && !incompletePlan) {
+                    answer = coverage.check(model, answer).block(deadline.remaining());
+                    cancellation.throwIfCancelled();
+                }
                 responseMeta.putAll(model.safeStreamMetadata());
                 responseMeta.putAll(model.safeRoundDiagnostics());
-                responseMeta.put("contentStreamed", model.didStreamContent());
+                coverage.diagnose(responseMeta);
+                responseMeta.put("contentStreamed", model.didStreamContent() && state.presentationLimit == null);
                 responseMeta.put("answerPhase", answerPhase.get().name());
                 responseMeta.put("modelRoundCount", model.modelRoundCount());
                 responseMeta.put("skillBindingCount", request.skills().size());
@@ -567,6 +502,10 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                     return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_CONFIRMATION_REQUIRED", state.pendingReason, responseMeta);
                 }
                 if (incompletePlan) {
+                    if (state.missingRequestedUi()) {
+                        return SupervisorTurnFinalizer.finish(this, state, false, "INTERACTIVE_PRESENTATION_INCOMPLETE",
+                                "未能按要求生成可验证的交互内容，请调整查询条件。", responseMeta);
+                    }
                     if (state.unresolvedUnplannedToolAttempts()) {
                         return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_PLAN_REQUIRED",
                                 "未能完成执行规划，本次没有执行业务操作，请重试。", responseMeta);
@@ -584,7 +523,10 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                             "生成最终回答", "最终回答已生成");
                 }
                 answerPhase.markCompleted();
-                SupervisorMiddlewarePipeline.AfterModelOutcome afterMw = effectiveMw.applyAfterModel(
+                if (state.presentationLimit != null) answer = state.presentationLimit.notice();
+                String readNotice = state.capabilities == null ? null : state.capabilities.collectionNotice();
+                if (readNotice != null) answer = StringUtils.hasText(answer) ? readNotice + "\n\n" + answer : readNotice;
+                SupervisorMiddlewarePipeline.AfterModelOutcome afterMw = middlewarePipeline.applyAfterModel(
                         mwSpec, firstText(answer, ""), state.userMessage(), resolveTrustedIdentity(request),
                         agent.projectCode(), request.evalContext().isEvaluation());
                 if (afterMw.blocked()) {
@@ -596,7 +538,7 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 if (afterMw.piiRedacted()) {
                     responseMeta.put("piiRedacted", true);
                 }
-                if (holdStreamForAfterGuard && StringUtils.hasText(finalDelivered)
+                if ((holdStreamForAfterGuard || readNotice != null || coverage.buffering()) && StringUtils.hasText(finalDelivered)
                         && !cancellation.isCancelled() && state.shouldPublishAnswerText()) {
                     request.eventSink().emit("message.delta", Map.of("text", finalDelivered));
                 }
@@ -641,127 +583,19 @@ public class AgentScopeSupervisorRuntimeAdapter implements SupervisorRuntimeAdap
                 return SupervisorTurnFinalizer.finish(this, state, false, streamFailure.code(), streamFailure.safeMessage(),
                         streamFailure.toSafeMetadata());
             }
-            String message = rootMessage(ex);
-            log.error("Supervisor execution failed: agentId={}, sessionId={}, modelInstanceId={}",
+            String message = "本次运行遇到异常，请核对运行记录。涉及写入时，请先确认办理结果。";
+            log.error("Supervisor execution failed: traceId={}, agentId={}, sessionId={}, modelInstanceId={}",
+                    trace.traceId(),
                     agent == null ? null : agent.id(),
                     request == null || request.input() == null ? null : request.input().get("sessionId"),
                     config == null ? null : config.getModelInstanceId(),
                     ex);
             state.phases.terminateActive("failed", message);
-            return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_EXECUTION_FAILED", message, Map.of("exception", message));
+            return SupervisorTurnFinalizer.finish(this, state, false, "SUPERVISOR_EXECUTION_FAILED", message, Map.of());
         } finally {
             sessionMemoryService.releaseTurn(state.memoryKey(), state.turnLeaseOwner);
         }
     }
 
-    @Override
-    public SupervisorResult continueAfterWorkflowInteraction(Map<String, Object> continuation,
-                                                             Map<String, Object> workflowResult,
-                                                             SupervisorRequest request) {
-        return SupervisorTurnFinalizer.continueAfterWorkflowInteraction(this, continuation, workflowResult, request);
-    }
 
-    static String personalMemoryInstruction(RuntimeAgentMemoryPolicy policy) {
-        return SupervisorPromptSupport.personalMemoryInstruction(policy);
-    }
-
-    /**
-     * Generic DIRECT terminal: assistant text with no Workflow tool use, no recorded plan,
-     * and no waiting interaction. Must not rely on keyword lists.
-     */
-    private boolean isDirectTerminalResponse(SupervisorRunState state,
-                                             String answer,
-                                             ReachAiAgentScopeChatModel model) {
-        if (state.confirmationPending() || state.forcedFinalAnswer) {
-            return false;
-        }
-        if (state.executionPlan.planCount() != 0 || state.workflowCallCount.get() != 0
-                || state.a2aCallCount.get() != 0 || state.managedExecutorCallCount.get() != 0
-                || state.handoffCallCount.get() != 0
-                || state.capabilitiesUsed() || state.skillScriptsUsed() || state.workspaceUsed()) {
-            return false;
-        }
-        if (state.answerPhase.isPublicFinal()
-                || state.answerPhase.get() == AgentScopeAnswerPhase.Phase.COMPLETED
-                || state.answerPhase.get() == AgentScopeAnswerPhase.Phase.CANCELLED) {
-            return false;
-        }
-        if (model.didStreamContent()) {
-            // PUBLIC_FINAL already streamed tokens — not a buffered DIRECT path
-            return false;
-        }
-        return StringUtils.hasText(answer);
-    }
-
-    private String acceptDirectTerminalAnswer(ReachAiAgentScopeChatModel model,
-                                              SupervisorRunState state,
-                                              String answer) {
-        state.markDirectDecision();
-        String text = answer == null ? "" : answer.trim();
-        if (StringUtils.hasText(text) && !state.request.cancellation().isCancelled()) {
-            // contentDeltaSink already maps to message.delta; do not emit twice
-            model.publishBufferedDirect(text);
-        }
-        return text;
-    }
-
-    /**
-     * 模型未按约定进入 PUBLIC_FINAL 时的确定性补救：强制一次 no-tool 最终流式调用。
-     * 不得公开 INTERNAL 文本，不得退回批量 flush。
-     * CANCELLED 时 enterPublicFinal 失败则立即停止，绝不启动第二次模型请求。
-     * 若首个 no-tool 请求在公开任何正文前发生上下文超限，只共享一次压缩恢复预算。
-     * DIRECT terminal 路径禁止调用本方法。
-     */
-    private String forcePublicFinalPass(ReachAiAgentScopeChatModel model,
-                                        SupervisorRunState state,
-                                        String internalAnswerHint,
-                                        RuntimeAgentExecutionCancellation cancellation,
-                                        RuntimeContextEngineeringService.Invocation contextEngineering,
-                                        ReActAgent reactAgent,
-                                        RuntimeContext runtimeContext) {
-        cancellation.throwIfCancelled();
-        if (!state.answerPhase.enterPublicFinal()) {
-            // CANCELLED / 终态：绝不启动第二次模型请求（含 ToolChoice.None final pass）
-            if (cancellation.isCancelled()
-                    || state.answerPhase.get() == AgentScopeAnswerPhase.Phase.CANCELLED) {
-                throw new RuntimeAgentExecutionCancellation.CancellationSignal();
-            }
-            throw new IllegalStateException("Cannot enter PUBLIC_FINAL from phase "
-                    + state.answerPhase.get().name());
-        }
-        // forced 路径必须与 explicit begin_final_answer 一致：先发阶段事件再公开 token
-        state.forcedFinalAnswer = true;
-        state.phases.emit("final-answer", "final_answer", "started", "runtime_fallback",
-                "生成最终回答", "正在整理最终回答");
-        cancellation.throwIfCancelled();
-        SupervisorFinalAnswerGenerator generator = new SupervisorFinalAnswerGenerator(
-                model, cancellation, state.request.eventSink(), state.deadline);
-        SupervisorFinalAnswerGenerator.Prompt prompt = new SupervisorFinalAnswerGenerator.Prompt(
-                state.userMessage(), internalAnswerHint, state.userFacingResultHint(),
-                sessionMemoryService.history(state.memoryKey()));
-        return generator.generate(prompt, contextEngineering, reactAgent, runtimeContext);
-    }
-
-    /**
-     * Prefer request-scoped pre-resolved targets from {@link com.enterprise.ai.runtime.agent.RuntimeAgentExecutionContextResolver}.
-     * Direct Supervisor requests resolve their pinned workflow targets in one batch.
-     */
-    List<RuntimeResolvedWorkflowTarget> resolveTargetsOnce(SupervisorRequest request) {
-        List<RuntimeResolvedWorkflowTarget> preResolved = request.resolvedTargets();
-        if (preResolved != null && !preResolved.isEmpty()) {
-            return List.copyOf(preResolved);
-        }
-        List<RuntimeAgentWorkflowToolSnapshot> tools = request.workflowTools();
-        if (tools == null || tools.isEmpty()) {
-            return List.of();
-        }
-        var resolved = workflowQuery.resolve(tools.stream().map(tool ->
-                new RuntimeWorkflowExecutionQuery.Reference(tool.getWorkflowId(), tool.getWorkflowVersionId())).toList());
-        List<RuntimeResolvedWorkflowTarget> targets = new ArrayList<>();
-        for (int index = 0; index < tools.size(); index++) {
-            var target = resolved.get(index);
-            targets.add(new RuntimeResolvedWorkflowTarget(tools.get(index), target.workflow(), target.version()));
-        }
-        return List.copyOf(targets);
-    }
 }

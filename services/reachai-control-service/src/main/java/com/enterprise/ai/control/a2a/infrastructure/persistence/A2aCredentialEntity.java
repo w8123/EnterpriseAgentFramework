@@ -18,11 +18,9 @@ public class A2aCredentialEntity {
     private String credentialType;
     private String materialMode;
     private String materialHash;
-    private String materialSalt;
     private String materialCiphertext;
     private String encryptionKeyId;
     private String encryptionNonce;
-    private String externalRef;
     private String fingerprint;
     private Integer versionNo;
     private String status;

@@ -4,6 +4,10 @@
 
 ## 启动
 
+MySQL 容器只在数据卷为空时执行 [initV2.sql](../../sql/initV2.sql) 初始化 ReachAI 库。重建镜像或重启容器不会在已有卷上重放该脚本。
+
+已有体验环境时，先保留原 `.env` 和数据卷，核对[数据库版本](../../sql/README.md#版本检查与升级)。旧版本链和未登记的非空库需另用独立 Compose 项目和空卷。在新目录准备配置，启动前在新 `.env` 中设置未使用的项目名，例如 `COMPOSE_PROJECT_NAME=reachai-demo-new`。后续在同一目录运行 Compose 命令。两套环境同时运行时请错开端口。
+
 在仓库根目录执行：
 
 ```bash

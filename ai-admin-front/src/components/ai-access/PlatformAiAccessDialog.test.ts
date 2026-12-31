@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
   revoke: vi.fn(),
+  issueReview: vi.fn(),
   syncPermissions: vi.fn(),
   enable: vi.fn(),
   update: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('@/api/platformAiConnections', () => ({
   listPlatformAiConnections: mocks.list,
   createPlatformAiConnection: mocks.create,
   revokePlatformAiConnection: mocks.revoke,
+  issuePlatformAiReviewSession: mocks.issueReview,
   syncPlatformAiConnectionPermissions: mocks.syncPermissions,
   enablePlatformAiConnection: mocks.enable,
   updatePlatformAiConnection: mocks.update,
@@ -33,6 +35,7 @@ vi.mock('@/api/platformAiConnections', () => ({
 vi.mock('@/api/platformAiApprovals', () => ({ listPlatformAiApprovals: mocks.listApprovals }))
 vi.mock('@/auth/platformSession', () => ({
   platformSessionUser: ref({ userId: 7, username: 'operator' }),
+  platformSessionId: ref('session'),
 }))
 
 const owner = platformSessionUser as unknown as Ref<{ userId: number; username: string } | null>
@@ -57,21 +60,16 @@ function button(label: string) {
   return found as HTMLButtonElement
 }
 
-async function openDialog(options: { withRouter?: boolean } = {}) {
-  const plugins: unknown[] = [ElementPlus]
-  let router: ReturnType<typeof createRouter> | undefined
-  if (options.withRouter) {
-    router = createRouter({
-      history: createMemoryHistory(),
-      routes: ['/workflows', '/me/ai-connections'].map(path => ({ path, component: { template: '<div />' } })),
-    })
-    await router.push('/workflows')
-    plugins.push(router)
-  }
+async function openDialog() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: ['/workflows', '/me/ai-connections'].map(path => ({ path, component: { template: '<div />' } })),
+  })
+  await router.push('/workflows')
   wrapper = mount(PlatformAiAccessDialog, {
     attachTo: document.body,
     props: { modelValue: true },
-    global: { plugins: plugins as never },
+    global: { plugins: [ElementPlus, router] },
   })
   await flushPromises()
   return router
@@ -161,6 +159,25 @@ describe('PlatformAiAccessDialog', () => {
     expect(document.querySelector('[data-testid="get-install-prompt"]')).not.toBeNull()
   })
 
+  it('supports pairing in the inline credentials tab and clears it when the host closes', async () => {
+    const code = 'rpc_' + 'a'.repeat(32)
+    mocks.list.mockResolvedValue({ data: [connection] })
+    mocks.issueReview.mockResolvedValue({ data: { code, ttlSeconds: 1799 } })
+    await openDialog()
+    await openTab('访问凭据')
+    button('对话审批').click()
+    await flushPromises()
+    expect(mocks.issueReview).not.toHaveBeenCalled()
+    button('生成配对码').click()
+    await flushPromises()
+    button('显示配对码').click()
+    await flushPromises()
+    expect(document.body.textContent).toContain(code)
+    await wrapper!.setProps({ modelValue: false })
+    await flushPromises()
+    expect(document.body.innerHTML).not.toContain(code)
+  })
+
   it('revokes a credential in the credentials tab and emits changed', async () => {
     mocks.list.mockResolvedValue({ data: [connection] })
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
@@ -224,14 +241,8 @@ describe('PlatformAiAccessDialog', () => {
     expect(wrapper!.emitted('changed')).toBeUndefined()
   })
 
-  it('renders full-page link only when router is present and closes before navigating', async () => {
-    await openDialog({ withRouter: false })
-    expect(document.querySelector('[data-testid="platform-ai-full-page"]')).toBeNull()
-    wrapper!.unmount()
-    wrapper = undefined
-    document.body.innerHTML = ''
-
-    const router = await openDialog({ withRouter: true })
+  it('closes before navigating to the full-page credentials view', async () => {
+    const router = await openDialog()
     const fullPageButton = document.querySelector<HTMLButtonElement>('[data-testid="platform-ai-full-page"]')!
     expect(fullPageButton.textContent?.trim()).toBe('打开完整管理页')
 
@@ -239,6 +250,6 @@ describe('PlatformAiAccessDialog', () => {
     await flushPromises()
 
     expect(wrapper!.emitted('update:modelValue')).toEqual([[false]])
-    expect(router!.currentRoute.value.path).toBe('/me/ai-connections')
+    expect(router.currentRoute.value.path).toBe('/me/ai-connections')
   })
 })

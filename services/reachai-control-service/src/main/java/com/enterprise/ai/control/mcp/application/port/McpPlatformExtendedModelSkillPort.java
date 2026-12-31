@@ -3,12 +3,7 @@ package com.enterprise.ai.control.mcp.application.port;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import org.springframework.http.ResponseEntity;
 
-import java.util.Map;
-
-/**
- * Port bridging Platform MCP extended Knowledge provider catalog, Skill metadata/authoring,
- * and Model pricing/connection/template operations onto console controllers and the signed Model proxy.
- */
+/** Knowledge provider and Skill operations using the delegated console session. */
 public interface McpPlatformExtendedModelSkillPort {
 
     ResponseEntity<?> listExternalKnowledgeProviders(PlatformAuthenticatedSession actor);
@@ -45,18 +40,4 @@ public interface McpPlatformExtendedModelSkillPort {
                                            String version,
                                            String releaseNote,
                                            boolean publishImmediately);
-
-    ResponseEntity<?> getModelInstance(PlatformAuthenticatedSession actor, String modelId);
-
-    ResponseEntity<?> getModelTemplate(String templateId);
-
-    ResponseEntity<?> getModelPrice(String modelId);
-
-    ResponseEntity<?> updateModelPrice(String modelId, Map<String, Object> body);
-
-    ResponseEntity<?> testConnectionModel(String modelId, Map<String, Object> body);
-
-    ResponseEntity<?> createConnectionModel(String modelId, Map<String, Object> body);
-
-    ResponseEntity<?> createModelFromTemplate(String templateId, Map<String, Object> body);
 }

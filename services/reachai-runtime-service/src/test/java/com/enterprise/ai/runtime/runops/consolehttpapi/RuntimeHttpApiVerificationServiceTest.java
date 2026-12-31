@@ -63,22 +63,22 @@ class RuntimeHttpApiVerificationServiceTest {
         var now = LocalDateTime.now(); var row = new ConsoleCapabilityInvocationEntity();
         row.setId(4L); row.setInvocationId("fixture-attempt"); row.setTargetType("HTTP_API");
         row.setProjectId(41L); row.setProjectCode("orders"); row.setEnvironment("dev"); row.setQualifiedName(reference);
-        row.setExpectedContractHash(hash); row.setSourceSetRevision(source); row.setConnectionRevision(1L);
+        row.setExpectedContractHash(hash); row.setSourceSetRevision(source); row.setConnectionRevision(connection());
         row.setRunId(7L); row.setTraceId("fixture-trace"); row.setStatus("SUCCEEDED");
         row.setDispatchStage("CONFIRMED"); row.setHttpStatus(200); row.setDispatchedAt(now); row.setEndedAt(now);
         when(attempts.selectOne(any())).thenReturn(row);
         var run = new RuntimeRunEntity(); run.setId(7L); run.setTraceId("fixture-trace"); run.setRunType("CONSOLE_HTTP_API");
         run.setRuntimeType("HTTP_API"); run.setProjectId(41L); run.setProjectCode("orders"); run.setStatus("COMPLETED"); run.setEndedAt(now);
         Map<String, Object> snapshot = new LinkedHashMap<>(Map.of("apiId", 1L, "qualifiedName", reference,
-                "contractHash", hash, "sourceSetRevision", source, "connectionRevision", 1L));
+                "contractHash", hash, "sourceSetRevision", source, "connectionRevision", connection()));
         snapshot.put("credentialRevision", null); run.setSnapshotJson(json.writeValueAsString(snapshot));
         when(runs.selectById(7L)).thenReturn(run); return row;
     }
     private HttpApiConsoleContracts.ExecutionContext owner(String ref) {
         return new HttpApiConsoleContracts.ExecutionContext(1, 1L, ref, 41L, "orders", "dev", "GET", "/orders/{orderId}",
-                true, "ACCEPTED", null, hash, hash, source, json.createObjectNode(), true, null);
+                true, "ACCEPTED", null, hash, hash, source, json.createObjectNode(), true, null, true, null);
     }
     private Long connection() {
-        return 1L;
+        return RuntimeHttpApiConnectionService.effectiveRevision(1L, true);
     }
 }

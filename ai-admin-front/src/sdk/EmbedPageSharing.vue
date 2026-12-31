@@ -1,13 +1,10 @@
 <template>
-  <section class="eaf-sharing" data-reachai-private @keydown.esc.stop="close()">
+  <section class="eaf-sharing" data-reachai-private data-reachai-part="page-sharing" @keydown.esc.stop="close()">
     <div class="sharing-bar" :inert="open">
       <button ref="trigger" type="button" class="sharing-trigger" :disabled="disabled || paused"
         :aria-expanded="open" @click="open ? close() : preview(false)">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-          stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
-          <rect x="2.5" y="4" width="19" height="16" rx="3" /><path d="M3 9h18M7 13h6M7 16h4"/>
-        </svg>
-        <span>{{ paused ? t.off : approved ? t.ready : t.summary }}</span>
+        <span class="sharing-dot" :class="{ 'is-paused': paused, 'is-approved': approved }" aria-hidden="true" />
+        <span class="sharing-summary-text">{{ paused ? t.off : approved ? t.ready : t.summary }}</span>
         <span v-if="!paused" class="sharing-more">{{ open ? t.hide : t.view }}</span>
       </button>
       <button type="button" class="sharing-pause" :disabled="disabled" @click="toggle">
@@ -15,18 +12,18 @@
       </button>
     </div>
     <div v-if="open" class="sharing-panel" role="dialog" :aria-label="t.view" @keydown.tab="moveFocus">
-      <div class="sharing-bar">
+      <div class="sharing-panel__head">
         <strong>{{ detailed ? t.preview : t.summary }}</strong>
-        <button ref="dismiss" type="button" @click="close()">{{ t.hide }}</button>
+        <button ref="dismiss" type="button" class="sharing-panel__close" @click="close()">{{ t.hide }}</button>
       </div>
-      <p>{{ detailed ? t.detailHint : t.hint }}</p>
+      <p class="sharing-panel__hint">{{ detailed ? t.detailHint : t.hint }}</p>
       <dl v-if="rows.length" tabindex="0">
         <template v-for="row in rows" :key="row.label">
           <dt>{{ row.label }}</dt><dd>{{ row.value }}</dd>
         </template>
       </dl>
-      <p v-else>{{ t.empty }}</p>
-      <small v-if="sample?.truncated">{{ t.limited }}</small>
+      <p v-else class="sharing-panel__empty">{{ t.empty }}</p>
+      <small v-if="sample?.truncated" class="sharing-panel__limit">{{ t.limited }}</small>
       <div class="sharing-options">
         <button type="button" @click="preview(detailed)">{{ t.refresh }}</button>
         <button v-if="!detailed" type="button" @click="preview(true)">{{ t.preview }}</button>
@@ -166,29 +163,70 @@ defineExpose({ take, reset })
 
 <style scoped>
 .eaf-sharing {
-  flex: none;
-  margin: 6px 12px 0;
-  color: var(--reachai-chat-text-secondary);
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--reachai-chat-text-secondary, #475569);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.4;
 }
 .sharing-bar, .sharing-trigger, .sharing-options {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
-.sharing-bar { justify-content: space-between; flex-wrap: wrap; }
+.sharing-bar {
+  width: 100%;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.sharing-trigger {
+  min-width: 0;
+}
+.sharing-summary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sharing-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--reachai-chat-success, #10b981);
+}
+.sharing-dot.is-paused {
+  background: #94a3b8;
+}
+.sharing-dot.is-approved {
+  background: var(--reachai-chat-primary, #6366f1);
+  box-shadow: 0 0 0 3px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.2);
+}
+.sharing-pause {
+  margin-left: auto;
+  color: var(--reachai-chat-text-muted, #94a3b8) !important;
+}
+.sharing-more {
+  flex: 0 0 auto;
+  font-weight: 600;
+  color: var(--reachai-chat-primary, #6366f1);
+}
 .eaf-sharing button {
   font: inherit;
   cursor: pointer;
   background: transparent;
   color: inherit;
   border: none;
-  padding: 3px 4px;
+  padding: 2px 4px;
   border-radius: 6px;
 }
-.eaf-sharing button:not(.sharing-accept):hover:not(:disabled), .sharing-more { color: var(--reachai-chat-primary); }
-.eaf-sharing button:focus-visible, .sharing-panel dl:focus-visible { outline: 2px solid var(--reachai-chat-primary); }
+.eaf-sharing button:not(.sharing-accept):hover:not(:disabled) {
+  color: var(--reachai-chat-primary, #6366f1);
+}
+.eaf-sharing button:focus-visible, .sharing-panel dl:focus-visible {
+  outline: 2px solid var(--reachai-chat-primary, #6366f1);
+  outline-offset: 1px;
+}
 .eaf-sharing button:disabled { cursor: default; opacity: .65; }
 .sharing-panel {
   display: flex;
@@ -197,25 +235,81 @@ defineExpose({ take, reset })
   box-sizing: border-box;
   z-index: 6;
   inset: 0;
-  padding: 14px;
-  gap: 10px;
-  border-radius: 12px;
-  background: var(--reachai-chat-surface);
-  overflow: auto;
+  padding: 0;
+  gap: 0;
+  background: var(--reachai-chat-surface, #ffffff);
+  color: var(--reachai-chat-text, #0f172a);
+  overflow: hidden;
+}
+.sharing-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 13px 16px 11px;
+  border-bottom: 1px solid var(--reachai-chat-border, #e2e8f0);
+  background: var(--reachai-chat-surface-muted, #f8fafc);
+  font-size: 13.5px;
+}
+.sharing-panel__close {
+  padding: 4px 8px !important;
+  border: 1px solid var(--reachai-chat-border, #e2e8f0) !important;
+  background: var(--reachai-chat-surface, #ffffff) !important;
+  font-size: 12px;
+}
+.sharing-panel__hint {
+  color: var(--reachai-chat-text-secondary, #475569);
+  font-size: 12px;
+  line-height: 1.55;
 }
 .sharing-panel p, .sharing-panel dl, .sharing-panel dd { margin: 0; }
+.sharing-panel__hint { margin: 10px 16px 8px; }
+.sharing-panel__empty {
+  margin: 20px 16px;
+  color: var(--reachai-chat-text-muted, #64748b);
+  text-align: center;
+}
+.sharing-panel__limit {
+  margin: 6px 16px 0;
+  color: var(--reachai-chat-text-muted, #64748b);
+}
 .sharing-panel dl {
   min-height: 80px;
   flex: 1;
-  padding: 0 12px 10px;
+  margin: 0 16px;
+  padding: 4px 12px 12px;
   overflow: auto;
-  background: var(--reachai-chat-surface-muted);
+  border: 1px solid var(--reachai-chat-border, #e2e8f0);
+  background: var(--reachai-chat-surface-muted, #f8fafc);
   border-radius: 10px;
 }
-.sharing-panel dt { font-weight: 600; margin: 10px 0 2px; color: var(--reachai-chat-text); }
-.sharing-panel dd { white-space: pre-wrap; overflow-wrap: anywhere; }
-.sharing-options { justify-content: flex-end; flex-wrap: wrap; }
-.sharing-options button { padding: 6px 10px; background: var(--reachai-chat-surface-muted); }
-.sharing-options .sharing-accept { font-weight: 600; color: var(--reachai-chat-primary-contrast); background: var(--reachai-chat-primary-deep); }
-.sharing-notice { color: var(--reachai-chat-text-secondary); }
+.sharing-panel dt { font-weight: 600; margin: 10px 0 2px; color: var(--reachai-chat-text, #0f172a); }
+.sharing-panel dd { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--reachai-chat-text-secondary, #475569); }
+.sharing-options {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  margin-top: 10px;
+  border-top: 1px solid var(--reachai-chat-border, #e2e8f0);
+  background: var(--reachai-chat-surface, #ffffff);
+}
+.sharing-options button {
+  padding: 6px 11px;
+  border: 1px solid var(--reachai-chat-border-strong, #cbd5e1);
+  border-radius: 8px;
+  background: var(--reachai-chat-surface, #ffffff);
+  color: var(--reachai-chat-text-secondary, #475569);
+  font-weight: 500;
+}
+.sharing-options .sharing-accept {
+  font-weight: 600;
+  border-color: var(--reachai-chat-primary, #6366f1);
+  color: var(--reachai-chat-primary-contrast, #ffffff);
+  background: var(--reachai-chat-primary, #6366f1);
+}
+.sharing-notice {
+  margin-top: 2px;
+  color: var(--reachai-chat-warning, #b54708);
+  font-size: 11.5px;
+}
 </style>

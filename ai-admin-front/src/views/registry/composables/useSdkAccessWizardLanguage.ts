@@ -92,7 +92,7 @@ export function useSdkAccessWizardLanguage(
     && nodeArtifact.value?.installCommandTemplate,
   ))
   const goArtifact = computed(() => goManifest.value?.sdkArtifacts?.find(
-    (artifact) => artifact.language === 'go' && artifact.packageName === 'github.com/w8123/EnterpriseAgentFramework/reachai-go',
+    (artifact) => artifact.language === 'go' && artifact.packageName === 'github.com/w8123/EnterpriseAgentFramework/reachai-go/v2',
   ))
   const goArtifactReady = computed(() => Boolean(
     goArtifact.value?.downloadUrl

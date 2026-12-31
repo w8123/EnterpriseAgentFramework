@@ -32,7 +32,7 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
                 mapper,
                 mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
     }
 
     @Test
@@ -137,7 +137,7 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
                   "nodes": [
                     {"id": "step", "type": "TEMPLATE", "config": {"template": "tick"}},
                     {"id": "check", "type": "IF_ELSE", "config": {
-                      "branches": [{"id": "done_branch", "logic": "AND", "conditions": [
+                      "conditionGroups": [{"id": "done_branch", "logic": "AND", "conditions": [
                         {"left": "{{ var.never }}", "operator": "equals", "right": "yes"}
                       ]}]
                     }},
@@ -153,6 +153,9 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
         RuntimeGraphSpecExecutionResult result = newExecutor().execute(graph, Map.of());
         assertFalse(result.success());
         assertEquals("RUNTIME_GRAPH_EDGE_LOOP_LIMIT_EXCEEDED", result.code());
+        var matched = newExecutor().execute(graph, Map.of("var", Map.of("never", "yes")));
+        assertTrue(matched.success(), matched::answer);
+        assertEquals("ok", matched.answer());
     }
 
     @Test
@@ -385,7 +388,9 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
     @Test
     void releaseValidationValidatesControlledCyclesReducersAndSubWorkflowAllowPause() {
         RuntimeWorkflowReleaseValidationService validator =
-                new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), mapper);
+                new RuntimeWorkflowReleaseValidationService(mock(RuntimeControlCatalogClient.class), mapper,
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
 
         // 1. Unmarked cycle fails with GRAPH_CYCLE_UNSUPPORTED
         RuntimeWorkflowDefinitionEntity unmarkedCycle = new RuntimeWorkflowDefinitionEntity();
@@ -399,7 +404,7 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
                   "nodes": [
                     {"id": "a", "type": "TEMPLATE", "config": {"template": "hi"}},
                     {"id": "b", "type": "IF_ELSE", "config": {
-                      "branches": [{"id": "ok", "logic": "AND", "conditions": [{"left": "1", "operator": "equals", "right": "1"}]}]
+                      "conditionGroups": [{"id": "ok", "logic": "AND", "conditions": [{"left": "1", "operator": "equals", "right": "1"}]}]
                     }},
                     {"id": "end", "type": "ANSWER", "config": {"template": "done"}}
                   ],
@@ -427,7 +432,7 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
                   "nodes": [
                     {"id": "a", "type": "TEMPLATE", "config": {"template": "hi"}},
                     {"id": "b", "type": "IF_ELSE", "config": {
-                      "branches": [{"id": "ok", "logic": "AND", "conditions": [{"left": "1", "operator": "equals", "right": "1"}]}]
+                      "conditionGroups": [{"id": "ok", "logic": "AND", "conditions": [{"left": "1", "operator": "equals", "right": "1"}]}]
                     }},
                     {"id": "end", "type": "ANSWER", "config": {"template": "done"}}
                   ],
@@ -473,7 +478,7 @@ class RuntimeP1CyclicReducerAndDynamicMapTest {
                 }
                 """;
         validator.setPublishedSnapshots((wfId, verId) ->
-                new RuntimePublishedWorkflowSnapshot(wfId, verId, childWithInteraction, "GENERAL", 1L, "proj_a", null, null));
+                new RuntimePublishedWorkflowSnapshot(wfId, verId, childWithInteraction, "GENERAL", 1L, "proj_a", null, null, null));
         RuntimeWorkflowDefinitionEntity parentAllowPause = new RuntimeWorkflowDefinitionEntity();
         parentAllowPause.setId("wf_parent");
         parentAllowPause.setProjectCode("proj_a");

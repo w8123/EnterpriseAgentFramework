@@ -44,6 +44,18 @@ class McpPublicationPlatformAdapter implements McpPlatformPublicationPort {
             case ADD_ITEM -> publications.addItem(request, publicationId, new McpPublicationController.AddItemRequest(
                     (String) body.get("sourceKind"), (String) body.get("sourceRef"), (String) body.get("alias"),
                     (String) body.get("descriptionOverride"), (String) body.get("riskLevelOverride")));
+            case ADD_ITEMS_BATCH -> {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> rawItems = (List<Map<String, Object>>) body.get("items");
+                List<McpPublicationController.AddItemRequest> batch = rawItems == null ? List.of() : rawItems.stream()
+                        .map(row -> new McpPublicationController.AddItemRequest(
+                                (String) row.get("sourceKind"), (String) row.get("sourceRef"),
+                                (String) row.get("alias"), (String) row.get("descriptionOverride"),
+                                (String) row.get("riskLevelOverride")))
+                        .toList();
+                yield publications.addItemsBatch(request, publicationId, new McpPublicationController.BatchAddItemsRequest(
+                        batch, body.get("skipExisting") instanceof Boolean skip ? skip : Boolean.TRUE));
+            }
             case REMOVE_ITEM -> publications.removeItem(request, publicationId, itemId);
         }));
     }

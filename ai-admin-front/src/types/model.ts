@@ -9,6 +9,7 @@ export interface ModelChatRequest {
 export interface ModelChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
+  imageUrls?: string[]
   reasoningContent?: string
   toolCalls?: ModelStreamToolCall[] | unknown[]
   toolCallId?: string
@@ -112,9 +113,29 @@ export interface ModelCredentialSchemaField {
   secret?: boolean
 }
 
+export interface ModelReferenceTarget {
+  id: string
+  name: string
+}
+
+export interface ModelReferences {
+  /** Unreadable categories are omitted or null. Only an empty readable list means zero. */
+  agents?: ModelReferenceTarget[] | null
+  workflows?: ModelReferenceTarget[] | null
+  incomplete: boolean
+}
+
 export interface ModelInstance {
+  resourceRegistered?: boolean
+  resourceActions?: string[]
+  speechOptions?: { formats: ('mp3' | 'wav')[]; adjustableSpeed: boolean; defaultVoice: string } | null
+  references?: ModelReferences
   capabilities?: string[]
   capabilityTests?: Record<string, string>
+  capabilityTestTimes?: Record<string, number>
+  capabilityLimits?: Record<string, number>
+  capabilitySources?: Record<string, string>
+  capabilityMode?: 'STANDARD' | 'DECISION' | 'DYNAMIC'
   id: string
   name: string
   provider: string
@@ -174,15 +195,6 @@ export interface ModelTemplate {
   updatedAt?: string
 }
 
-export interface ModelInstanceFromTemplateRequest {
-  name: string
-  modelName?: string
-  connection?: ModelConnectionConfig
-  defaultOptions?: Record<string, unknown>
-  status?: 'ACTIVE' | 'DISABLED'
-  remark?: string | null
-}
-
 export interface ModelInstanceUpdateRequest {
   name: string
   provider?: string
@@ -218,7 +230,10 @@ export interface ModelInstanceTestResult {
 }
 
 export interface ModelInstanceListParams {
-  keyword?: string
+  forUse?: boolean
+  appId?: string
+  appKind?: 'AGENT' | 'WORKFLOW'
+  includeReferences?: boolean
   provider?: string
   modelType?: ModelType | string
   projectCode?: string
@@ -250,7 +265,6 @@ export interface ModelCatalogSourceStatus {
 }
 
 export interface ModelCatalogStatus {
-  enabled: boolean
   autoSyncEnabled: boolean
   zoneId: string
   businessDate: string

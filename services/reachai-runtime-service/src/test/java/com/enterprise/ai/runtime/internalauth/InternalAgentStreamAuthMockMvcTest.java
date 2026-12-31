@@ -15,6 +15,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.LinkedHashMap;
+import com.enterprise.ai.runtime.interaction.a2ui.AgentUiTurn;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -46,7 +47,7 @@ class InternalAgentStreamAuthMockMvcTest {
     void setUp() {
         executionService = mock(RuntimeAgentExecutionService.class);
         InternalServiceAuthProperties properties =
-                new InternalServiceAuthProperties(SECRET, 300, 600, 1000, 1_048_576);
+                new InternalServiceAuthProperties(SECRET, "", 300, 600, 1000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         InternalServiceAuthVerifier verifier =
                 new InternalServiceAuthVerifier(properties, new InMemoryInternalAuthNonceStore());
         RuntimeAgentExecutionInternalController controller =
@@ -81,6 +82,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .header(InternalServiceAuthHeaders.NONCE, headers.get(InternalServiceAuthHeaders.NONCE))
                         .header(InternalServiceAuthHeaders.IDENTITY_SOURCE,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE))
+                        .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID))
                         .header(InternalServiceAuthHeaders.IDENTITY_USER_ID,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID))
                         .header(InternalServiceAuthHeaders.BODY_SHA256,
@@ -102,13 +104,38 @@ class InternalAgentStreamAuthMockMvcTest {
                 .accept(MediaType.TEXT_EVENT_STREAM).content(body);
         headers.forEach(request::header);
         mockMvc.perform(request).andExpect(status().isUnauthorized());
-        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any());
+        verify(executionService, never()).execute(any(), anyBoolean(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void onlySignedEnvelopeNegotiatesAnInteractiveTurn() throws Exception {
+        var captured = new AtomicReference<Map<String, Object>>();
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+            captured.set(inv.getArgument(0));
+            return Map.of("success", true, "answer", "ok");
+        });
+        for (String version : java.util.List.of("0.9", "1.0")) {
+            byte[] body = objectMapper.writeValueAsBytes(Map.of(
+                    "a2uiVersion", version, "identity", Map.of("source", "AGENT", "userId", "viewer"),
+                    "body", Map.of("message", "查询", "agentId", "spaces", "a2uiVersion", "1.0",
+                            AgentUiTurn.KEY, "BASIC_V1", "metadata", Map.of(AgentUiTurn.KEY, "BASIC_V1"))));
+            var request = post(PATH).contentType(MediaType.APPLICATION_JSON).accept(MediaType.TEXT_EVENT_STREAM)
+                    .content(body);
+            sign("AGENT", "viewer", System.currentTimeMillis(), UUID.randomUUID().toString(), body)
+                    .forEach(request::header);
+            var response = mockMvc.perform(request).andExpect(request().asyncStarted()).andReturn();
+            mockMvc.perform(asyncDispatch(response)).andExpect(status().isOk());
+            assertFalse(captured.get().containsKey("a2uiVersion"));
+            assertEquals("1.0".equals(version) ? AgentUiTurn.Capability.BASIC_V1 : null,
+                    captured.get().get(AgentUiTurn.KEY));
+            assertFalse(String.valueOf(captured.get().get("metadata")).contains(AgentUiTurn.KEY));
+        }
     }
 
     @Test
     void signedInternalStreamDeliversTrustedIdentityToExecute() throws Exception {
         AtomicReference<WorkflowExecutionIdentity> captured = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             captured.set(inv.getArgument(4));
             return Map.of("success", true, "answer", "stream-ok", "sessionId", "s1");
         });
@@ -125,6 +152,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .header(InternalServiceAuthHeaders.NONCE, headers.get(InternalServiceAuthHeaders.NONCE))
                         .header(InternalServiceAuthHeaders.IDENTITY_SOURCE,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE))
+                        .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID))
                         .header(InternalServiceAuthHeaders.IDENTITY_USER_ID,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID))
                         .header(InternalServiceAuthHeaders.BODY_SHA256,
@@ -146,7 +174,7 @@ class InternalAgentStreamAuthMockMvcTest {
     void signedInternalStreamPassesControlTimingAfterAuth() throws Exception {
         AtomicReference<TrustedControlTiming> capturedTiming = new AtomicReference<>();
         AtomicReference<Map<String, Object>> capturedBody = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             capturedBody.set(inv.getArgument(0));
             capturedTiming.set(inv.getArgument(5));
             return Map.of("success", true, "answer", "stream-ok", "sessionId", "s1",
@@ -167,6 +195,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .header(InternalServiceAuthHeaders.NONCE, headers.get(InternalServiceAuthHeaders.NONCE))
                         .header(InternalServiceAuthHeaders.IDENTITY_SOURCE,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE))
+                        .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID))
                         .header(InternalServiceAuthHeaders.IDENTITY_USER_ID,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID))
                         .header(InternalServiceAuthHeaders.BODY_SHA256,
@@ -191,7 +220,7 @@ class InternalAgentStreamAuthMockMvcTest {
                 "interactionId", "approval-1",
                 "component", "confirm",
                 "message", "请确认停用班组3");
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenReturn(Map.of(
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenReturn(Map.of(
                 "success", false,
                 "answer", "请确认是否停用班组3",
                 "sessionId", "s-approval",
@@ -212,6 +241,7 @@ class InternalAgentStreamAuthMockMvcTest {
                         .header(InternalServiceAuthHeaders.NONCE, headers.get(InternalServiceAuthHeaders.NONCE))
                         .header(InternalServiceAuthHeaders.IDENTITY_SOURCE,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_SOURCE))
+                        .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, headers.get(InternalServiceAuthHeaders.IDENTITY_TENANT_ID))
                         .header(InternalServiceAuthHeaders.IDENTITY_USER_ID,
                                 headers.get(InternalServiceAuthHeaders.IDENTITY_USER_ID))
                         .header(InternalServiceAuthHeaders.BODY_SHA256,
@@ -252,9 +282,9 @@ class InternalAgentStreamAuthMockMvcTest {
     private Long streamDebugTarget(String source) throws Exception {
         AtomicReference<Long> captured = new AtomicReference<>(-1L);
         AtomicReference<Map<String, Object>> capturedBody = new AtomicReference<>();
-        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
             capturedBody.set(inv.getArgument(0));
-            captured.set(inv.getArgument(7));
+            captured.set(inv.getArgument(6));
             return Map.of("success", true, "answer", "ok", "sessionId", "s1");
         });
         Map<String, Object> runtimeBody = new LinkedHashMap<>();
@@ -275,9 +305,72 @@ class InternalAgentStreamAuthMockMvcTest {
     }
 
     private Map<String, String> sign(String source, String userId, long timestamp, String nonce, byte[] body) {
+        return sign(PATH, source, userId, timestamp, nonce, body);
+    }
+
+    @Test void hostedExecutionRequiresSignedSourceAndKeepsItsEntryGrantOutOfModelInput() throws Exception {
+        String path = "/internal/runtime/agents/execute";
+        String user = "platform-user:7";
+        var grant = new com.enterprise.ai.common.agent.HostedAgentAccess("d".repeat(32), "embed-" + "e".repeat(32),
+                java.time.Instant.now().plusSeconds(600).getEpochSecond(), java.util.List.of("WMS"));
+        byte[] bytes = objectMapper.writeValueAsBytes(Map.of("identity",Map.of("source","HOSTED_APP","userId",user),
+                "body",Map.of("userId",user,"agentId","bot","agentConfigVersionId",20,"entryType","HOSTED_APP",
+                        "message","stock","hostAccess",grant,"sessionId","other","projectCode","hr","roles",java.util.List.of("admin"))));
+        var request = post(path).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign(path, "HOSTED_APP", user, System.currentTimeMillis(), UUID.randomUUID().toString(), bytes).forEach(request::header);
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any())).thenAnswer(inv -> {
+            WorkflowExecutionIdentity identity = inv.getArgument(4);
+            assertEquals(grant, identity.hostAccess());
+            assertTrue(identity.isPersonal());
+            assertFalse(identity.projectTrusted());
+            Map<String,Object> body = inv.getArgument(0);
+            assertEquals(Map.of("userId",user,"agentId","bot","entryType","HOSTED_APP","message","stock","tenantId","default",
+                    "roles",java.util.List.of()),body);
+            return Map.of("success", true);
+        });
+        mockMvc.perform(request).andExpect(status().isOk());
+        var forged = post(path).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign(path,"PERSONAL_APP",user,System.currentTimeMillis(),UUID.randomUUID().toString(),bytes).forEach(forged::header);
+        mockMvc.perform(forged).andExpect(status().isUnauthorized());
+        var stream = post(PATH).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign("HOSTED_APP", user, System.currentTimeMillis(), UUID.randomUUID().toString(), bytes).forEach(stream::header);
+        mockMvc.perform(stream).andExpect(status().isUnauthorized());
+        verify(executionService).execute(any(), anyBoolean(), any(), any(), any());
+    }
+
+    @Test void personalExecutionRequiresSignedSourceAndNeverAcceptsSessionOrRolesFromTheBody() throws Exception {
+        String path = "/internal/runtime/agents/execute";
+        String user = "platform-user:7";
+        byte[] bytes = objectMapper.writeValueAsBytes(Map.of("identity", Map.of("source", "PERSONAL_APP", "userId", user),
+                "body", Map.of("userId", user, "agentId", "bot", "agentConfigVersionId", 20,
+                        "entryType", "PERSONAL_APP", "sessionId", "stale", "message", "orders", "roles", java.util.List.of("root"))));
+        var request = post(path).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign(path, "PERSONAL_APP", user, System.currentTimeMillis(), UUID.randomUUID().toString(), bytes)
+                .forEach(request::header);
+        when(executionService.execute(any(), anyBoolean(), any(), any(), any())).thenAnswer(inv -> {
+            WorkflowExecutionIdentity identity = inv.getArgument(4);
+            assertTrue(identity.isPersonal());
+            assertEquals("bot", identity.personalRootId());
+            assertEquals(20L, identity.personalVersionId());
+            Map<String,Object> body = inv.getArgument(0);
+            assertFalse(body.containsKey("sessionId"));
+            assertEquals(java.util.List.of(), body.get("roles"));
+            return Map.of("success", true);
+        });
+        mockMvc.perform(request).andExpect(status().isOk());
+        var forged = post(path).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign(path, "AGENT", user, System.currentTimeMillis(), UUID.randomUUID().toString(), bytes).forEach(forged::header);
+        mockMvc.perform(forged).andExpect(status().isUnauthorized());
+        var stream = post(PATH).contentType(MediaType.APPLICATION_JSON).content(bytes);
+        sign("PERSONAL_APP", user, System.currentTimeMillis(), UUID.randomUUID().toString(), bytes).forEach(stream::header);
+        mockMvc.perform(stream).andExpect(status().isUnauthorized());
+        verify(executionService).execute(any(), anyBoolean(), any(), any(), any());
+    }
+
+    private Map<String, String> sign(String path, String source, String userId, long timestamp, String nonce, byte[] body) {
         String digest = InternalServiceHmac.bodySha256Hex(body);
         String canonical = InternalServiceHmac.canonical(
-                "POST", PATH, InternalServiceAuthHeaders.CALLER_CONTROL, source, userId,
+                "POST", path, InternalServiceAuthHeaders.CALLER_CONTROL, source, "default", userId,
                 String.valueOf(timestamp), nonce, digest);
         String signature = InternalServiceHmac.sign(SECRET, canonical);
         Map<String, String> headers = new LinkedHashMap<>();
@@ -285,6 +378,7 @@ class InternalAgentStreamAuthMockMvcTest {
         headers.put(InternalServiceAuthHeaders.TIMESTAMP, String.valueOf(timestamp));
         headers.put(InternalServiceAuthHeaders.NONCE, nonce);
         headers.put(InternalServiceAuthHeaders.IDENTITY_SOURCE, source);
+        headers.put(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "default");
         headers.put(InternalServiceAuthHeaders.IDENTITY_USER_ID, userId);
         headers.put(InternalServiceAuthHeaders.BODY_SHA256, digest);
         headers.put(InternalServiceAuthHeaders.SIGNATURE, signature);

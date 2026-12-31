@@ -24,6 +24,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { shots } from './manual-screenshots/shots.mjs'
+import { maskPhoneNumbers } from './manual-screenshots/privacy.mjs'
 
 const args = process.argv.slice(2)
 if (args.includes('--list')) {
@@ -87,6 +88,7 @@ try {
         clip = Object.keys(rest).length ? rest : null
       }
       await target.waitForTimeout(400)
+      await maskPhoneNumbers(target)
       if (clip && typeof clip.screenshot === 'function') await clip.screenshot({ path: pngFile })
       else await target.screenshot({ path: pngFile, ...(clip || {}) })
       const file = toWebp(pngFile, shot.name)
@@ -94,7 +96,7 @@ try {
     } catch (error) {
       failed.push(shot.name)
       console.error(`✗ ${shot.name}: ${error.message.split('\n')[0]}`)
-      await page.screenshot({ path: path.join(tmpDir, `${shot.name}.failed.png`) }).catch(() => {})
+      await maskPhoneNumbers(page).then(() => page.screenshot({ path: path.join(tmpDir, `${shot.name}.failed.png`) })).catch(() => {})
     } finally {
       await context.close()
     }

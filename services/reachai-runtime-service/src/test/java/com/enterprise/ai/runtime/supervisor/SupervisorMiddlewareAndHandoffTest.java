@@ -27,7 +27,6 @@ import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.ToolCallParam;
 import org.junit.jupiter.api.Test;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,12 +145,12 @@ class SupervisorMiddlewareAndHandoffTest {
         RuntimeAgentView caller = new RuntimeAgentView(
                 "ag_triage", 10L, "orders", "triage_bot", "Triage Bot",
                 null, "PROJECT", null, true,
-                5L, 5L, 1, "ACTIVE", "SUPERVISOR", 0, null, null, null, null, null, null, null);
+                5L, 5L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
 
         RuntimeAgentView sameProjSpecialist = new RuntimeAgentView(
                 "ag_refund", 10L, "orders", "sdk-10-refund_specialist", "Refund Specialist",
                 "Processes refund eligibility", "PROJECT", null, true,
-                6L, 6L, 1, "ACTIVE", "SUPERVISOR", 0, null, null, null,
+                6L, 6L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null,
                 "SDK", "refund_specialist", 1L, "abc");
         when(identityQuery.findSameProjectTarget("orders", 10L, "ag_refund"))
                 .thenReturn(Optional.of(sameProjSpecialist));
@@ -159,7 +158,7 @@ class SupervisorMiddlewareAndHandoffTest {
         RuntimeAgentView otherProjAgent = new RuntimeAgentView(
                 "ag_hr", 99L, "hr", "hr_specialist", "HR Specialist",
                 null, "PROJECT", null, true,
-                7L, 7L, 1, "ACTIVE", "SUPERVISOR", 0, null, null, null, null, null, null, null);
+                7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
         when(identityQuery.findSameProjectTarget("orders", 10L, "ag_hr"))
                 .thenReturn(Optional.of(otherProjAgent));
         when(identityQuery.findSameProjectTarget("orders", 10L, "ag_triage"))
@@ -175,6 +174,16 @@ class SupervisorMiddlewareAndHandoffTest {
         assertEquals(1, targets.size());
         assertEquals("handoff_to_refund_specialist", targets.get(0).toolName());
         assertEquals("ag_refund", targets.get(0).agentId());
+
+        var declarative = config.toBuilder().configJson("""
+                {"handoffAgents":[{"agentCode":"ag_refund","description":"Refund"}]}
+                """).build();
+        assertEquals("ag_refund", service.resolveTargets(caller, declarative, Map.of()).get(0).agentId());
+        var retired = config.toBuilder().configJson("""
+                {"handoffAgents":[{"agentId":"ag_refund"},{"keySlug":"ag_refund"},
+                    {"agentCode":"ag_refund","agentId":"other"}]}
+                """).build();
+        assertTrue(service.resolveTargets(caller, retired, Map.of()).isEmpty());
 
         // Cycle exclusion: when ag_refund is already in __agentHandoffChain, it is excluded
         var cycleFiltered = service.resolveTargets(caller, config,
@@ -196,11 +205,9 @@ class SupervisorMiddlewareAndHandoffTest {
         RuntimeAgentView rootView = new RuntimeAgentView(
                 "ag_root", 10L, "orders", "root_bot", "Root Supervisor",
                 null, "PROJECT", null, true, 1L, 1L, 1, "ACTIVE", "AGENTSCOPE", 0, null, null, null, null, null, null, null);
-        List<String> specialistRefs = new ArrayList<>();
         for (int i = 1; i <= 7; i++) {
             String specId = "ag_spec_" + i;
             String slug = "spec_" + i;
-            specialistRefs.add(specId);
             RuntimeAgentExecutionView execView = new RuntimeAgentExecutionView(
                     specId, 10L, "orders", slug, "Specialist " + i,
                     "Handles sub-task " + i, "PROJECT", null, true, 100L + i, null, null, "STUDIO");
@@ -249,7 +256,9 @@ class SupervisorMiddlewareAndHandoffTest {
                 RuntimeSessionMemoryService.transientOnly(),
                 mock(SupervisorToolPolicyService.class),
                 traceService,
-                mapper, null, null) {
+                mapper, null, null,
+            new SupervisorMiddlewarePipeline(mapper, null),
+            new SupervisorWorkspaceToolbox(mapper)) {
             @Override
             public SupervisorResult execute(SupervisorRequest childReq) {
                 executedChildCount.incrementAndGet();
@@ -270,7 +279,8 @@ class SupervisorMiddlewareAndHandoffTest {
         SupervisorRequest rootReq = new SupervisorRequest(
                 rootView, rootCfg, List.of(),
                 Map.of("message", "orchestrate order tasks", "sessionId", "sess_real_customer_01"),
-                null, null, null, identity, List.of(), null, List.of(), List.of());
+                null, null, null, identity, List.of(), null, List.of(), List.of(),
+                null, null, null, null);
         SupervisorRunState rootState = new SupervisorRunState(stubAdapter, rootReq, null, List.of(), null, new SupervisorDeadline(30_000));
         assertEquals(7, rootState.handoffTargets.size());
 
@@ -308,7 +318,6 @@ class SupervisorMiddlewareAndHandoffTest {
         assertTrue(String.valueOf(SupervisorPromptSupport.toolOutputText(seventhBlock)).contains("AGENT_HANDOFF_BUDGET_EXCEEDED"));
         assertEquals(6, executedChildCount.get(), "7th handoff must not invoke child Supervisor adapter");
 
-        // Part 2: New turn where specialist workflow returns RUNTIME_WORKFLOW_INTERACTION_WAITING
         SupervisorRunState waitingTurnState = new SupervisorRunState(stubAdapter, rootReq, null, List.of(), null, new SupervisorDeadline(30_000));
         Map<String, Object> expectedUi = Map.of(
                 "type", "COLLECT_INPUT",

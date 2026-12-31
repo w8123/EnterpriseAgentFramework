@@ -78,6 +78,7 @@ describe('ProjectCodeAgentNotice', () => {
     start()
     await flushPromises()
     expect(view!.text()).toContain('代码 Agent「after-sales」登记受阻：缺少模型别名 customer-service 授权')
+    expect(view!.text()).toContain('代码定义的 Agent / Workflow')
     const grantBtn = view!.findAll('button').find(btn => btn.text().includes('立即授权模型别名'))!
     const detailBtn = view!.findAll('button').find(btn => btn.text().includes('查看接入详情'))!
     await grantBtn.trigger('click')

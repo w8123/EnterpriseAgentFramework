@@ -3,7 +3,6 @@ package com.enterprise.ai.capability.catalog.businessmethod;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.LinkedHashMap;
 
 /** The sole adapter from owner facts to the HTTP invocation protocol's technical definition. */
 public final class BusinessMethodInvocationProjection {
@@ -36,9 +35,7 @@ public final class BusinessMethodInvocationProjection {
         projection.setCreateTime(asset.getCreatedAt());
         projection.setUpdateTime(asset.getUpdatedAt());
         try {
-            var metadata = new LinkedHashMap<String, Object>(declaration.metadata());
-            metadata.put("sideEffect", declaration.sideEffect());
-            projection.setCapabilityMetadataJson(JSON.writeValueAsString(metadata));
+            projection.setCapabilityMetadataJson(JSON.writeValueAsString(declaration.metadata()));
             projection.setParametersJson(JSON.writeValueAsString(declaration.parameters()));
         } catch (Exception invalid) {
             throw new IllegalStateException("业务方法接纳声明无法生成调用定义", invalid);

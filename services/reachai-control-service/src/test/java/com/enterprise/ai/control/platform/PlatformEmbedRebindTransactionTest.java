@@ -51,6 +51,30 @@ class PlatformEmbedRebindTransactionTest {
         mvc.perform(get(path).header("Authorization", fixture.authorization)).andExpect(status().isOk());
     }
     @Test
+    void pendingFiltersTheReboundPageBeforeLimitAndAllowsNavigationToOtherPages() throws Exception {
+        var fixture = fixture(false);
+        String insert = """
+                INSERT INTO control_page_action_event(id,request_id,session_id,tenant_id,app_id,agent_id,
+                  command_type,action_key,target_page_instance_id,target_page_key,args_json,status)
+                VALUES (?,?,'embed-1','default','erp','agent',?,?,?,?,?,'REQUESTED')
+                """;
+        for (int i = 2; i <= 12; i++) {
+            fixture.jdbc.update(insert, i, "old-" + i, "ACTION", "orders.open", "page-1", "orders.audit",
+                    "{\"private\":\"previous-page\"}");
+        }
+        assertEquals(200, fixture.controller.rebindPageBridge("embed-1", fixture.authorization, request()).getStatusCode().value());
+        fixture.jdbc.update(insert, 13, "wrong-page", "ACTION", "orders.open", "page-2", "orders.list", "{}");
+        fixture.jdbc.update(insert, 14, "fake-nav", "NAVIGATE", "orders.open", "page-2", "orders.list", "{}");
+        fixture.jdbc.update(insert, 15, "current", "ACTION", "orders.open", "page-2", "orders.audit", "{}");
+        fixture.jdbc.update(insert, 16, "next", "NAVIGATE", PlatformPageBridgeCommandService.NAVIGATE_ACTION,
+                "page-2", "orders.detail", "{}");
+        var pending = fixture.controller.listPendingPageActions("embed-1", fixture.authorization, 2).getBody().getData();
+        assertEquals(List.of("current", "next"), pending.stream().map(row -> row.requestId()).toList());
+        assertEquals("orders.detail", pending.get(1).metadata().get("pageKey"));
+        assertEquals("page-2", pending.get(1).target().get("pageInstanceId"));
+    }
+
+    @Test
     void pageAndNavigationCommitTogetherAndRollbackTogetherOnEventWriteFailure() throws Exception {
         var success = fixture(false);
         assertEquals(200, success.controller.rebindPageBridge("embed-1", success.authorization,
@@ -214,7 +238,7 @@ class PlatformEmbedRebindTransactionTest {
     void documentNavigationExpiryBlocksFirstRebindButNotAnAlreadyCompletedIdenticalRetry() throws Exception {
         var expired = fixture(false);
         expired.jdbc.update("UPDATE control_page_action_event SET args_json=?, requested_at=? WHERE id=1",
-                "{\"documentNavigation\":true}", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(121)));
+                "{\"documentNavigation\":true}", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1)));
         assertEquals(400, expired.controller.rebindPageBridge("embed-1", expired.authorization, request()).getStatusCode().value());
         assertEquals("page-1", expired.jdbc.queryForObject("SELECT page_instance_id FROM control_embed_session WHERE id=1", String.class));
         expired.jdbc.update("UPDATE control_page_action_event SET requested_at=NULL WHERE id=1");
@@ -222,10 +246,10 @@ class PlatformEmbedRebindTransactionTest {
 
         var current = fixture(false);
         current.jdbc.update("UPDATE control_page_action_event SET args_json=?, requested_at=? WHERE id=1",
-                "{\"documentNavigation\":true}", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(30)));
+                "{\"documentNavigation\":true}", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(29)));
         assertEquals(200, current.controller.rebindPageBridge("embed-1", current.authorization, request()).getStatusCode().value());
         current.jdbc.update("UPDATE control_page_action_event SET requested_at=? WHERE id=1",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(121)));
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1)));
         assertEquals(200, current.controller.rebindPageBridge("embed-1", current.authorization, request()).getStatusCode().value());
         current.jdbc.update("UPDATE control_embed_session SET page_instance_id='another-page' WHERE id=1");
         assertEquals(400, current.controller.rebindPageBridge("embed-1", current.authorization, request()).getStatusCode().value());
@@ -256,7 +280,7 @@ class PlatformEmbedRebindTransactionTest {
                     new DataSourceTransactionManager(fixture.jdbc.getDataSource()));
             var update = pool.submit(() -> tx.execute(status -> {
                 fixture.jdbc.update("UPDATE control_page_action_event SET requested_at=? WHERE id=1",
-                        java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(121)));
+                        java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1)));
                 locked.countDown();
                 try { if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("lock wait timeout"); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IllegalStateException(e); }
@@ -279,7 +303,7 @@ class PlatformEmbedRebindTransactionTest {
         String interactionId = "wfi_0123456789abcdef0123456789abcdef";
         fixture.jdbc.update("UPDATE control_page_action_event SET args_json=?, requested_at=? WHERE id=1",
                 "{\"documentNavigation\":true,\"interactionId\":\"" + interactionId + "\"}",
-                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(5)));
+                java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(29)));
         when(fixture.chatEvents.interactionReady(any(), eq(interactionId))).thenReturn(true);
         // An executing navigation has not rebound the target and cannot resolve a continuation.
         assertNotEquals(200, fixture.controller.navigationInteraction("embed-1", "navigate-1", fixture.authorization).getStatusCode().value());
@@ -296,7 +320,7 @@ class PlatformEmbedRebindTransactionTest {
         assertNotEquals(200, fixture.controller.navigationInteraction("other-session", "navigate-1", fixture.authorization).getStatusCode().value());
         assertNotEquals(200, fixture.controller.navigationInteraction("embed-1", "other-request", fixture.authorization).getStatusCode().value());
         assertNotEquals(200, fixture.controller.navigationInteraction("embed-1", "navigate-1", "Bearer invalid").getStatusCode().value());
-        fixture.jdbc.update("UPDATE control_page_action_event SET requested_at=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(121)));
+        fixture.jdbc.update("UPDATE control_page_action_event SET requested_at=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1)));
         assertNotEquals(200, fixture.controller.navigationInteraction("embed-1", "navigate-1", fixture.authorization).getStatusCode().value());
         fixture.jdbc.update("UPDATE control_page_action_event SET requested_at=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(5)));
         fixture.jdbc.update("UPDATE control_page_action_event SET tenant_id='other' WHERE id=1");
@@ -316,7 +340,7 @@ class PlatformEmbedRebindTransactionTest {
         String sourceAuthorization = sourceAuthorization();
         String args = "{\"documentNavigation\":true,\"interactionId\":\"" + interactionId + "\"}";
         f.jdbc.update("UPDATE control_page_action_event SET status='USER_CANCELLED',args_json=?,requested_at=?,result_json=? WHERE id=1",
-                args, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(5)), "{\"data\":{\"ready\":false}}");
+                args, java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(29)), "{\"data\":{\"ready\":false}}");
         when(f.chatEvents.interactionReady(any(), eq(interactionId))).thenReturn(true);
         var ok = f.controller.cancelledNavigationInteraction("embed-1", "navigate-1", sourceAuthorization);
         assertEquals(200, ok.getStatusCode().value());
@@ -334,7 +358,7 @@ class PlatformEmbedRebindTransactionTest {
         assertEquals(400, f.controller.cancelledNavigationInteraction("embed-1", "navigate-1", sourceAuthorization).getStatusCode().value());
         f.jdbc.update("UPDATE control_page_action_event SET tenant_id='default',status='SUCCESS' WHERE id=1");
         assertEquals(400, f.controller.cancelledNavigationInteraction("embed-1", "navigate-1", sourceAuthorization).getStatusCode().value());
-        f.jdbc.update("UPDATE control_page_action_event SET status='USER_CANCELLED',requested_at=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(121)));
+        f.jdbc.update("UPDATE control_page_action_event SET status='USER_CANCELLED',requested_at=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusMinutes(30).minusSeconds(1)));
         assertEquals(400, f.controller.cancelledNavigationInteraction("embed-1", "navigate-1", sourceAuthorization).getStatusCode().value());
         f.jdbc.update("UPDATE control_page_action_event SET requested_at=?,args_json=? WHERE id=1", java.sql.Timestamp.valueOf(java.time.LocalDateTime.now().minusSeconds(5)), "{\"interactionId\":\"" + interactionId + "\"}");
         assertEquals(400, f.controller.cancelledNavigationInteraction("embed-1", "navigate-1", sourceAuthorization).getStatusCode().value());
@@ -541,6 +565,7 @@ class PlatformEmbedRebindTransactionTest {
                 mock(CapabilityProxyClient.class), mock(RuntimeProxyClient.class),
                 mock(RuntimeTrustedAgentExecutionGateway.class), mock(PlatformEmbedStreamRelay.class),
                 sql.getMapper(PlatformPageActionEventMapper.class));
+        PlatformEmbedPublicControllerTest.bindActiveEmployee(target);
         var manager = new DataSourceTransactionManager(source);
         var proxy = new ProxyFactory(target);
         proxy.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));

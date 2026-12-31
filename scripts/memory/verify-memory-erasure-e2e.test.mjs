@@ -28,11 +28,12 @@ function jsonResponse(status, value) {
 }
 
 function manualEvidence() {
-  return MANUAL_DOMAINS.map((domainCode, index) => ({
+  const domains = MANUAL_DOMAINS.map((domainCode, index) => ({
     domainCode,
     resultCode: index === 0 ? 'ERASED' : 'NOT_APPLICABLE',
     evidenceReference: `change:approved:${index + 1}`,
   }))
+  return { schema: 'reachai-memory-erasure-manual-evidence-v1', domains }
 }
 
 function snapshot(status, {
@@ -172,7 +173,7 @@ test('execution rejects a non-synthetic owner before the first request', async (
 test('execution rejects placeholder evidence before the first request', async () => {
   let requests = 0
   const evidence = manualEvidence()
-  evidence[0].evidenceReference = 'REPLACE_WITH_APPROVED_EVIDENCE'
+  evidence.domains[0].evidenceReference = 'REPLACE_WITH_APPROVED_EVIDENCE'
   await assert.rejects(() => runMemoryErasureE2e(executionOptions({
     attestAck: ATTEST_ACK,
     manualEvidence: evidence,
@@ -184,16 +185,21 @@ test('execution rejects placeholder evidence before the first request', async ()
   assert.equal(requests, 0)
 })
 
-test('manual evidence objects require the versioned schema', async () => {
+test('manual evidence rejects arrays, wrong versions, and duplicate domains before requests', async () => {
   let requests = 0
-  await assert.rejects(() => runMemoryErasureE2e(executionOptions({
-    attestAck: ATTEST_ACK,
-    manualEvidence: { domains: manualEvidence() },
-    fetchImpl: async () => {
-      requests++
-      throw new Error('must not be called')
-    },
-  })), /schema is invalid/)
+  const { schema, domains } = manualEvidence()
+  for (const [input, expected] of [
+    [domains, /schema is invalid/],
+    [{ domains }, /schema is invalid/],
+    [{ schema: 'wrong', domains }, /schema is invalid/],
+    [{ schema, domains: [domains[0], ...domains.slice(0, -1)] }, /duplicate domain/],
+  ]) {
+    await assert.rejects(() => runMemoryErasureE2e(executionOptions({
+      attestAck: ATTEST_ACK,
+      manualEvidence: input,
+      fetchImpl: async () => { requests++; throw new Error('must not be called') },
+    })), expected)
+  }
   assert.equal(requests, 0)
 })
 

@@ -1,0 +1,40 @@
+@mixin results {
+  .result-section {
+    margin-bottom: 12px;
+
+    pre {
+      padding: 8px;
+      border-radius: 4px;
+      background: var(--surface-glass-selected);
+      font-size: 12px;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  }
+
+  .runtime-insights {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+  }
+
+  .runtime-insight {
+    padding: 10px;
+    border: 1px solid var(--border-glass-edge);
+    border-radius: 8px;
+    background: var(--surface-glass-inset);
+
+    span {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--el-text-color-secondary);
+      font-size: 12px;
+    }
+
+    strong {
+      color: var(--el-text-color-primary);
+      word-break: break-word;
+    }
+  }
+}

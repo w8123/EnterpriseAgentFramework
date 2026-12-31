@@ -6,7 +6,6 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.Arrays;
@@ -64,21 +63,6 @@ class ReachCapabilityAnnotationTest {
         }
     }
 
-    static class FieldProbe {
-        @ReachOutput
-        String out;
-    }
-
-    @Test
-    void reachOutputIsRuntimeFieldAnnotation() {
-        Retention retention = ReachOutput.class.getAnnotation(Retention.class);
-        Target target = ReachOutput.class.getAnnotation(Target.class);
-
-        assertEquals(RetentionPolicy.RUNTIME, retention.value());
-        assertEquals(1, target.value().length);
-        assertEquals(ElementType.FIELD, target.value()[0]);
-    }
-
     @Test
     void reachCapabilityDefaultsRemainStable() throws Exception {
         ReachCapability capability = DefaultsApi.class
@@ -98,7 +82,7 @@ class ReachCapabilityAnnotationTest {
     }
 
     @Test
-    void reachParamAndReachOutputDefaultsRemainStable() throws Exception {
+    void reachParamDefaultsRemainStable() throws Exception {
         Parameter parameter = DefaultsApi.class
                 .getDeclaredMethod("probe", String.class)
                 .getParameters()[0];
@@ -111,12 +95,5 @@ class ReachCapabilityAnnotationTest {
         assertEquals("", reachParam.dictType());
         assertFalse(reachParam.required());
         assertFalse(reachParam.sensitive());
-
-        Field field = FieldProbe.class.getDeclaredField("out");
-        ReachOutput output = field.getAnnotation(ReachOutput.class);
-
-        assertEquals("", output.description());
-        assertEquals("", output.example());
-        assertFalse(output.sensitive());
     }
 }

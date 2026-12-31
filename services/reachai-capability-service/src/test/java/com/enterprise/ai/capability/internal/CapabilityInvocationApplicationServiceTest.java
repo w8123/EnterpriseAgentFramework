@@ -43,6 +43,29 @@ class CapabilityInvocationApplicationServiceTest {
     }
 
     @Test
+    void absentOrConflictingInvokerStatusCannotProduceAReceipt() {
+        var resolver = mock(CapabilityInvocationAssetResolver.class);
+        var asset = asset("CATALOG_HTTP", true);
+        when(resolver.require("orders:queryOrder")).thenReturn(asset);
+        var invoker = mock(CapabilityInvoker.class);
+        when(invoker.supports(asset)).thenReturn(true);
+        when(invoker.invoke(any(), any())).thenReturn(null)
+                .thenReturn(Map.of("data", "no confirmation"))
+                .thenReturn(Map.of("success", false, "status", "SUCCEEDED"))
+                .thenReturn(Map.of("success", true, "result", "not business data"));
+        var service = service(resolver, invoker);
+        for (int i = 0; i < 3; i++) {
+            var response = service.invoke(request("missing-" + i, null));
+            assertEquals(CapabilityInvocationFailureCategory.RESPONSE_INVALID, response.failureCategory());
+            assertEquals(false, response.retryable());
+            assertEquals(false, response.success());
+        }
+        var empty = service.invoke(request("empty", null));
+        assertEquals(true, empty.success());
+        org.junit.jupiter.api.Assertions.assertNull(empty.data());
+    }
+
+    @Test
     void classifiesBusinessFailureAndExpiredDeadlineWithoutInvokingTransport() {
         CapabilityInvocationAssetResolver resolver = mock(CapabilityInvocationAssetResolver.class);
         CapabilityInvocationAsset asset = asset("CATALOG_HTTP", true);
@@ -113,7 +136,8 @@ class CapabilityInvocationApplicationServiceTest {
         CapabilityInvoker invoker = mock(CapabilityInvoker.class);
         when(invoker.supports(asset)).thenReturn(true);
         when(invoker.invoke(any(), any()))
-                .thenThrow(new IllegalStateException("Capability invocation deadline has expired"));
+                .thenThrow(new CapabilityInvocationPolicyException("CAPABILITY_DEADLINE_EXCEEDED",
+                        CapabilityInvocationFailureCategory.TIMEOUT, "请求已超时"));
 
         CapabilityInvocationResponse response = service(resolver, invoker)
                 .invoke(request("inv-deadline-race", System.currentTimeMillis() + 30_000));
@@ -122,6 +146,31 @@ class CapabilityInvocationApplicationServiceTest {
         assertEquals(CapabilityInvocationFailureCategory.TIMEOUT, response.failureCategory());
         assertEquals(false, response.retryable());
         assertEquals("CAPABILITY_DEADLINE_EXCEEDED", response.code());
+    }
+
+    @Test
+    void onlyTypedCausesCanTriggerTransportRetryAndRawErrorsArePrivate() {
+        var resolver = mock(CapabilityInvocationAssetResolver.class);
+        var asset = asset("CATALOG_HTTP", true);
+        when(resolver.require(asset.qualifiedName())).thenReturn(asset);
+        var invoker = mock(CapabilityInvoker.class);
+        when(invoker.supports(asset)).thenReturn(true);
+        String raw = "deadline timeout connect identity password=internal-value";
+        when(invoker.invoke(any(), any())).thenThrow(new RuntimeException(raw),
+                new IllegalStateException(raw), new RuntimeException(new java.net.SocketTimeoutException(raw)));
+        var service = service(resolver, invoker);
+        var unknown = service.invoke(request("inv-untyped", null));
+        assertEquals(CapabilityInvocationFailureCategory.INTERNAL, unknown.failureCategory());
+        assertEquals(false, unknown.retryable());
+        var state = service.invoke(request("inv-state", null));
+        assertEquals(CapabilityInvocationFailureCategory.CONFIGURATION_INVALID, state.failureCategory());
+        assertEquals(false, state.retryable());
+        var timedOut = service.invoke(request("inv-network", null));
+        assertEquals(CapabilityInvocationFailureCategory.TIMEOUT, timedOut.failureCategory());
+        assertEquals(true, timedOut.retryable());
+        for (var result : List.of(unknown, state, timedOut)) {
+            assertEquals(false, result.message().contains("internal-value"));
+        }
     }
 
     private CapabilityInvocationApplicationService service(CapabilityInvocationAssetResolver resolver,

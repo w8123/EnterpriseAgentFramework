@@ -22,6 +22,31 @@ class McpPlatformWorkflowRollbackServiceTest {
     private final PlatformAiConnectionService.ConnectionIdentity actor = new PlatformAiConnectionService.ConnectionIdentity(19L, "CODEX",
             new PlatformAuthenticatedSession(new PlatformPrincipal(42L, "dev", "开发"), "session", null, List.of(), List.of(), List.of()));
 
+    @Test void rollbackRequiresReadAndRollbackEvenWhenPublishIsGranted() {
+        for (String name : List.of("reachai_workflow_request_rollback", "reachai_workflow_execute_approved_rollback")) {
+            var tool = McpPlatformWorkflowAgentTools.TOOLS.stream().filter(t -> name.equals(t.name())).findFirst().orElseThrow();
+            assertEquals(PlatformPermissions.WORKFLOW_ROLLBACK, tool.permission());
+            assertTrue(McpPlatformPermissionPolicy.allowed(withPermissions("workflow:read", "workflow:rollback"), tool));
+            assertFalse(McpPlatformPermissionPolicy.allowed(withPermissions("workflow:read", "workflow:publish"), tool));
+            assertFalse(McpPlatformPermissionPolicy.allowed(withPermissions("workflow:rollback"), tool));
+        }
+    }
+
+    private PlatformAiConnectionService.ConnectionIdentity withPermissions(String... permissions) {
+        return new PlatformAiConnectionService.ConnectionIdentity(19L, "CODEX", new PlatformAuthenticatedSession(
+                actor.session().user(), "session", null, List.of(), List.of(permissions), List.of()));
+    }
+
+    @Test void conflictingWorkingCopyIdsCannotBeApproved() {
+        for (String field : List.of("id", "workflowId")) {
+            var copy = new HashMap<>(Map.of("id", "wf-1", "workflowId", "wf-1", "revision", REV));
+            copy.put(field, "wf-other");
+            doReturn(ResponseEntity.ok(copy)).when(reads).getWorkflowWorkingCopy(actor.session(), "wf-1");
+            assertEquals(409, service.request(actor, "wf-1", 8L, REV, INVOCATION).getStatusCode().value());
+        }
+        verifyNoInteractions(approvals, rollbacks);
+    }
+
     @Test void requestFreezesTargetGraphLiveVersionAndRevisionWithoutRollingBack() {
         arrangeState(REV, 9L, "{\"nodes\":[1]}");
         service.request(actor, "wf-1", 8L, REV, INVOCATION);
@@ -75,11 +100,11 @@ class McpPlatformWorkflowRollbackServiceTest {
     }
 
     private void arrangeState(String revision, long activeId, String targetGraph) {
-        doReturn(ResponseEntity.ok(Map.of("id", "wf-1", "name", "订单查询", "projectId", 7, "projectCode", "orders", "revision", revision)))
+        doReturn(ResponseEntity.ok(Map.of("id", "wf-1", "workflowId", "wf-1", "name", "订单查询", "projectId", 7, "projectCode", "orders", "revision", revision)))
                 .when(reads).getWorkflowWorkingCopy(actor.session(), "wf-1");
         doReturn(ResponseEntity.ok(List.of(
                 Map.of("id", activeId, "workflowId", "wf-1", "version", "v3", "status", "ACTIVE", "graphSpecSnapshotJson", "{}"),
-                Map.of("id", 8, "workflowId", "wf-1", "version", "v2", "status", "ARCHIVED", "graphSpecSnapshotJson", targetGraph))))
+                Map.of("id", 8, "workflowId", "wf-1", "version", "v2", "status", "RETIRED", "graphSpecSnapshotJson", targetGraph))))
                 .when(reads).listWorkflowVersions(actor.session(), "wf-1");
     }
 }

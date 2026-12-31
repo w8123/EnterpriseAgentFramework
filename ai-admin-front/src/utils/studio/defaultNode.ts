@@ -1,4 +1,4 @@
-import type { AgentForm } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import type { CanvasNode, CanvasNodeKind } from '@/types/studio'
 import {
   canvasKindValue,
@@ -31,7 +31,7 @@ import {
 } from './defaults'
 import { classifierOutputPorts, defaultPorts, interactionOutputPorts, userInputOutputPorts } from './ports'
 
-export function createDefaultNodeData(kind: CanvasNodeKind, label: string, base?: AgentForm): CanvasNode['data'] {
+export function createDefaultNodeData(kind: CanvasNodeKind, label: string, base?: WorkflowCanvasSource): CanvasNode['data'] {
   kind = canvasKindValue(kind)
   const common = {
     label,
@@ -83,7 +83,7 @@ export function createDefaultNodeData(kind: CanvasNodeKind, label: string, base?
   if (kind === 'http') return { ...common, httpConfig: defaultHttpConfig() }
   if (kind === 'parameter') return { ...common, parameterConfig: defaultParameterConfig() }
   if (kind === 'condition') return { ...common, conditionConfig: defaultConditionConfig() }
-  if (kind === 'answer') return { ...common, answerConfig: defaultAnswerConfig(), template: '{{ lastOutput }}', writeToAnswer: true }
+  if (kind === 'answer') return { ...common, answerConfig: defaultAnswerConfig() }
   if (kind === 'code') return { ...common, codeConfig: defaultCodeConfig() }
   if (kind === 'classifier') {
     const classifierConfig = defaultClassifierConfig()
@@ -102,6 +102,6 @@ export function createDefaultNodeData(kind: CanvasNodeKind, label: string, base?
   if (kind === 'mcp') return { ...common, mcpConfig: defaultMcpConfig() }
   if (kind === 'skill') return { ...common, skillConfig: defaultSkillConfig() }
   if (kind === 'variable') return { ...common, assignments: { value: 'lastOutput' } }
-  if (kind === 'template') return { ...common, template: '{{ lastOutput }}', writeToAnswer: true }
+  if (kind === 'template') return { ...common, template: '{{ lastOutput }}' }
   return { ...common }
 }

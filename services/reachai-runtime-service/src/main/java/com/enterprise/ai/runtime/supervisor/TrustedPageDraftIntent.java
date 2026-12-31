@@ -76,11 +76,16 @@ final class TrustedPageDraftIntent {
                 return false;
             literals.remove(key);
         }
-        return valuesAppearInMessage(message,literals,labels);
+        return valuesAppearInMessage(message, literals, labels, true);
     }
 
     /** Require each exact value next to its approved schema label; ambiguous text fails closed. */
     static boolean valuesAppearInMessage(String message, Map<String, Object> args, Map<String, String> approvedLabels) {
+        return valuesAppearInMessage(message, args, approvedLabels, false);
+    }
+
+    private static boolean valuesAppearInMessage(String message, Map<String, Object> args,
+                                                 Map<String, String> approvedLabels, boolean reviewedRead) {
         if (!StringUtils.hasText(message) || args == null || approvedLabels == null) return false;
         try {
             for (var entry : args.entrySet()) {
@@ -95,12 +100,24 @@ final class TrustedPageDraftIntent {
                 String pattern = Pattern.quote(label)
                         + "(?:\\s*(?:修改为|更新为|设置为|填写为|改成|改为|为|是|[:：=])\\s*|\\s*)"
                         + "[\"“']?" + Pattern.quote(literal) + "[\"”']?(?=$|[\\s,，;；。.!！?？])";
-                if (!Pattern.compile(pattern).matcher(message).find()) return false;
+                if (Pattern.compile(pattern).matcher(message).find()) continue;
+                // A closing quote can delimit a read filter immediately before the verb in Chinese.
+                // This does not apply to filling a draft or to an unquoted substring.
+                if (!reviewedRead || !quotedReadFilter(message, label, literal)) return false;
             }
             return true;
         } catch (Exception invalid) {
             return false;
         }
+    }
+
+    private static boolean quotedReadFilter(String message, String label, String literal) {
+        if (NO_ACTION.matcher(message).find() || message.matches("(?s).*(不按|排除|除了|不是|不含|不选|不看|除外|以外|或者|而非).*")
+                || literal.matches("(?s).*[“”‘’\"'\\r\\n].*")) return false;
+        String value = Pattern.quote(literal);
+        String paired = "(?:“" + value + "”|‘" + value + "’|\"" + value + "\"|'" + value + "')";
+        return Pattern.compile(Pattern.quote(label) + "\\s*(?:为|是|[:：=])?\\s*" + paired
+                + "(?:进行)?筛选(?:列表)?(?=$|[\\s,，;；。.!！?？])").matcher(message).find();
     }
 
     /** Only report literal labels of explicitly structured remaining items; never retain values. */

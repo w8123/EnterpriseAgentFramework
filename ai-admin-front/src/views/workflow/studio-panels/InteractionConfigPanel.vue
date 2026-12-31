@@ -35,7 +35,7 @@
         </el-form-item>
         <el-form-item v-if="binding.sourceKind === 'TOOL'" label="选择业务方法">
           <el-select
-            v-model="binding.ref"
+            :model-value="binding.assetId"
             filterable
             clearable
             :teleported="false"
@@ -48,7 +48,7 @@
               v-for="item in toolOptions"
               :key="item.assetId"
               :label="assetLabel(item)"
-              :value="item.qualifiedName"
+              :value="item.assetId"
             />
           </el-select>
         </el-form-item>
@@ -65,26 +65,12 @@
       <div v-if="binding.sourceKind === 'TOOL'" class="interaction-inline-option">
         <div>
           <strong>调用节点</strong>
-          <span>{{ binding.autoCreateCallNode ? '已开启自动创建/同步' : '未自动创建调用节点' }}</span>
+          <span>{{ binding.autoCreateCallNode ? '生成字段时新建调用节点' : '未自动创建调用节点' }}</span>
         </div>
         <el-switch
           v-model="binding.autoCreateCallNode"
-          active-text="自动创建/同步"
+          active-text="自动创建调用节点"
           @change="handleAutoCreateCallNodeChange"
-        />
-      </div>
-      <div v-if="binding.sourceKind === 'TOOL'" class="interaction-inline-option">
-        <div>
-          <strong>展示节点</strong>
-          <span>{{
-            binding.autoCreateDisplayNode ? '已开启自动创建工具结果展示' : '仅创建调用节点，展示可手动调整'
-          }}</span>
-        </div>
-        <el-switch
-          v-model="binding.autoCreateDisplayNode"
-          :disabled="!binding.autoCreateCallNode"
-          active-text="自动创建展示节点"
-          @change="handleAutoCreateDisplayNodeChange"
         />
       </div>
     </section>
@@ -119,7 +105,7 @@
           source="backdrop"
         />
         <el-form-item label="渲染组件">
-          <el-select v-model="config.component" :teleported="false">
+          <el-select v-model="config.component" :teleported="false" @change="clearResultView">
             <el-option
               v-for="item in availableComponentOptions"
               :key="item.value"
@@ -135,6 +121,40 @@
             <el-option label="仅文字" value="text_only" />
           </el-select>
         </el-form-item>
+        <template v-if="config.interactionType === 'PRESENT_OUTPUT' && config.component === 'TABLE' && presentationMode !== 'text_only'">
+          <el-form-item label="默认视图">
+            <el-select v-model="viewType" :teleported="false" :disabled="!!jsonErrors.renderSchema">
+              <el-option label="表格" value="table" />
+              <el-option label="柱状图" value="bar" />
+              <el-option label="折线图" value="line" />
+              <el-option label="单据" value="document" />
+              <el-option label="宿主业务组件" value="component" />
+            </el-select>
+          </el-form-item>
+          <template v-if="viewType === 'bar' || viewType === 'line'">
+            <el-form-item v-for="item in axisFields" :key="item.key" :label="item.label">
+              <el-select
+                :model-value="viewConfig[item.key]"
+                :teleported="false"
+                :disabled="!!jsonErrors.renderSchema"
+                @change="setViewField(item.key, $event)"
+              >
+                <el-option v-for="(name, index) in columnNames" :key="index" :label="name" :value="index" />
+              </el-select>
+            </el-form-item>
+            <p class="interaction-span-2 interaction-view-hint">按展示列的顺序选择。数值列应使用同一单位，折线图按原始顺序连接。数据不适合绘图时显示表格。</p>
+          </template>
+          <template v-if="viewType === 'component'">
+            <el-form-item label="组件标识">
+              <el-input :model-value="String(viewConfig.key || '')" :disabled="!!jsonErrors.renderSchema"
+                placeholder="如 team.capacity" maxlength="80" @input="setViewField('key', $event.trim())" />
+            </el-form-item>
+            <p class="interaction-span-2 interaction-view-hint">仅使用当前宿主注册的只读组件。未注册时显示表格。</p>
+          </template>
+          <p v-if="viewType !== 'table' && !validView" role="alert" class="interaction-span-2 interaction-json-error">
+            {{ viewType === 'component' ? '请填写以点分隔的组件标识，例如 team.capacity' : '请选择两个不同的有效展示列' }}
+          </p>
+        </template>
         <el-form-item v-if="config.component === 'CUSTOM'" label="Renderer Key">
           <el-input v-model="customRendererKey" placeholder="enterprise.team.detail" />
         </el-form-item>
@@ -255,7 +275,7 @@
 
           <div class="field-basic-grid">
             <el-form-item label="字段 key">
-              <el-input v-model="field.name" placeholder="teamName" @change="syncFieldKey(field)" />
+              <el-input v-model="field.name" placeholder="teamName" @change="ensureTargetPath(field)" />
             </el-form-item>
             <el-form-item label="展示名">
               <el-input v-model="field.description" placeholder="班组名称" />
@@ -321,7 +341,6 @@
               <el-switch
                 v-model="field.slotFilling.enabled"
                 active-text="智能采集"
-                @change="(value: string | number | boolean) => handleSlotFillingToggle(field, value)"
               />
               <el-select
                 v-if="field.slotFilling.enabled"
@@ -406,7 +425,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox, useFormDisabled } from 'element-plus'
 import type {
   CanvasNodeData,
@@ -423,6 +442,7 @@ import type {
 } from '@/types/studio'
 import type { BusinessMethodInfo } from '@/types/businessMethod'
 import { isAssetInputParameter, type AssetParameter } from '@/types/assetParameter'
+import { resultView } from '@/conversation/renderers/resultView'
 import { interactionOutputPorts } from '@/utils/studio'
 import type { WorkflowGraphNodeTypeDescriptor } from '@/types/agent'
 import { isSelectableBusinessMethod } from '@/views/workflow/businessMethodWorkflow'
@@ -499,8 +519,7 @@ const binding = computed<InteractionBindingConfig>(() => {
 
 const selectedBindingAsset = computed<BusinessMethodInfo | undefined>(() => {
   if (binding.value.sourceKind !== 'TOOL') return undefined
-  return toolOptions.value.find(item => binding.value.assetId
-    ? item.assetId === binding.value.assetId : item.qualifiedName === binding.value.ref)
+  return toolOptions.value.find(item => item.assetId === binding.value.assetId)
 })
 
 const dataSourcesText = ref('')
@@ -550,6 +569,36 @@ const needsFields = computed(() =>
 
 const slotEnabledCount = computed(() => (config.value.fields || []).filter((field) => field.slotFilling?.enabled).length)
 
+const axisFields = [{ key: 'labelIndex', label: '类别或时间列' }, { key: 'valueIndex', label: '数值列' }] as const
+const columnNames = computed(() => {
+  const schema = config.value.renderSchema
+  const nested = schema?.schema as Record<string, unknown> | undefined
+  const declared = nested?.columns ?? schema?.columns
+  return Array.isArray(declared) && declared.length ? declared.slice(0, 6).map((col, index) => {
+    const name = typeof col === 'string' ? col : col?.label ?? col?.title ?? col?.key ?? col?.field ?? col?.name
+    return name ? `${index + 1} · ${name}` : `第 ${index + 1} 列`
+  }) : Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 列`)
+})
+const viewConfig = computed(() => (config.value.renderSchema?.resultView || {}) as Record<string, unknown>)
+const validView = computed(() => resultView(viewConfig.value, columnNames.value.length))
+const viewType = computed({
+  get: () => String(viewConfig.value.type || 'table'),
+  set(type: string) {
+    if (type === 'table') return clearResultView()
+    const previous = validView.value
+    const next = type === 'document' ? { type } : type === 'component' ? { type, key: '' }
+      : previous && (previous.type === 'line' || previous.type === 'bar') ? { ...previous, type }
+        : { type, labelIndex: 0, valueIndex: 1 }
+    config.value.renderSchema = { ...config.value.renderSchema, resultView: next }
+  },
+})
+function clearResultView() {
+  if (config.value.renderSchema) delete config.value.renderSchema.resultView
+}
+function setViewField(key: string, value: string | number) {
+  config.value.renderSchema = { ...config.value.renderSchema, resultView: { ...viewConfig.value, [key]: value } }
+}
+
 const customRendererKey = computed({
   get: () => String(config.value.renderSchema?.rendererKey || ''),
   set: (value: string) => {
@@ -578,6 +627,7 @@ const presentationMode = computed<InteractionPresentationMode>({
   get: () => config.value.presentation?.mode
     || (config.value.interactionType === 'PRESENT_OUTPUT' ? 'card_only' : 'text_and_card'),
   set: (mode) => {
+    if (mode === 'text_only') clearResultView()
     config.value.presentation = { ...(config.value.presentation || {}), mode }
   },
 })
@@ -602,6 +652,7 @@ function selectInteractionType(value: InteractionNodeType) {
     ElMessage.warning('这个交互类型还没开放')
     return
   }
+  if (config.value.interactionType !== value) clearResultView()
   config.value.interactionType = value
   const prevBehavior = { ...(config.value.behavior || {}) }
   if (value === 'PRESENT_OUTPUT') {
@@ -702,6 +753,12 @@ watch(
   { deep: true, immediate: true },
 )
 
+let bindingRevision = 0
+watch([() => props.data, () => props.nodeId, () => props.projectId, selectedBindingAsset], () => {
+  bindingRevision++
+}, { flush: 'sync' })
+onBeforeUnmount(() => { bindingRevision++ })
+
 function handleBindingKindChange() {
   binding.value.assetType = undefined
   binding.value.assetId = undefined
@@ -713,10 +770,9 @@ function handleBindingKindChange() {
   binding.value.apiPath = null
   binding.value.generatedFrom = ''
   binding.value.callNodeId = ''
-  binding.value.displayNodeId = ''
-  if (binding.value.sourceKind === 'NONE') {
-    binding.value.autoCreateDisplayNode = false
-  }
+  delete config.value.qualifiedName
+  if (config.value.dataSources) delete config.value.dataSources.binding
+  if (binding.value.sourceKind === 'NONE') binding.value.autoCreateCallNode = false
 }
 
 
@@ -725,77 +781,66 @@ function isInteractionTypeEnabled(value: InteractionNodeType) {
 }
 
 
-async function handleBindingRefChange() {
-  const asset = selectedBindingAsset.value
-  binding.value.assetType = asset?.assetType
-  binding.value.assetId = asset?.assetId
-  binding.value.qualifiedName = asset?.qualifiedName || null
-  binding.value.projectCode = asset?.projectCode || null
-  binding.value.projectId = asset?.projectId || null
-  if (asset) {
-    binding.value.apiMethod = asset.httpMethod || null
-    binding.value.apiPath = asset.endpointPath || null
-  }
-  if (asset?.qualifiedName) {
-    config.value.qualifiedName = asset.qualifiedName
-  }
-  if (asset?.description && !config.value.title) {
-    config.value.title = asset.description
-  }
-  if (asset) {
-    const generated = await maybeGenerateFieldsFromBinding(asset)
-    if (generated && binding.value.autoCreateCallNode) {
-      emitCallNodeRequest(asset)
-    }
-  }
+async function handleBindingRefChange(assetId?: number) {
+  const asset = toolOptions.value.find(item => item.assetId === assetId)
+  handleBindingKindChange()
+  if (!asset) return
+  binding.value.ref = asset.qualifiedName!
+  binding.value.assetType = asset.assetType
+  binding.value.assetId = asset.assetId
+  binding.value.qualifiedName = asset.qualifiedName || null
+  binding.value.projectCode = asset.projectCode || null
+  binding.value.projectId = asset.projectId || null
+  binding.value.apiMethod = asset.httpMethod || null
+  binding.value.apiPath = asset.endpointPath || null
+  config.value.qualifiedName = asset.qualifiedName || undefined
+  if (asset.description && !config.value.title) config.value.title = asset.description
+  await maybeGenerateFieldsFromBinding(asset)
 }
 
-async function generateFieldsFromBinding() {
+function generateFieldsFromBinding() {
+  if (formDisabled.value) return
+  bindingRevision++
   const asset = selectedBindingAsset.value
   if (!asset) return
-  await applyFieldsFromBinding(asset, true)
+  applyFieldsFromBinding(asset, true)
   if (binding.value.autoCreateCallNode) {
     emitCallNodeRequest(asset)
   }
 }
 
-async function maybeGenerateFieldsFromBinding(asset: BusinessMethodInfo): Promise<boolean> {
+async function maybeGenerateFieldsFromBinding(asset: BusinessMethodInfo) {
+  const revision = ++bindingRevision
   const generatedKey = bindingGeneratedKey(asset)
   const fields = config.value.fields || []
   const canOverwrite =
     fields.length === 0
     || binding.value.generatedFrom === generatedKey
     || isDefaultInteractionFields(fields)
-
-  if (canOverwrite) {
-    await applyFieldsFromBinding(asset, false)
-    return true
+  if (!canOverwrite) {
+    try {
+      await ElMessageBox.confirm(
+        '当前交互节点已有手动字段，是否用所选工具的入参重新生成？',
+        '更新交互字段',
+        { confirmButtonText: '重新生成', cancelButtonText: '保留现有', type: 'warning' },
+      )
+    } catch {
+      if (revision !== bindingRevision) return
+      binding.value.autoCreateCallNode = false
+      ElMessage.info('已保留现有交互字段，可稍后点击“从来源生成字段”手动更新。')
+      return
+    }
   }
-
-  try {
-    await ElMessageBox.confirm(
-      '当前交互节点已有手动字段，是否用所选工具的入参重新生成？',
-      '更新交互字段',
-      {
-        confirmButtonText: '重新生成',
-        cancelButtonText: '保留现有',
-        type: 'warning',
-      },
-    )
-    await applyFieldsFromBinding(asset, true)
-    return true
-  } catch {
-    ElMessage.info('已保留现有交互字段，可稍后点击“从来源生成字段”手动更新。')
-    return false
-  }
+  if (revision !== bindingRevision || selectedBindingAsset.value !== asset || formDisabled.value) return
+  applyFieldsFromBinding(asset, !canOverwrite)
+  if (binding.value.autoCreateCallNode) emitCallNodeRequest(asset)
 }
 
-async function applyFieldsFromBinding(asset: BusinessMethodInfo, notify: boolean) {
+function applyFieldsFromBinding(asset: BusinessMethodInfo, notify: boolean) {
   const parameters = (asset.parameters || []).filter(isAssetInputParameter)
   const fields = parameters.flatMap((parameter) => mapParameterToFields(parameter))
   config.value.fields = fields.length ? fields : [{
     name: 'input',
-    key: 'input',
     type: 'string',
     required: true,
     description: '输入',
@@ -826,54 +871,20 @@ async function applyFieldsFromBinding(asset: BusinessMethodInfo, notify: boolean
 
 async function handleAutoCreateCallNodeChange(value: string | number | boolean) {
   if (value !== true) {
-    binding.value.autoCreateDisplayNode = false
-    return
-  }
-  if (binding.value.autoCreateDisplayNode !== false) {
-    binding.value.autoCreateDisplayNode = true
-  }
-  const asset = selectedBindingAsset.value
-  if (!asset) {
-    binding.value.autoCreateCallNode = false
-    binding.value.autoCreateDisplayNode = false
-    ElMessage.warning('请先选择本项目已接纳的业务方法。')
-    return
-  }
-  const generated = await maybeGenerateFieldsFromBinding(asset)
-  if (!generated) {
-    binding.value.autoCreateCallNode = false
-    binding.value.autoCreateDisplayNode = false
-    ElMessage.info('已取消创建调用节点。')
-    return
-  }
-  emitCallNodeRequest(asset)
-}
-
-async function handleAutoCreateDisplayNodeChange(value: string | number | boolean) {
-  if (value !== true) {
+    bindingRevision++
     return
   }
   const asset = selectedBindingAsset.value
   if (!asset) {
-    binding.value.autoCreateDisplayNode = false
+    binding.value.autoCreateCallNode = false
     ElMessage.warning('请先选择本项目已接纳的业务方法。')
     return
   }
-  if (!binding.value.autoCreateCallNode) {
-    binding.value.autoCreateCallNode = true
-  }
-  const generated = await maybeGenerateFieldsFromBinding(asset)
-  if (!generated) {
-    binding.value.autoCreateCallNode = false
-    binding.value.autoCreateDisplayNode = false
-    ElMessage.info('已取消创建展示节点。')
-    return
-  }
-  emitCallNodeRequest(asset)
+  await maybeGenerateFieldsFromBinding(asset)
 }
 
 function emitCallNodeRequest(asset: BusinessMethodInfo) {
-  if (binding.value.sourceKind !== 'TOOL' || !isSelectableBusinessMethod(asset, props.projectId)) return
+  if (selectedBindingAsset.value !== asset || formDisabled.value || !isSelectableBusinessMethod(asset, props.projectId)) return
   emit('createCallNode', {
     sourceKind: 'TOOL',
     assetType: asset.assetType,
@@ -885,7 +896,6 @@ function emitCallNodeRequest(asset: BusinessMethodInfo) {
     apiMethod: asset.httpMethod || null,
     apiPath: asset.endpointPath || null,
     responseType: asset.responseType || null,
-    autoCreateDisplayNode: binding.value.autoCreateDisplayNode === true,
     label: `调用 ${asset.name}`,
     description: asset.description || '',
     outputAlias: `${normalizeFieldName(asset.name)}_result`,
@@ -918,13 +928,13 @@ function collectInputMapping(parameter: AssetParameter, alias: string, mapping: 
 }
 
 function bindingGeneratedKey(asset: BusinessMethodInfo) {
-  return `${binding.value.sourceKind}:${asset.name}`
+  return [binding.value.sourceKind, asset.projectId, asset.assetId].join(':')
 }
 
 function isDefaultInteractionFields(fields: StudioFieldSchema[]) {
   if (fields.length !== 1) return false
   const field = fields[0]
-  const name = field.name || field.key
+  const name = field.name
   return (name === 'query' || name === 'input')
     && field.type === 'string'
     && field.required === true
@@ -935,7 +945,6 @@ function addField() {
   const index = config.value.fields.length + 1
   config.value.fields.push({
     name: `field_${index}`,
-    key: `field_${index}`,
     type: 'string',
     required: false,
     description: '',
@@ -991,8 +1000,7 @@ function removeFieldOption(field: StudioFieldSchema, optIndex: number) {
   field.options?.splice(optIndex, 1)
 }
 
-function syncFieldKey(field: StudioFieldSchema) {
-  field.key = field.name
+function ensureTargetPath(field: StudioFieldSchema) {
   if (!field.targetPath) {
     field.targetPath = field.name
   }
@@ -1040,7 +1048,6 @@ function mapParameterToFields(parameter: AssetParameter, prefix = '', targetPref
   }
   return [{
     name: baseName,
-    key: baseName,
     type: fieldType(parameter.type),
     required: parameter.required === true,
     description: parameter.description || rawName,
@@ -1069,10 +1076,6 @@ function normalizeSlotFillingFields(fields: StudioFieldSchema[]) {
     if (!field.slotFilling) {
       field.slotFilling = defaultSlotFilling()
     }
-    const strategies = normalizeSlotStrategies(field)
-    if (!sameStringList(field.slotFilling.strategies, strategies)) {
-      field.slotFilling.strategies = strategies
-    }
     if (!field.slotFilling.confirmPolicy) {
       field.slotFilling.confirmPolicy = 'LOW_CONFIDENCE'
     }
@@ -1085,11 +1088,6 @@ function normalizeSlotFillingFields(fields: StudioFieldSchema[]) {
   }
 }
 
-function sameStringList(left: string[] | undefined, right: string[]) {
-  if (!left || left.length !== right.length) return false
-  return left.every((item, index) => item === right[index])
-}
-
 function samePorts(left: StudioPort[] | undefined, right: StudioPort[]) {
   if (!left || left.length !== right.length) return false
   return left.every((item, index) => {
@@ -1100,23 +1098,6 @@ function samePorts(left: StudioPort[] | undefined, right: StudioPort[]) {
       && item.required === next.required
       && item.source === next.source
   })
-}
-
-function normalizeSlotStrategies(field: StudioFieldSchema): NonNullable<StudioFieldSchema['slotFilling']>['strategies'] {
-  const strategies = field.slotFilling?.strategies?.filter((strategy) => strategy !== 'USER_INPUT') || []
-  if (field.slotFilling?.enabled && strategies.length === 0) {
-    return ['LLM']
-  }
-  return strategies.length ? strategies : ['LLM']
-}
-
-function handleSlotFillingToggle(field: StudioFieldSchema, value: string | number | boolean) {
-  if (!field.slotFilling) {
-    field.slotFilling = defaultSlotFilling()
-  }
-  if (value === true) {
-    field.slotFilling.strategies = normalizeSlotStrategies(field)
-  }
 }
 
 function normalizeFieldName(value: string) {
@@ -1144,12 +1125,11 @@ function fieldComponent(value: string) {
 
 function fieldSlotStrategiesLabel(field: StudioFieldSchema) {
   const labels: Record<string, string> = {
-    USER_INPUT: '显式输入',
     RULE: '规则抽取',
     LLM: 'LLM 抽取',
     DICTIONARY: '字典匹配',
   }
-  return (field.slotFilling?.strategies || ['USER_INPUT'])
+  return (field.slotFilling?.strategies || [])
     .map((strategy) => labels[strategy] || strategy)
     .join(' / ')
 }
@@ -1202,6 +1182,13 @@ function assetLabel(item: BusinessMethodInfo) {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+}
+
+.interaction-view-hint {
+  margin: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .interaction-form-grid {

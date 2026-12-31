@@ -48,6 +48,15 @@ describe('agentP1Config', () => {
     ])
   })
 
+  it.each([{ agentId: 'wrong-id' }, { keySlug: 'wrong-slug' }, { agentCode: 'one', agentId: 'two' }, { unknown: 5 }])(
+    'never converts ambiguous handoff objects or silently removes them on save (%j)', invalid => {
+      const raw = JSON.stringify({ handoffAgents: [invalid] })
+      const parsed = parseAgentP1Config(raw)
+      expect(parsed.handoffAgents).toEqual([])
+      expect(() => mergeAgentP1Config(raw, parsed.middleware, parsed.handoffAgents)).toThrow('agentCode')
+    },
+  )
+
   it('prunes empty middleware and handoffAgents cleanly without touching unrelated keys', () => {
     const merged = mergeAgentP1Config(
       JSON.stringify({ middleware: { redactPii: ['PHONE'] }, handoffAgents: [{ agentCode: 'a1' }], traceSample: 1 }),

@@ -15,8 +15,6 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -59,33 +57,15 @@ public class RuntimeModelStreamHttpClient {
         this.httpClient = httpClient;
     }
 
-    /**
-     * 兼容入口：单测常 override 本方法。生产路径走三参数版本并传入取消句柄。
-     */
-    public void streamChatEvents(RuntimeModelServiceClient.ModelChatRequest request,
-                                 Consumer<ModelStreamEventDto> onEvent) {
-        doStreamChatEvents(request, onEvent, null);
-    }
-
     public void streamChatEvents(RuntimeModelServiceClient.ModelChatRequest request,
                                  Consumer<ModelStreamEventDto> onEvent,
                                  ModelStreamSubscription subscription) {
-        // 若子类只 override 了两参数版本（历史单测），仍能接到事件；取消句柄在包装层生效
         Consumer<ModelStreamEventDto> guarded = event -> {
             if (subscription != null && (subscription.isCancelled() || subscription.isTransportClosed())) {
                 return;
             }
             onEvent.accept(event);
         };
-        if (getClass() != RuntimeModelStreamHttpClient.class) {
-            // 匿名/子类测试覆盖两参数时：先挂上可关闭资源再委托
-            if (subscription != null) {
-                subscription.attach(() -> {
-                });
-            }
-            streamChatEvents(request, guarded);
-            return;
-        }
         doStreamChatEvents(request, guarded, subscription);
     }
 
@@ -275,12 +255,5 @@ public class RuntimeModelStreamHttpClient {
         public String type;
         public String name;
         public String arguments;
-    }
-
-    /** 测试辅助：收集全部事件。 */
-    public List<ModelStreamEventDto> collect(RuntimeModelServiceClient.ModelChatRequest request) {
-        List<ModelStreamEventDto> events = new ArrayList<>();
-        streamChatEvents(request, events::add);
-        return events;
     }
 }

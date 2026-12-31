@@ -3,8 +3,11 @@ import {
   buildOrgTreeOptions,
   buildRulePayload,
   canGrantProjectRole,
+  canGrantByRule,
   computeRuleMatchedPeople,
-  filterGrantableRoles,
+  formatPersonStatusLabel,
+  isPersonActive,
+  isDateTimeExpired,
   formatGrantSourceLabel,
   formatRuleCondition,
   getProjectMembersDetail,
@@ -118,34 +121,39 @@ describe('projectMembers domain and API helpers', () => {
     )
   })
 
-  it('allows granting PROJECT_ADMIN only for platform administrators', () => {
+  it('limits rules and delegated grants to project editors and viewers', () => {
     const roles: ProjectGrantableRole[] = [
       { code: PROJECT_ADMIN_ROLE_CODE, name: '项目管理员' },
       { code: 'DEVELOPER', name: '开发人员' },
-      { code: 'OPERATOR', name: '运营人员' },
+      { code: 'MANAGER', name: '管理人员' },
+      { code: 'PROJECT_VIEWER', name: '项目观察者' },
+      { code: 'PROJECT_EDITOR', name: '项目编辑者' },
     ]
-    expect(canGrantProjectRole(PROJECT_ADMIN_ROLE_CODE, false)).toBe(false)
-    expect(canGrantProjectRole(PROJECT_ADMIN_ROLE_CODE, true)).toBe(true)
-    expect(canGrantProjectRole('DEVELOPER', false)).toBe(true)
-
-    expect(filterGrantableRoles(roles, false).map((r) => r.code)).toEqual(['DEVELOPER', 'OPERATOR'])
-    expect(filterGrantableRoles(roles, true).map((r) => r.code)).toEqual([
-      PROJECT_ADMIN_ROLE_CODE,
-      'DEVELOPER',
-      'OPERATOR',
-    ])
+    expect(canGrantProjectRole('PLATFORM_ADMIN', true)).toBe(false)
+    expect(canGrantProjectRole('OPERATOR', true)).toBe(false)
+    expect(roles.filter(role => canGrantProjectRole(role.code, false))).toEqual(roles.slice(3))
+    expect(roles.filter(role => canGrantProjectRole(role.code, true))).toEqual(roles)
+    expect(roles.filter(role => canGrantByRule(role.code))).toEqual(roles.slice(3))
   })
 
-  it('normalizes local date-time strings to yyyy-MM-ddTHH:mm:ss', () => {
+  it('only accepts explicit local timestamps and retains fractional seconds', () => {
     expect(normalizeLocalDateTime(null)).toBeNull()
-    expect(normalizeLocalDateTime('   ')).toBeNull()
-    expect(normalizeLocalDateTime('2027-05-01')).toBe('2027-05-01T23:59:59')
-    expect(normalizeLocalDateTime('2027-05-01T09:30')).toBe('2027-05-01T09:30:00')
-    expect(normalizeLocalDateTime('2027-05-01 09:30:45')).toBe('2027-05-01T09:30:45')
-    expect(normalizeLocalDateTime('2027-05-01T09:30:45.123')).toBe('2027-05-01T09:30:45')
+    expect(normalizeLocalDateTime('')).toBeNull()
+    expect(normalizeLocalDateTime('2027-05-01T09:30:45')).toBe('2027-05-01T09:30:45')
+    expect(normalizeLocalDateTime('2027-05-01T09:30:45.123')).toBe('2027-05-01T09:30:45.123')
+    for (const invalid of ['   ', '2027-05-01', '2027-05-01 09:30:45', '2027-02-29T09:30:00', '2027-05-01T09:30:45Z']) {
+      expect(() => normalizeLocalDateTime(invalid)).toThrow('授权期限无效')
+      expect(isDateTimeExpired(invalid)).toBe(true)
+    }
+  })
 
-    const localDate = new Date(2027, 11, 20, 8, 5, 9)
-    expect(normalizeLocalDateTime(localDate)).toBe('2027-12-20T08:05:09')
+  it('requires an active directory person and an explicit direct source', () => {
+    expect(formatGrantSourceLabel('')).toBe('来源未知')
+    expect(isPersonActive(undefined)).toBe(false)
+    for (const status of ['', 'NORMAL', 'ENABLED', '在职', 'active']) {
+      expect(isPersonActive({ ...samplePeople[0], status })).toBe(false)
+      expect(formatPersonStatusLabel(status)).toBe('状态待核实')
+    }
   })
 
   it('omits rule id when creating a rule and retains id when editing', () => {
@@ -155,8 +163,8 @@ describe('projectMembers domain and API helpers', () => {
       positionId: 101,
       teamId: 201,
       includeChildren: true,
-      roleCode: 'DEVELOPER',
-      expiresAt: '2027-08-15 12:00',
+      roleCode: 'PROJECT_EDITOR',
+      expiresAt: '2027-08-15T12:00:00',
       enabled: true,
     })
     expect('id' in created).toBe(false)
@@ -167,7 +175,7 @@ describe('projectMembers domain and API helpers', () => {
       positionId: 101,
       teamId: 201,
       includeChildren: true,
-      roleCode: 'DEVELOPER',
+      roleCode: 'PROJECT_EDITOR',
       expiresAt: '2027-08-15T12:00:00',
       enabled: true,
     })
@@ -179,7 +187,7 @@ describe('projectMembers domain and API helpers', () => {
         positionId: null,
         teamId: 202,
         includeChildren: true,
-        roleCode: 'OPERATOR',
+        roleCode: 'PROJECT_VIEWER',
         expiresAt: null,
         enabled: false,
       },
@@ -267,7 +275,7 @@ describe('projectMembers domain and API helpers', () => {
         {
           userId: 11,
           suspended: true,
-          grants: [{ roleCode: 'DEVELOPER', roleName: '开发人员', source: 'DIRECT', editable: true, expiresAt: null }],
+          grants: [{ roleCode: 'PROJECT_EDITOR', roleName: '开发人员', source: 'DIRECT', editable: true, expiresAt: null }],
         },
         samplePeople[0],
         now,

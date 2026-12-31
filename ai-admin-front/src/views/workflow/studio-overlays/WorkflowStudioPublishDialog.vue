@@ -9,6 +9,25 @@
     :before-close="beforeClose"
   >
     <LiquidGlassNotice
+      v-if="improvementReview"
+      :type="!dirtyReview && !reviewStatus && improvementReview.evaluation.passed ? 'success' : 'warning'"
+      :title="improvementReview.rehearsal ? '审批演练 · 发布核对' : improvementReview.kind === 'FLOW_SOP' ? '已有流程改进 · 发布核对' : '新流程草稿 · 发布核对'"
+      :description="dirtyReview ? '本地修改尚未保存。保存后请对新修订重新评测。'
+        : reviewStatus || (improvementReview.evaluation.message + (improvementReview.rehearsal
+          ? ' 演练只检查批准、拒绝和工具失败分支，未发送真实审批或业务请求。发布后核对助手引用和真实业务回执。'
+          : ' 从评测页返回时会刷新本次修订的结果。发布工作流后还需在助手中更新引用。'))"
+    >
+      <template #actions>
+        <LiquidGlassButton v-if="reviewStatus" :disabled="publishing || dirtyReview" @click="$emit('refresh-review')">重新核对</LiquidGlassButton>
+        <LiquidGlassButton v-else-if="canEvaluateReview" :disabled="dirtyReview || publishing" @click="$emit('evaluate-review')">
+          {{ improvementReview.rehearsal
+            ? (improvementReview.evaluation.experimentId ? '查看审批演练 #' + improvementReview.evaluation.experimentId : '进入审批演练')
+            : improvementReview.evaluation.experimentId ? '查看评测 #' + improvementReview.evaluation.experimentId : '前往业务评测' }}
+        </LiquidGlassButton>
+        <span v-else-if="!improvementReview.evaluation.passed">请由有项目评测权限的人员验证草稿。</span>
+      </template>
+    </LiquidGlassNotice>
+    <LiquidGlassNotice
       v-if="releaseChecking"
       type="info"
       class="publish-warning"
@@ -78,11 +97,7 @@
       <div class="release-check-head">
         <div>
           <strong>结构变更摘要（较当前线上 {{ activeVersionLabel }}）</strong>
-          <span>
-            {{ publishDiff.hasChanges
-              ? `新增节点 ${publishDiff.stats.addedNodes} · 删除节点 ${publishDiff.stats.removedNodes} · 修改节点 ${publishDiff.stats.modifiedNodes} · 连线变更 ${publishDiff.stats.addedEdges + publishDiff.stats.removedEdges}`
-              : '与当前线上版本相比，GraphSpec 结构无变化' }}
-          </span>
+          <span>{{ publishDiffSummary }}</span>
         </div>
         <el-tag :type="publishDiff.hasChanges ? 'warning' : 'info'" size="small">
           {{ publishDiff.hasChanges ? `${publishDiff.stats.totalChanges} 处变更` : '无变更' }}
@@ -90,6 +105,12 @@
       </div>
       <el-collapse v-if="publishDiff.hasChanges" class="release-check-collapse">
         <el-collapse-item title="展开变更明细" name="diff">
+          <div v-if="publishDiff.entryChanged" class="check-item">
+            入口变更 {{ publishDiff.entryChanged.before }} → {{ publishDiff.entryChanged.after }}
+          </div>
+          <div v-if="publishDiff.exitsChanged" class="check-item">
+            出口变更 {{ publishDiff.exitsChanged.before.join('、') }} → {{ publishDiff.exitsChanged.after.join('、') }}
+          </div>
           <div v-for="node in publishDiff.addedNodes" :key="'pa-' + node.id" class="check-item">
             <el-tag size="small" type="success">新增</el-tag>
             <button
@@ -127,6 +148,10 @@
             <span class="check-node">{{ edge.from }} → {{ edge.to }}</span>
             <span>{{ edge.condition }}</span>
           </div>
+          <div v-for="field in publishDiff.graphChanges" :key="'pg-' + field" class="check-item">
+            <el-tag size="small" type="warning">图级配置</el-tag>
+            <span>{{ field }}</span>
+          </div>
           <div v-for="envItem in publishDiff.envChanges" :key="'pe-' + envItem.key" class="check-item">
             <el-tag size="small" type="info">ENV</el-tag>
             <span class="check-node">env.{{ envItem.key }}</span>
@@ -149,7 +174,7 @@
         <div class="exposure-box">
           <el-checkbox v-model="exposure.enabled">发布后开放给员工 AI 工具</el-checkbox>
           <p class="exposure-hint">
-            加入所选 MCP 服务并发布新版本，有权限的员工会在自己的 Codex、Claude Code 里看到这个工作流，按自己的身份调用。
+            已有工具须处于启用状态，且风险和说明与本次设置一致。需要调整时请到 MCP 服务修改。
           </p>
           <template v-if="exposure.enabled">
             <el-select
@@ -188,7 +213,7 @@
       <LiquidGlassButton
         type="primary"
         :loading="publishing"
-        :disabled="releaseChecking || !releaseValidationReady || !!releaseErrors.length"
+        :disabled="!!(exposure?.enabled && (!exposure.publicationId || exposureLoading)) || releaseChecking || !releaseValidationReady || !!releaseErrors.length || (!!improvementReview && (dirtyReview || !!reviewStatus || !improvementReview.evaluation.passed))"
         @click="$emit('publish')"
       >
         确认发布
@@ -204,6 +229,7 @@ import MethodRevisionCoverage from '@/views/registry/components/MethodRevisionCo
 import { declaredMethodPins } from '@/views/registry/methodRevisionCoverage'
 import { listWorkflowVersions } from '@/api/workflow'
 import type {
+  WorkflowImprovementReview,
   WorkflowPublishRequest,
   WorkflowReleaseValidationItem,
 } from '@/types/workflow'
@@ -213,10 +239,12 @@ import type { EmployeeAiExposureForm, ExposureRiskLevel } from '@/views/workflow
 import { diffWorkflowGraphSpecs, formatDiffNodeType } from '@/utils/workflowGraphDiff'
 
 const props = defineProps<{
+  improvementReview?: WorkflowImprovementReview | null
+  reviewStatus?: string
+  canEvaluateReview?: boolean
+  dirtyReview?: boolean
   workflowId?: string
   draftGraphSpecJson?: string | null
-  activeGraphSpecJson?: string | null
-  activeVersionName?: string | null
   projectId?: number | null
   projectCode?: string | null
   methodGraph?: string | null
@@ -236,6 +264,8 @@ const props = defineProps<{
 }>()
 
 defineEmits<{
+  (event: 'refresh-review'): void
+  (event: 'evaluate-review'): void
   (event: 'publish'): void
   (event: 'focus-node', nodeId: string): void
 }>()
@@ -245,28 +275,40 @@ const open = defineModel<boolean>('open', { required: true })
 const loadedActiveSpec = ref<string | null>(null)
 const loadedActiveVersion = ref<string>('')
 
-watch(open, async (isOpen) => {
-  if (!isOpen) return
-  if (props.activeGraphSpecJson?.trim() || !props.workflowId || !props.draftGraphSpecJson?.trim()) {
-    return
-  }
+watch([open, () => props.workflowId], async ([isOpen, workflowId], _, onCleanup) => {
+  loadedActiveSpec.value = null
+  loadedActiveVersion.value = ''
+  if (!isOpen || !workflowId) return
+  let current = true
+  onCleanup(() => { current = false })
   try {
-    const res = await listWorkflowVersions(props.workflowId)
-    const active = Array.isArray(res.data) ? res.data.find((v) => v.status === 'ACTIVE') : null
+    const { data } = await listWorkflowVersions(workflowId)
+    if (!current) return
+    const active = data.find(v => v.status === 'ACTIVE' && v.workflowId === workflowId)
     loadedActiveSpec.value = active?.graphSpecSnapshotJson || null
     loadedActiveVersion.value = active?.version || ''
-  } catch {
-    loadedActiveSpec.value = null
-    loadedActiveVersion.value = ''
-  }
-})
+  } catch { /* 无在线快照时不展示对比。 */ }
+}, { immediate: true })
 
-const effectiveActiveSpec = computed(() => props.activeGraphSpecJson?.trim() || loadedActiveSpec.value || '')
-const activeVersionLabel = computed(() => props.activeVersionName || loadedActiveVersion.value || 'ACTIVE')
-
+const activeVersionLabel = computed(() => loadedActiveVersion.value || 'ACTIVE')
 const publishDiff = computed(() => {
-  if (!effectiveActiveSpec.value || !props.draftGraphSpecJson?.trim()) return null
-  return diffWorkflowGraphSpecs(effectiveActiveSpec.value, props.draftGraphSpecJson)
+  if (!loadedActiveSpec.value || !props.draftGraphSpecJson?.trim()) return null
+  return diffWorkflowGraphSpecs(loadedActiveSpec.value, props.draftGraphSpecJson)
+})
+const publishDiffSummary = computed(() => {
+  const diff = publishDiff.value
+  if (!diff?.hasChanges) return '与当前线上版本相比，GraphSpec 结构无变化'
+  const { addedNodes, removedNodes, modifiedNodes, addedEdges, removedEdges, graphChanges, envChanges } = diff.stats
+  return [
+    addedNodes && '新增节点 ' + addedNodes,
+    removedNodes && '删除节点 ' + removedNodes,
+    modifiedNodes && '修改节点 ' + modifiedNodes,
+    (addedEdges + removedEdges) && '连线变更 ' + (addedEdges + removedEdges),
+    graphChanges && graphChanges + ' 项图级配置',
+    envChanges && envChanges + ' 项环境变量',
+    diff.entryChanged && '入口变更',
+    diff.exitsChanged && '出口变更',
+  ].filter(Boolean).join(' · ')
 })
 </script>
 

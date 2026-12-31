@@ -1,6 +1,8 @@
 package com.enterprise.ai.runtime.runops;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsTotals;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsComparisonView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDetailView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDiagnosticsView;
@@ -8,6 +10,10 @@ import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsDiffItem
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsExecutionPathItemView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsGuardDecisionView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsGuardDiffView;
+import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsOverviewAgentView;
+import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsOverviewProjectView;
+import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsOverviewTrendBucketView;
+import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsOverviewView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsSnapshotView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsSpanDiffView;
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsSpanView;
@@ -16,7 +22,6 @@ import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsToolCall
 import com.enterprise.ai.runtime.runops.RuntimeRunOpsViews.RuntimeRunOpsToolDiffView;
 import com.enterprise.ai.runtime.trace.RuntimeTraceRecordQuery;
 import com.enterprise.ai.runtime.trace.RuntimeTraceRecords;
-import com.enterprise.ai.runtime.trace.RuntimeTraceSummaryView;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -33,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static com.enterprise.ai.runtime.runops.RuntimeRunOpsFailurePolicy.isRunFailureStatus;
 import static com.enterprise.ai.runtime.runops.RuntimeRunOpsFailurePolicy.isSpanFailureStatus;
@@ -51,9 +57,40 @@ public class RuntimeRunOpsQueryService {
     private final RuntimeRunOpsDiagnosticsCalculator diagnosticsCalculator = new RuntimeRunOpsDiagnosticsCalculator();
 
     public RuntimeRunOpsDetailView detail(String traceId) {
+        return detail(traceId, new LambdaQueryWrapper<>());
+    }
+
+    public RuntimeRunOpsDetailView workflowDetail(String workflowId, Long projectId, String projectCode, String traceId) {
+        var scope = new LambdaQueryWrapper<RuntimeRunEntity>();
+        scopeWorkflow(scope, workflowId, projectId, projectCode);
+        return detail(traceId, scope);
+    }
+
+    public List<RuntimeRunOpsSummaryView> recentWorkflow(String workflowId, Long projectId, String projectCode,
+                                                        int limit, int days) {
+        return findRecentRuns(query -> {
+            scopeWorkflow(query, workflowId, projectId, projectCode);
+            query.isNotNull(RuntimeRunEntity::getTraceId)
+                    .ge(RuntimeRunEntity::getStartedAt, LocalDateTime.now().minusDays(safeDays(days)));
+        }, safeLimit(limit), false).stream().map(this::toSummary).toList();
+    }
+
+    private void scopeWorkflow(LambdaQueryWrapper<RuntimeRunEntity> query, String workflowId,
+                               Long projectId, String projectCode) {
+        query.eq(RuntimeRunEntity::getRunType, "WORKFLOW")
+                .eq(RuntimeRunEntity::getWorkflowId, requiredText(workflowId, "workflowId 不能为空"));
+        if (projectId == null && projectCode == null) {
+            query.isNull(RuntimeRunEntity::getProjectId).isNull(RuntimeRunEntity::getProjectCode);
+        } else {
+            if (projectId == null || projectId <= 0) throw new IllegalArgumentException("Workflow projectId is required");
+            query.eq(RuntimeRunEntity::getProjectId, projectId)
+                    .eq(RuntimeRunEntity::getProjectCode, requiredText(projectCode, "Workflow projectCode is required"));
+        }
+    }
+
+    private RuntimeRunOpsDetailView detail(String traceId, LambdaQueryWrapper<RuntimeRunEntity> query) {
         String normalizedTraceId = requiredText(traceId, "traceId 不能为空");
-        RuntimeRunEntity run = runMapper.selectOne(new LambdaQueryWrapper<RuntimeRunEntity>()
-                .eq(RuntimeRunEntity::getTraceId, normalizedTraceId)
+        RuntimeRunEntity run = runMapper.selectOne(query.eq(RuntimeRunEntity::getTraceId, normalizedTraceId)
                 .last("limit 1"));
         if (run == null) {
             throw new IllegalArgumentException("RunOps 运行记录不存在: " + normalizedTraceId);
@@ -84,29 +121,6 @@ public class RuntimeRunOpsQueryService {
                 repairHints(summary, spanViews, toolViews, guardViews));
     }
 
-    public List<RuntimeRunOpsSummaryView> recent(String projectCode,
-                                                 String status,
-                                                 String runType,
-                                                 String entryType,
-                                                 String agentId,
-                                                 String userId,
-                                                 int limit,
-                                                 int days) {
-        return recent(projectCode, status, runType, entryType, agentId, userId, null, limit, days);
-    }
-
-    public List<RuntimeRunOpsSummaryView> recent(String projectCode,
-                                                 String status,
-                                                 String runType,
-                                                 String entryType,
-                                                 String agentId,
-                                                 String userId,
-                                                 String keyword,
-                                                 int limit,
-                                                 int days) {
-        return recent(projectCode, status, runType, entryType, agentId, userId, null, keyword, limit, days);
-    }
-
     /** sessionId 精确匹配，供运行中心按对话查看每一轮运行。 */
     public List<RuntimeRunOpsSummaryView> recent(String projectCode,
                                                  String status,
@@ -118,8 +132,8 @@ public class RuntimeRunOpsQueryService {
                                                  String keyword,
                                                  int limit,
                                                  int days) {
-        return findRecentRuns(projectCode, status, runType, entryType, agentId, userId, sessionId, keyword,
-                limit, days, false).stream().map(this::toSummary).toList();
+        var filter = recentFilter(projectCode, status, runType, entryType, agentId, userId, sessionId, keyword, days);
+        return findRecentRuns(filter, safeLimit(limit), false).stream().map(this::toSummary).toList();
     }
 
     /**
@@ -143,26 +157,196 @@ public class RuntimeRunOpsQueryService {
         return safeList(runMapper.selectEmbedUserUsage(LocalDateTime.now().minusDays(safeDays(days)), project));
     }
 
-    private List<RuntimeRunEntity> findRecentRuns(String projectCode, String status, String runType,
-                                                 String entryType, String agentId, String userId,
-                                                 String keyword, int limit, int days) {
-        return findRecentRuns(projectCode, status, runType, entryType, agentId, userId, null, keyword, limit, days,
-                true);
+    /**
+     * 运营概览全量聚合统计（不受列表 100 条上限截断）。
+     * {@code projectCodes == null} 表示全局授权（含未归属项目）；非 null 仅统计指定项目列表。
+     */
+    public RuntimeRunOpsOverviewView overview(List<String> projectCodes, int days) {
+        return overview(projectCodes, days, LocalDateTime.now());
     }
 
-    private List<RuntimeRunEntity> findRecentRuns(String projectCode, String status, String runType,
-                                                 String entryType, String agentId, String userId,
-                                                 String sessionId, String keyword, int limit, int days,
-                                                 boolean includeSnapshot) {
-        int safeLimit = safeLimit(limit);
-        int safeDays = safeDays(days);
-        String canonicalStatus = StringUtils.hasText(status)
-                ? RuntimeRunStatus.parse(status).name() : null;
-        LambdaQueryWrapper<RuntimeRunEntity> wrapper = includeSnapshot
-                ? new LambdaQueryWrapper<>()
-                : withoutSnapshot();
-        wrapper.isNotNull(RuntimeRunEntity::getTraceId)
-                .ge(RuntimeRunEntity::getStartedAt, LocalDateTime.now().minusDays(safeDays))
+    public RuntimeRunOpsOverviewView overview(List<String> projectCodes, int days, LocalDateTime asOf) {
+        LocalDateTime effectiveNow = asOf == null ? LocalDateTime.now() : asOf;
+        int normalizedDays = Math.max(1, Math.min(days <= 0 ? 1 : days, 90));
+        boolean hourly = normalizedDays == 1;
+        LocalDateTime windowStart = hourly
+                ? effectiveNow.truncatedTo(java.time.temporal.ChronoUnit.HOURS).minusHours(23)
+                : effectiveNow.toLocalDate().minusDays(normalizedDays - 1L).atStartOfDay();
+        int bucketCount = hourly ? 24 : normalizedDays;
+
+        record BucketCoord(int year, int month, int day, int hour) {}
+        List<LocalDateTime> bucketTimes = new ArrayList<>(bucketCount);
+        Map<BucketCoord, Integer> bucketIndexByCoord = new HashMap<>(bucketCount * 2);
+        for (int i = 0; i < bucketCount; i++) {
+            LocalDateTime bucketTime = hourly ? windowStart.plusHours(i) : windowStart.plusDays(i);
+            bucketTimes.add(bucketTime);
+            bucketIndexByCoord.put(new BucketCoord(
+                    bucketTime.getYear(),
+                    bucketTime.getMonthValue(),
+                    bucketTime.getDayOfMonth(),
+                    hourly ? bucketTime.getHour() : 0), i);
+        }
+
+        List<String> filterProjects = null;
+        if (projectCodes != null) {
+            filterProjects = projectCodes.stream()
+                    .filter(StringUtils::hasText)
+                    .map(String::trim)
+                    .distinct()
+                    .toList();
+            if (filterProjects.isEmpty()) {
+                List<RuntimeRunOpsOverviewTrendBucketView> emptyBuckets = new ArrayList<>(bucketCount);
+                for (LocalDateTime bucketTime : bucketTimes) {
+                    emptyBuckets.add(new RuntimeRunOpsOverviewTrendBucketView(
+                            formatOverviewBucketKey(bucketTime, hourly),
+                            formatOverviewBucketLabel(bucketTime, hourly),
+                            0L, 0L, 0L, 0L, 0L));
+                }
+                return new RuntimeRunOpsOverviewView(
+                        normalizedDays, windowStart, effectiveNow,
+                        0L, 0L, 0L, 0L,
+                        0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L,
+                        0L, 0L, 0L, 0L,
+                        emptyBuckets, List.of(), List.of());
+            }
+        }
+
+        RuntimeRunMapper.OverviewTotalsRow totals = runMapper.selectOverviewTotals(
+                windowStart, effectiveNow, filterProjects);
+        if (totals == null) {
+            totals = new RuntimeRunMapper.OverviewTotalsRow(
+                    0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+        }
+        Long activeSuspendedRaw = runMapper.selectActiveSuspendedCount(filterProjects);
+        long activeSuspendedRuns = activeSuspendedRaw == null ? 0L : Math.max(0L, activeSuspendedRaw);
+
+        long[] bucketRuns = new long[bucketCount];
+        long[] bucketTokens = new long[bucketCount];
+        long[] bucketUsers = new long[bucketCount];
+        long[] bucketCompleted = new long[bucketCount];
+        long[] bucketTerminal = new long[bucketCount];
+        for (RuntimeRunMapper.OverviewBucketRow row : safeList(
+                runMapper.selectOverviewTrendBuckets(windowStart, effectiveNow, filterProjects, hourly))) {
+            Integer idx = bucketIndexByCoord.get(new BucketCoord(
+                    row.bucketYear(), row.bucketMonth(), row.bucketDay(), hourly ? row.bucketHour() : 0));
+            if (idx != null) {
+                bucketRuns[idx] = Math.max(0L, row.runs());
+                bucketTokens[idx] = Math.max(0L, row.tokens());
+                bucketUsers[idx] = Math.max(0L, row.users());
+                bucketCompleted[idx] = Math.max(0L, row.completed());
+                bucketTerminal[idx] = Math.max(0L, row.terminal());
+            }
+        }
+        List<RuntimeRunOpsOverviewTrendBucketView> trendBuckets = new ArrayList<>(bucketCount);
+        for (int i = 0; i < bucketCount; i++) {
+            LocalDateTime bucketTime = bucketTimes.get(i);
+            trendBuckets.add(new RuntimeRunOpsOverviewTrendBucketView(
+                    formatOverviewBucketKey(bucketTime, hourly),
+                    formatOverviewBucketLabel(bucketTime, hourly),
+                    bucketRuns[i], bucketTokens[i], bucketUsers[i],
+                    bucketCompleted[i], bucketTerminal[i]));
+        }
+
+        List<RuntimeRunOpsOverviewAgentView> topAgents = safeList(
+                runMapper.selectOverviewTopAgents(windowStart, effectiveNow, filterProjects, 20))
+                .stream()
+                .map(row -> new RuntimeRunOpsOverviewAgentView(
+                        row.agentKey(),
+                        row.agentId(),
+                        row.agentKeySlug(),
+                        row.agentName(),
+                        row.projectCode(),
+                        Math.max(0L, row.runs()),
+                        Math.max(0L, row.completed()),
+                        Math.max(0L, row.terminal())))
+                .toList();
+
+        List<RuntimeRunMapper.OverviewProjectRow> projectRows = safeList(
+                runMapper.selectOverviewProjects(windowStart, effectiveNow, filterProjects));
+        Map<String, long[]> projectSeriesMap = new HashMap<>();
+        if (!projectRows.isEmpty()) {
+            for (RuntimeRunMapper.OverviewProjectBucketRow row : safeList(
+                    runMapper.selectOverviewProjectBuckets(windowStart, effectiveNow, filterProjects, hourly))) {
+                if (!StringUtils.hasText(row.projectCode())) continue;
+                Integer idx = bucketIndexByCoord.get(new BucketCoord(
+                        row.bucketYear(), row.bucketMonth(), row.bucketDay(), hourly ? row.bucketHour() : 0));
+                if (idx != null) {
+                    projectSeriesMap.computeIfAbsent(row.projectCode().trim(), ignored -> new long[bucketCount])[idx]
+                            = Math.max(0L, row.runs());
+                }
+            }
+        }
+        List<RuntimeRunOpsOverviewProjectView> projects = projectRows.stream()
+                .filter(row -> StringUtils.hasText(row.projectCode()))
+                .map(row -> {
+                    String code = row.projectCode().trim();
+                    long[] rawSeries = projectSeriesMap.get(code);
+                    List<Long> series = new ArrayList<>(bucketCount);
+                    for (int i = 0; i < bucketCount; i++) {
+                        series.add(rawSeries == null ? 0L : rawSeries[i]);
+                    }
+                    return new RuntimeRunOpsOverviewProjectView(
+                            code,
+                            Math.max(0L, row.runs()),
+                            Math.max(0L, row.users()),
+                            Math.max(0L, row.tokens()),
+                            Math.max(0L, row.recordedTokenRuns()),
+                            Math.max(0L, row.completed()),
+                            Math.max(0L, row.terminal()),
+                            series);
+                })
+                .toList();
+
+        long totalRuns = Math.max(0L, totals.totalRuns());
+        long agentRuns = Math.max(0L, totals.agentRuns());
+        long workflowRuns = Math.max(0L, totals.workflowRuns());
+        long otherRuns = Math.max(0L, totalRuns - agentRuns - workflowRuns);
+
+        return new RuntimeRunOpsOverviewView(
+                normalizedDays,
+                windowStart,
+                effectiveNow,
+                totalRuns,
+                agentRuns,
+                workflowRuns,
+                otherRuns,
+                Math.max(0L, totals.completedRuns()),
+                Math.max(0L, totals.failedRuns()),
+                Math.max(0L, totals.timedOutRuns()),
+                Math.max(0L, totals.cancelledRuns()),
+                Math.max(0L, totals.runningRuns()),
+                Math.max(0L, totals.windowSuspendedRuns()),
+                activeSuspendedRuns,
+                Math.max(0L, totals.guardDeniedCount()),
+                Math.max(0L, totals.distinctUsers()),
+                Math.max(0L, totals.identifiedRuns()),
+                Math.max(0L, totals.recordedTokens()),
+                Math.max(0L, totals.recordedTokenRuns()),
+                trendBuckets,
+                topAgents,
+                projects);
+    }
+
+    private static String formatOverviewBucketKey(LocalDateTime bucketTime, boolean hourly) {
+        return hourly
+                ? String.format("%04d-%02d-%02dT%02d:00",
+                        bucketTime.getYear(), bucketTime.getMonthValue(), bucketTime.getDayOfMonth(), bucketTime.getHour())
+                : bucketTime.toLocalDate().toString();
+    }
+
+    private static String formatOverviewBucketLabel(LocalDateTime bucketTime, boolean hourly) {
+        return hourly
+                ? String.format("%02d:00", bucketTime.getHour())
+                : String.format("%02d-%02d", bucketTime.getMonthValue(), bucketTime.getDayOfMonth());
+    }
+
+    private Consumer<LambdaQueryWrapper<RuntimeRunEntity>> recentFilter(
+            String projectCode, String status, String runType, String entryType,
+            String agentId, String userId, String sessionId, String keyword, int days) {
+        LocalDateTime since = LocalDateTime.now().minusDays(safeDays(days));
+        String canonicalStatus = StringUtils.hasText(status) ? RuntimeRunStatus.parse(status).name() : null;
+        return wrapper -> wrapper.isNotNull(RuntimeRunEntity::getTraceId)
+                .ge(RuntimeRunEntity::getStartedAt, since)
                 .eq(StringUtils.hasText(projectCode), RuntimeRunEntity::getProjectCode, trim(projectCode))
                 .eq(StringUtils.hasText(canonicalStatus), RuntimeRunEntity::getStatus, canonicalStatus)
                 .eq(StringUtils.hasText(runType), RuntimeRunEntity::getRunType, upper(runType))
@@ -182,47 +366,50 @@ public class RuntimeRunOpsQueryService {
                         .or().like(RuntimeRunEntity::getErrorMessage, trim(keyword))
                         .or().like(RuntimeRunEntity::getUserId, trim(keyword))
                         .or().like(RuntimeRunEntity::getExternalUserId, trim(keyword))
-                        .or().eq(RuntimeRunEntity::getSessionId, trim(keyword)))
-                .orderByDesc(RuntimeRunEntity::getStartedAt)
+                        .or().eq(RuntimeRunEntity::getSessionId, trim(keyword)));
+    }
+
+    private List<RuntimeRunEntity> findRecentRuns(Consumer<LambdaQueryWrapper<RuntimeRunEntity>> filter,
+                                                 int limit, boolean includeSnapshot) {
+        LambdaQueryWrapper<RuntimeRunEntity> wrapper = includeSnapshot ? new LambdaQueryWrapper<>() : withoutSnapshot();
+        filter.accept(wrapper);
+        wrapper.orderByDesc(RuntimeRunEntity::getStartedAt)
                 .orderByDesc(RuntimeRunEntity::getId)
-                .last("limit " + safeLimit);
+                .last("limit " + limit);
         return safeList(runMapper.selectList(wrapper));
     }
 
-    /** 既有 Trace 列表的分页与字段投影，由运行主记录所属模块维护。 */
-    public List<RuntimeTraceSummaryView> listRecentTraces(String userId, int limit, int days) {
-        int safeLimit = Math.max(1, Math.min(limit, 200));
-        int safeDays = Math.max(1, Math.min(days, 30));
-        LambdaQueryWrapper<RuntimeRunEntity> wrapper = withoutSnapshot()
-                .ge(RuntimeRunEntity::getStartedAt, LocalDateTime.now().minusDays(safeDays))
-                .orderByDesc(RuntimeRunEntity::getStartedAt)
-                .orderByDesc(RuntimeRunEntity::getId)
-                .last("limit " + safeLimit);
-        if (StringUtils.hasText(userId)) {
-            wrapper.eq(RuntimeRunEntity::getUserId, userId.trim());
-        }
-        return runMapper.selectList(wrapper).stream()
-                .map(this::toTraceSummary)
-                .toList();
+    private RuntimeRunOpsTotals completeTotals(List<RuntimeRunEntity> runs) {
+        long failed = runs.stream().filter(row -> "FAILED".equals(row.getStatus())
+                || "TIMED_OUT".equals(row.getStatus())).count();
+        long approvals = runs.stream().filter(row -> "SUSPENDED".equals(row.getStatus())
+                && "APPROVAL".equals(row.getSuspensionReason())).count();
+        var latency = runs.stream().map(RuntimeRunEntity::getLatencyMs)
+                .filter(Objects::nonNull).mapToInt(Integer::intValue).average();
+        return new RuntimeRunOpsTotals(runs.size(), failed, approvals,
+                latency.isPresent() ? Math.round(latency.getAsDouble()) : null);
+    }
+
+    private RuntimeRunOpsTotals matchingTotals(Consumer<LambdaQueryWrapper<RuntimeRunEntity>> filter) {
+        var aggregate = new QueryWrapper<RuntimeRunEntity>().select(
+                "COUNT(*) AS runs",
+                "COUNT(CASE WHEN status IN ('FAILED', 'TIMED_OUT') THEN 1 END) AS failed",
+                "COUNT(CASE WHEN status = 'SUSPENDED' AND suspension_reason = 'APPROVAL' THEN 1 END) AS waitingApproval",
+                "AVG(latency_ms) AS averageLatencyMs").lambda();
+        filter.accept(aggregate);
+        var rows = runMapper.selectMaps(aggregate);
+        if (rows.isEmpty()) return null;
+        var totals = new java.util.TreeMap<String, Object>(String.CASE_INSENSITIVE_ORDER);
+        totals.putAll(rows.get(0));
+        return new RuntimeRunOpsTotals(((Number) totals.get("runs")).longValue(),
+                ((Number) totals.get("failed")).longValue(), ((Number) totals.get("waitingApproval")).longValue(),
+                totals.get("averageLatencyMs") instanceof Number ms ? Math.round(ms.doubleValue()) : null);
     }
 
     /** 列表只做摘要，不读每行几十 KB 的 snapshot_json；详情与诊断仍读完整行。 */
     private static LambdaQueryWrapper<RuntimeRunEntity> withoutSnapshot() {
         return new LambdaQueryWrapper<RuntimeRunEntity>()
                 .select(RuntimeRunEntity.class, field -> !"snapshot_json".equals(field.getColumn()));
-    }
-
-    private RuntimeTraceSummaryView toTraceSummary(RuntimeRunEntity run) {
-        return new RuntimeTraceSummaryView(
-                run.getTraceId(),
-                run.getSessionId(),
-                run.getUserId(),
-                StringUtils.hasText(run.getAgentName()) ? run.getAgentName() : run.getWorkflowName(),
-                run.getEntryType(),
-                run.getToolCallCount() == null ? 0 : run.getToolCallCount(),
-                RuntimeRunStatus.parse(run.getStatus()) == RuntimeRunStatus.COMPLETED ? 1L : 0L,
-                run.getStartedAt(),
-                run.getEndedAt());
     }
 
     public RuntimeRunOpsComparisonView compare(String baselineTraceId, String candidateTraceId) {
@@ -241,25 +428,21 @@ public class RuntimeRunOpsQueryService {
                                                      String status,
                                                      String runType,
                                                      String entryType,
-                                                    String agentId,
-                                                    String userId,
-                                                    int limit,
-                                                    int days) {
-        return diagnostics(projectCode, status, runType, entryType, agentId, userId, null, limit, days);
-    }
-
-    public RuntimeRunOpsDiagnosticsView diagnostics(String projectCode,
-                                                     String status,
-                                                     String runType,
-                                                     String entryType,
                                                      String agentId,
                                                      String userId,
                                                      String keyword,
                                                      int limit,
                                                      int days) {
-        List<RuntimeRunEntity> runs = findRecentRuns(
-                projectCode, status, runType, entryType, agentId, userId, keyword, limit, days);
-        if (runs.isEmpty()) return diagnosticsCalculator.calculate(List.of());
+        var filter = recentFilter(projectCode, status, runType, entryType, agentId, userId, null, keyword, days);
+        int sampleLimit = safeLimit(limit);
+        // One look-ahead row distinguishes a complete result from a truncated sample.
+        // Only the latter needs a separate aggregate. Never load child evidence past the sample.
+        List<RuntimeRunEntity> matched = findRecentRuns(filter, sampleLimit + 1, true);
+        if (matched.isEmpty()) return new RuntimeRunOpsDiagnosticsView(
+                List.of(), List.of(), new RuntimeRunOpsTotals(0, 0, 0, null));
+        boolean truncated = matched.size() > sampleLimit;
+        List<RuntimeRunEntity> runs = truncated ? matched.subList(0, sampleLimit) : matched;
+        RuntimeRunOpsTotals totals = truncated ? matchingTotals(filter) : completeTotals(runs);
         List<String> traceIds = runs.stream().map(RuntimeRunEntity::getTraceId).distinct().toList();
         Map<String, RuntimeTraceRecords> records = traceRecordQuery.findRecordsByTraceIds(traceIds);
         Map<String, List<RuntimeGuardDecisionLogEntity>> guards = new HashMap<>();
@@ -270,7 +453,8 @@ public class RuntimeRunOpsQueryService {
                 .map(run -> detailView(run, records.get(run.getTraceId()),
                         guards.getOrDefault(run.getTraceId(), List.of())))
                 .toList();
-        return diagnosticsCalculator.calculate(details);
+        var diagnostics = diagnosticsCalculator.calculate(details);
+        return new RuntimeRunOpsDiagnosticsView(diagnostics.failureClusters(), diagnostics.versionComparisons(), totals);
     }
 
     private List<RuntimeGuardDecisionLogEntity> findGuardDecisions(String traceId) {
@@ -397,8 +581,7 @@ public class RuntimeRunOpsQueryService {
                 run.getWorkflowVersionId(),
                 run.getWorkflowVersion(),
                 run.getRuntimeType(),
-                parseMap(run.getSnapshotJson()),
-                run.getSnapshotJson());
+                parseMap(run.getSnapshotJson()));
     }
 
     private List<RuntimeRunOpsExecutionPathItemView> executionPath(List<RuntimeRunOpsSpanView> spans) {
@@ -412,7 +595,6 @@ public class RuntimeRunOpsQueryService {
         List<RuntimeRunOpsExecutionPathItemView> path = new ArrayList<>();
         for (RuntimeRunOpsSpanView span : spans) {
             Map<String, Object> metadata = span.metadata() == null ? Map.of() : span.metadata();
-            Map<String, Object> step = mapValue(metadata.get("step"));
             RuntimeRunOpsSpanView parent = StringUtils.hasText(span.parentSpanId())
                     ? bySpanId.get(span.parentSpanId())
                     : null;
@@ -426,18 +608,12 @@ public class RuntimeRunOpsQueryService {
                     span.nodeId(),
                     span.toolName(),
                     span.runtimeType(),
-                    firstText(
-                            text(metadata.get("fromNodeId")), text(metadata.get("source")),
-                            text(step.get("fromNodeId")), text(step.get("source")), text(step.get("from")),
-                            parent == null ? null : parent.nodeId()),
-                    firstText(
-                            text(metadata.get("toNodeId")), text(metadata.get("target")),
-                            text(step.get("toNodeId")), text(step.get("target")), text(step.get("to")),
-                            span.nodeId()),
-                    firstText(text(metadata.get("condition")), text(step.get("condition"))),
-                    firstText(text(metadata.get("route")), text(step.get("route"))),
-                    firstText(text(metadata.get("workflowStatus")), text(step.get("workflowStatus")), span.status()),
-                    firstText(text(metadata.get("interactionId")), text(step.get("interactionId"))),
+                    firstText(text(metadata.get("fromNodeId")), parent == null ? null : parent.nodeId()),
+                    firstText(text(metadata.get("toNodeId")), span.nodeId()),
+                    text(metadata.get("condition")),
+                    text(metadata.get("route")),
+                    firstText(text(metadata.get("workflowStatus")), span.status()),
+                    text(metadata.get("interactionId")),
                     span.startedAt(),
                     span.endedAt()));
         }
@@ -679,11 +855,6 @@ public class RuntimeRunOpsQueryService {
         } catch (Exception ignored) {
             return Map.of();
         }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> mapValue(Object value) {
-        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : Map.of();
     }
 
     private int safeLimit(int limit) {

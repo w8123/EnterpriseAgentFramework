@@ -1,7 +1,12 @@
 package com.enterprise.ai.reach.spring;
 
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
+import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
+
+import com.enterprise.ai.agent.registry.RegistryContracts.CapabilityRegistration;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodCatalogService;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodDefinition;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodExecutionRevision;
+import com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures;
 import com.enterprise.ai.agent.registry.RegistryCredentialEntity;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
 import com.enterprise.ai.capability.internal.CapabilityInvocationPolicyException;
@@ -34,14 +39,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * E1 local-only integration: actual SDK scanner/registry declaration, actual
- * owner validation and outbound HTTP, then the actual endpoint/invoker Java
- * binding. No development project endpoint is contacted.
+ * Local SDK scan, owner validation and signed HTTP binding to a loopback endpoint.
+ * The accepted projection, source state and credential are fixtures.
  */
 class ConsoleBusinessMethodSdkEndpointIntegrationTest {
 
@@ -91,6 +94,33 @@ class ConsoleBusinessMethodSdkEndpointIntegrationTest {
     }
 
     @Test
+    void sdkRegistersWithSignedHeadersWithoutCredentialsInTheProjectBody() {
+        var requests = new java.util.ArrayList<com.fasterxml.jackson.databind.JsonNode>();
+        var client = new ReachAiRegistryClient(properties(), new ReachCapabilityBeanScanner(new Object[]{fixture}),
+                (method, url, headers, body) -> {
+                    if (url.endsWith("/api/registry/projects/register")) {
+                        assertEquals("POST", method);
+                        assertEquals("orders-app", headers.get("X-ReachAI-App-Key"));
+                        assertTrue(headers.containsKey("X-ReachAI-Signature"));
+                        requests.add(json.valueToTree(body));
+                    }
+                    return "{}";
+                });
+        client.registerAndSync();
+        assertEquals(1, requests.size());
+        var body = requests.get(0);
+        assertEquals("orders", body.path("projectCode").asText());
+        assertFalse(body.has("appKey") || body.has("appSecret"));
+    }
+
+    @Test
+    void rejectsMissingInvocationTokenBeforeCallingBusinessMethod() {
+        assertThrows(ReachAiInvocationUnauthorizedException.class,
+                () -> endpoint.invoke("orders.none", null, Map.of()));
+        assertEquals(0, fixture.noneCalls.get());
+    }
+
+    @Test
     void actualSdkDeclarationAndEndpointBindNoArgsScalarDtoMapAndCollection() throws Exception {
         invoke("orders.none", Map.of());
         invoke("orders.scalar", Map.of("orderNo", "S-1"));
@@ -133,14 +163,14 @@ class ConsoleBusinessMethodSdkEndpointIntegrationTest {
         assertEquals(0, fixture.quantitiesCalls.get());
     }
 
-    private void invoke(String qualifiedName, Map<String, Object> input) throws Exception {
-        ToolDefinitionEntity tool = tool(qualifiedName);
-        ToolDefinitionMapper mapper = mock(ToolDefinitionMapper.class);
-        when(mapper.selectOne(any())).thenReturn(tool);
+    private void invoke(String methodCode, Map<String, Object> input) throws Exception {
+        String qualifiedName = "orders:" + methodCode;
+        var method = method(methodCode);
+        var methods = mock(BusinessMethodCatalogService.class);
+        when(methods.find(qualifiedName)).thenReturn(Optional.of(method));
         RegistrySecurityService credentials = mock(RegistrySecurityService.class);
         RegistryCredentialEntity credential = new RegistryCredentialEntity();
         credential.setId(1L); credential.setRevision(1L); credential.setProjectId(7L); credential.setProjectCode("orders"); credential.setStatus("ACTIVE");
-        credential.setProjectCode("orders");
         credential.setAppKey("orders-app");
         credential.setAppSecret("local-test-secret");
         when(credentials.findPrimaryActiveCredential("orders")).thenReturn(Optional.of(credential));
@@ -148,16 +178,16 @@ class ConsoleBusinessMethodSdkEndpointIntegrationTest {
         CapabilityChangePolicy policy = new CapabilityChangePolicy(json);
         CapabilityChangeLifecycle lifecycle = mock(CapabilityChangeLifecycle.class);
         CapabilitySourceStateEntity state = new CapabilitySourceStateEntity();
-        String hash = policy.contractHash(tool);
+        String hash = method.revision().getInvocationHash();
         state.setSourceContractHash(hash);
         state.setAcceptedContractHash(hash);
         state.setAvailability("READY");
         when(lifecycle.sourceState(qualifiedName)).thenReturn(state);
-        CapabilityToolExecutionService service = new CapabilityToolExecutionService(com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.catalog(mapper),
+        CapabilityToolExecutionService service = new CapabilityToolExecutionService(methods,
                 new DefaultCapabilityHttpToolInvoker(
                         new RestTemplateBuilder(), mock(CapabilityOutboundTransportPolicy.class), new ObjectMapper()),
                 credentials, new CapabilitySourceContractGuard(lifecycle, policy));
-        service.execute(qualifiedName, Map.of(
+        service.execute(CapabilityInvocationRequest.fromRuntime(qualifiedName, Map.of(
                 "invocationId", "e1-" + qualifiedName.replace('.', '-') + "-" + httpRequests.get(),
                 "input", input,
                 "context", Map.of(),
@@ -168,33 +198,20 @@ class ConsoleBusinessMethodSdkEndpointIntegrationTest {
                         "expectedQualifiedName", qualifiedName,
                         "expectedProjectCode", "orders",
                         "expectedProjectId", 7L,
-                        "expectedContractHash", hash, "expectedExecutionRevision", com.enterprise.ai.capability.internal.BusinessMethodExecutionFixtures.executionRevision(tool),
-                        "requireSignedInvocation", true)));
+                        "expectedContractHash", hash, "expectedExecutionRevision", BusinessMethodExecutionRevision.of(method, credential),
+                        "requireSignedInvocation", true))));
     }
 
-    private ToolDefinitionEntity tool(String qualifiedName) throws Exception {
-        Map<String, Object> registration = registrations.get(qualifiedName);
-        ToolDefinitionEntity tool = new ToolDefinitionEntity();
-        tool.setId(1L);
-        tool.setName(qualifiedName.substring(qualifiedName.indexOf('.') + 1));
-        tool.setTitle(String.valueOf(registration.get("title")));
-        tool.setQualifiedName(qualifiedName);
-        tool.setAssetType("BUSINESS_METHOD");
-        tool.setProjectId(7L);
-        tool.setProjectCode("orders");
-        tool.setSourceQualifiedName(qualifiedName);
-        tool.setSourceLocation("sdk:orders:" + qualifiedName);
-        tool.setEnabled(true);
-        tool.setSideEffect(String.valueOf(registration.get("sideEffect")));
-        tool.setHttpMethod(String.valueOf(registration.get("httpMethod")));
-        tool.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-        tool.setContextPath("");
-        tool.setEndpointPath(String.valueOf(registration.get("endpointPath")));
-        tool.setRequestBodyType(String.valueOf(registration.get("requestBodyType")));
-        tool.setResponseType(String.valueOf(registration.get("responseType")));
-        tool.setParametersJson(json.writeValueAsString(registration.get("parameters")));
-        tool.setCapabilityMetadataJson(json.writeValueAsString(registration.get("metadata")));
-        return tool;
+    private BusinessMethodDefinition method(String methodCode) {
+        Map<String, Object> registration = registrations.get(methodCode);
+        var declaration = new CapabilityRegistration(methodCode, String.valueOf(registration.get("title")),
+                String.valueOf(registration.get("description")), String.valueOf(registration.get("httpMethod")),
+                "http://127.0.0.1:" + server.getAddress().getPort(), "", String.valueOf(registration.get("endpointPath")),
+                String.valueOf(registration.get("requestBodyType")), String.valueOf(registration.get("responseType")),
+                String.valueOf(registration.get("sideEffect")), true,
+                json.convertValue(registration.get("parameters"), new TypeReference<>() { }),
+                json.convertValue(registration.get("metadata"), new TypeReference<>() { }));
+        return BusinessMethodExecutionFixtures.accepted(1L, "orders", declaration);
     }
 
     private Map<String, Map<String, Object>> registrations(List<Map<String, Object>> values) {
@@ -210,7 +227,6 @@ class ConsoleBusinessMethodSdkEndpointIntegrationTest {
         properties.getRegistry().setUrl("http://registry.local");
         properties.getRegistry().setAppKey("orders-app");
         properties.getRegistry().setAppSecret("local-test-secret");
-        properties.getCapability().setRequireInvocationToken(true);
         return properties;
     }
 

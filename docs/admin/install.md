@@ -23,6 +23,8 @@
 
 ## 选一种安装方式
 
+新装时，内置 MySQL 自动创建专用空库。使用外部数据库时，请先准备 MySQL 8 空库或达梦 DM8 空模式。启用首次初始化时，首个服务获取数据库会话锁后建表并写入种子和版本记录。也可由 DBA 按[新环境](../../sql/README.md#新环境)预建。已有表时先用目标版本做[升级检查](operations.md#升级)。关闭自动初始化仍会检查版本。
+
 下面几种方式使用同一套服务。公开镜像名为 `reachai-server-public` 和 `reachai-web-public`。使用自建镜像仓库时，请按这两个名称同步镜像。旧安装目录里的 Compose 文件不会随镜像自动更新，切换前请备份目录并同步更新部署文件。
 
 ### 方式一：Linux 服务器（给团队用）
@@ -41,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/w8123/EnterpriseAgentFramework/main
 | `--port 8080` | 访问端口 |
 | `--with-milvus` | 同时装 Milvus，知识库才能做向量检索（多占约 1.5G 内存） |
 | `--dm` | 使用外部达梦 DM8，先准备[独立应用模式](#使用达梦-dm8) |
-| `--external-db` | 用你自己的 MySQL（库要提前建好，空库即可） |
+| `--external-db` | 使用外部 MySQL 8，新装前建好专用 `utf8mb4` 空库 |
 | `--version v0.1.0` | 固定镜像版本，默认 `dev` 跟随最新开发版 |
 | `--registry <地址>` | 换镜像仓库（国内加速） |
 | `--dir /data/reachai` | 换安装目录 |
@@ -128,9 +130,9 @@ REACHAI_DB_SCHEMA=REACHAI
 REACHAI_DB_PASSWORD=
 ```
 
-请用实际内网地址，并通过受保护配置补齐密码。也可以用 `REACHAI_DB_URL` 指定 JDBC 地址，用户名、密码单独配置。不要混用不同目标的 `SPRING_DATASOURCE_*`、`REACHAI_DB_*` 或旧连接地址。六个服务应指向同一应用模式。已有 MySQL 部署继续使用原配置即可。
+请用实际内网地址，并通过受保护配置补齐密码。也可以用 `REACHAI_DB_URL` 指定 JDBC 地址，用户名、密码单独配置。不要混用不同目标的 `SPRING_DATASOURCE_*`、`REACHAI_DB_*` 或旧连接地址。六个服务应指向同一应用模式。继续使用原 MySQL 库前，先确认目标版本的检查结果为 `READY`。
 
-安装前按[数据库准备要求](../../sql/README.md#新环境)核对模式、编码、权限和安装方式。新库由首个服务初始化。需要 DBA 预建、版本检查或登记旧库时，见[版本检查与升级](../../sql/README.md#版本检查与升级)。将已有 MySQL 部署切到空达梦会得到一套空系统，业务数据和原有密钥须单独迁移与验证。
+安装前按[数据库准备要求](../../sql/README.md#新环境)核对模式、编码、权限和安装方式。将已有 MySQL 部署切到空达梦会得到一套空系统，业务数据和原有密钥须单独迁移与验证。
 
 ## 装好后目录里有什么
 
@@ -148,14 +150,14 @@ reachai/                 （root 安装在 /opt/reachai，其他用户在 ~/reac
 
 ## 按需开启文档工作台
 
-1. 已有库先备份，按 [SQL 清单](../../sql/README.md) 应用文档增量。新建空库沿用自动初始化。
+1. 文档、快照与防重放表已随基线创建。已有部署启用文档服务前，按[版本检查与升级](../../sql/README.md#版本检查与升级)确认数据库为 `READY`。
 2. 在部署目录的 `reachai.env` 中给 `COMPOSE_PROFILES` 追加 `document`，保留原有各项。例如原值为 `mysql` 时改成 `mysql,document`。同时设置 `REACHAI_DOCUMENT_ENABLED=true`。使用包含文档模块的新镜像，按原方式更新服务。
 3. 独立 JAR 环境启动 `reachai-document-service`，默认端口 18609。给 Control 设置上述开关和内网 `REACHAI_DOCUMENT_SERVICE_URL`。两端沿用相同的内部密钥与数据库配置，勿向浏览器开放服务端口。反向代理须允许完整请求体，文档命令上限 13 MiB。
 4. 确认文档服务的 `/actuator/health` 可用，登录后打开「我的 → 文档工作台」，新建、保存并重新打开一份测试稿。业务系统接入另见[嵌入文档工作台](../developer/embed-documents.md)。
 
 ### 配置 PDF 编辑环境
 
-已启用文档服务的实例沿用原文档表，无需为 PDF 新增表。先更新 Document 和 Control，再更新管理端和业务系统使用的文档 SDK。源码中的服务端镜像构建步骤会安装 PDFluent、PDFium、Poppler 和文泉驿字体。沿用旧镜像时需重新构建或换用包含这些依赖的版本。
+PDF 功能复用基线中的文档表，无需另行建表。先更新 Document 和 Control，再更新管理端和业务系统使用的文档 SDK。源码中的服务端镜像构建步骤会安装 PDFluent、PDFium、Poppler 和文泉驿字体。沿用旧镜像时需重新构建或换用包含这些依赖的版本。
 
 独立 JAR 只需在 Document 主机准备运行环境。更新服务时同步安装新版依赖。PDFluent 改写后若超过 8 MiB，会先用 pikepdf 无损压缩对象流，再执行回读和版面核验。压缩后仍超限则保留原版本。安装 Python 3.11 或更高版本和 Poppler，让服务账号可从 PATH 执行 `pdftotext` 与 `pdftoppm`。在源码根目录创建专用环境，以下为 Windows 示例。
 
@@ -163,6 +165,8 @@ reachai/                 （root 安装在 /opt/reachai，其他用户在 ~/reac
 python -m venv .reachai/pdf-runtime
 .\.reachai\pdf-runtime\Scripts\python.exe -m pip install --only-binary=:all: -r services/reachai-document-service/requirements-pdf.txt
 ```
+
+文档服务只用 Pillow 的常规图像处理功能。[Pillow 的 ImageMath 公告](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)涉及整数除法和取模。文档和 Office、Full 沙箱镜像在构建时移除相关扩展并验证它不能加载。自行安装的 Python 环境仍包含扩展，请勿用 ImageMath 处理不可信输入，升级到修复版本后再启用相关计算。
 
 Linux 可使用 `python3 -m venv .reachai/pdf-runtime` 和 `.reachai/pdf-runtime/bin/python` 执行相同的 pip 安装命令。服务从当前目录向上两级查找上述虚拟环境。部署路径不同时把 `REACHAI_PDF_PYTHON` 指向解释器的绝对路径。服务账号需要独立的可写临时目录，建议以低权限运行并限制容器内存与网络访问。
 

@@ -13,7 +13,7 @@
         </tr>
       </tbody>
     </table>
-    <p class="shortcut-hint">Mac 上用 ⌘ 代替 Ctrl。在输入框里打字时快捷键不生效。</p>
+    <p class="shortcut-hint">Mac 上用 ⌘ 代替 Ctrl。输入框内仍可用 Ctrl + S 保存，其他画布快捷键暂停。</p>
   </AppDialog>
 </template>
 

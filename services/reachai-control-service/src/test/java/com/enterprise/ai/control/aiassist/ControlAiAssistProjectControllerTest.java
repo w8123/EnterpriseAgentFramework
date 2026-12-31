@@ -160,7 +160,7 @@ class ControlAiAssistProjectControllerTest {
                 .endsWith("/api/ai-assist/artifacts/embed-chat/1.0.0-SNAPSHOT.tgz"));
         assertNotNull(response.getBody().sdkArtifacts().get(2).integritySha256());
         assertEquals(64, response.getBody().sdkArtifacts().get(2).integritySha256().length());
-        assertTrue(response.getBody().sdkArtifacts().get(2).installCommand()
+        assertTrue(response.getBody().sdkArtifacts().get(2).installCommandTemplate()
                 .contains("scripts/install-embed-chat.mjs"));
         assertEquals("@reachai/embed-chat", response.getBody().sdkArtifacts().get(2).packageName());
         assertEquals("reachai-onboarding/artifacts/reachai-embed-chat-1.0.0-SNAPSHOT.tgz",

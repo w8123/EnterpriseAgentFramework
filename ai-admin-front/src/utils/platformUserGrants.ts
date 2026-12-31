@@ -42,7 +42,7 @@ export interface PlatformGrantEditorRow {
   roleId: number
   roleCode?: string
   roleName?: string
-  scopeType: 'GLOBAL' | 'PROJECT'
+  scopeType: 'GLOBAL' | 'PROJECT' | 'INDEPENDENT'
   projectIds: number[]
   /** 用户显式选择了「全部项目」，或由服务端非全局专属角色的既有 GLOBAL 授权载入 */
   explicitGlobal?: boolean
@@ -52,10 +52,22 @@ export interface PlatformGrantEditorRow {
   resolvedProjectScopes?: Record<number, string>
   /** 切到全局范围时暂存的项目选择草稿，切回指定项目或从平台管理员切回其他角色时恢复 */
   stashedProjectSelection?: PlatformGrantProjectStash
-  /** 同角色下的附加或扩展作用域原始授权，未改动该行角色/范围时原样保留 */
+  /** 冲突行只展示所有原值，只能整行删除后重新授权。 */
   preservedGrants?: PlatformGrantPreservedCommand[]
-  /** 仅含扩展作用域授权（无 GLOBAL 原始记录）时标记，避免保存时凭空提升为 GLOBAL:* */
-  omitPrimaryGlobal?: boolean
+  /** 未解析项目只能原角色原编码保留。 */
+  originalRoleId?: number
+}
+
+const independentPermissions = new Set([
+  'agent:read', 'agent:write', 'agent:debug', 'agent:evaluate', 'agent:publish', 'agent:delete',
+  'workflow:read', 'workflow:write', 'workflow:debug', 'workflow:publish', 'workflow:delete', 'workflow:rollback',
+  'knowledge:read', 'knowledge:write', 'model:read', 'model:manage',
+  'skill:read', 'skill:import', 'skill:review', 'skill:publish', 'skill:bind', 'skill:script:approve',
+])
+
+export function supportsIndependentScope(role?: { roleCode: string; roleKind: string; permissionCodes: string[] }) {
+  return role?.roleKind === 'CUSTOM' && !isBuiltInSystemRole(role) && !!role.permissionCodes?.length
+    && role.permissionCodes.every(permission => independentPermissions.has(permission))
 }
 
 export function normalizeRoleCode(roleCode?: string | null): string {
@@ -102,17 +114,17 @@ export function resolveScopeValueToProjectId(
 ): number | null {
   const normalized = scopeValue?.trim()
   if (!normalized || normalized === '*') return null
-  const byCode = projects.find((p) => p.projectCode === normalized)
-  if (byCode) return byCode.id
-  const id = Number(normalized)
-  if (Number.isFinite(id) && projects.some((p) => p.id === id)) {
-    return id
-  }
-  return null
+  return projects.find((p) => p.projectCode === normalized)?.id ?? null
 }
 
-export function projectScopeValue(project: ScanProject): string {
-  return project.projectCode?.trim() || String(project.id)
+export function projectScopeValue(project?: ScanProject): string {
+  return project?.projectCode?.trim() || ''
+}
+
+function rowProjectScopeValue(row: PlatformGrantEditorRow, id: number, projects: ScanProject[]) {
+  // 授权按项目编码生效。目录刷新后同一个选项 ID 不能改写已经载入的编码。
+  return row.unknownProjectScopes?.[id] ?? row.resolvedProjectScopes?.[id]
+    ?? projectScopeValue(projects.find(item => item.id === id))
 }
 
 export function formatProjectScopeLabel(
@@ -120,7 +132,7 @@ export function formatProjectScopeLabel(
   projects: ScanProject[],
 ): string {
   const normalized = scopeValue?.trim()
-  if (!normalized || normalized === '*') return '全部'
+  if (!normalized || normalized === '*') return '无效项目范围'
   const projectId = resolveScopeValueToProjectId(normalized, projects)
   if (projectId != null) {
     const project = projects.find((p) => p.id === projectId)
@@ -152,6 +164,7 @@ export function updateRowKnownProjects(
   nextKnownIds: number[],
   projects: ScanProject[] = [],
 ): PlatformGrantEditorRow {
+  if (row.preservedGrants?.length) return row
   const unknownIds = row.projectIds.filter((id) => id < 0 && Boolean(row.unknownProjectScopes?.[id]))
   const dedupKnown: number[] = []
   for (const rawId of nextKnownIds) {
@@ -162,12 +175,8 @@ export function updateRowKnownProjects(
   }
   const nextResolved: Record<number, string> = {}
   for (const id of dedupKnown) {
-    const project = projects.find((item) => item.id === id)
-    if (project) {
-      nextResolved[id] = projectScopeValue(project)
-    } else if (row.resolvedProjectScopes?.[id]) {
-      nextResolved[id] = row.resolvedProjectScopes[id]
-    }
+    const code = rowProjectScopeValue(row, id, projects)
+    if (code) nextResolved[id] = code
   }
   return {
     ...row,
@@ -181,6 +190,7 @@ export function removeRowUnknownProject(
   row: PlatformGrantEditorRow,
   placeholderId: number,
 ): PlatformGrantEditorRow {
+  if (row.preservedGrants?.length) return row
   const nextUnknown = { ...(row.unknownProjectScopes ?? {}) }
   delete nextUnknown[placeholderId]
   return {
@@ -231,14 +241,13 @@ export function applyRoleSelectionToGrantRow(
   row: PlatformGrantEditorRow,
   role: { id: number; roleCode?: string | null; roleName?: string | null },
 ): PlatformGrantEditorRow {
+  if (row.preservedGrants?.length) return row
   const sameRole = row.roleId === role.id
   const policy = resolveRoleScopePolicy(role.roleCode)
   const basePatch = {
     roleId: role.id,
     roleCode: role.roleCode ?? undefined,
     roleName: role.roleName ?? undefined,
-    preservedGrants: sameRole ? row.preservedGrants : undefined,
-    omitPrimaryGlobal: sameRole ? row.omitPrimaryGlobal : false,
   }
 
   if (policy === 'GLOBAL_ONLY') {
@@ -250,7 +259,6 @@ export function applyRoleSelectionToGrantRow(
       unknownProjectScopes: undefined,
       resolvedProjectScopes: undefined,
       explicitGlobal: false,
-      omitPrimaryGlobal: false,
       stashedProjectSelection: captureProjectStash(row),
     }
   }
@@ -265,11 +273,11 @@ export function applyRoleSelectionToGrantRow(
       unknownProjectScopes: restored.unknownProjectScopes,
       resolvedProjectScopes: restored.resolvedProjectScopes,
       explicitGlobal: false,
-      omitPrimaryGlobal: false,
       stashedProjectSelection: undefined,
     }
   }
 
+  if (sameRole && row.scopeType === 'INDEPENDENT') return { ...row, ...basePatch }
   if (row.scopeType === 'GLOBAL' && row.explicitGlobal) {
     return {
       ...row,
@@ -288,7 +296,6 @@ export function applyRoleSelectionToGrantRow(
     unknownProjectScopes: restored.unknownProjectScopes,
     resolvedProjectScopes: restored.resolvedProjectScopes,
     explicitGlobal: false,
-    omitPrimaryGlobal: false,
     stashedProjectSelection: undefined,
   }
 }
@@ -298,23 +305,23 @@ export function applyRoleSelectionToGrantRow(
  */
 export function applyScopeSelectionToGrantRow(
   row: PlatformGrantEditorRow,
-  nextScope: 'GLOBAL' | 'PROJECT',
+  nextScope: PlatformGrantEditorRow['scopeType'],
   roleCode?: string | null,
 ): PlatformGrantEditorRow {
+  if (row.preservedGrants?.length) return row
   const policy = resolveRoleScopePolicy(roleCode ?? row.roleCode)
   if (policy === 'GLOBAL_ONLY' && nextScope !== 'GLOBAL') return row
   if (policy === 'PROJECT_ONLY' && nextScope !== 'PROJECT') return row
 
-  if (nextScope === 'GLOBAL') {
+  if (nextScope === 'GLOBAL' || nextScope === 'INDEPENDENT') {
+    if (nextScope === 'INDEPENDENT' && isReservedSystemRoleCode(roleCode ?? row.roleCode)) return row
     return {
       ...row,
-      scopeType: 'GLOBAL',
+      scopeType: nextScope,
       projectIds: [],
       unknownProjectScopes: undefined,
       resolvedProjectScopes: undefined,
-      explicitGlobal: true,
-      preservedGrants: undefined,
-      omitPrimaryGlobal: false,
+      explicitGlobal: nextScope === 'GLOBAL',
       stashedProjectSelection: captureProjectStash(row),
     }
   }
@@ -327,207 +334,93 @@ export function applyScopeSelectionToGrantRow(
     unknownProjectScopes: restored.unknownProjectScopes,
     resolvedProjectScopes: restored.resolvedProjectScopes,
     explicitGlobal: false,
-    preservedGrants: undefined,
-    omitPrimaryGlobal: false,
     stashedProjectSelection: undefined,
   }
 }
 
-/** 将 API 返回的多条授权按角色合并为编辑行，未知项目与附加授权全部保留 */
+function supportedScope(roleCode: string | undefined, scopeType: string, scopeValue: string) {
+  const policy = resolveRoleScopePolicy(roleCode)
+  if (scopeType === 'PROJECT') return policy !== 'GLOBAL_ONLY' && !!scopeValue && scopeValue !== '*'
+  if (scopeValue !== '*' || policy === 'PROJECT_ONLY') return false
+  return scopeType === 'GLOBAL' || (scopeType === 'INDEPENDENT' && !isReservedSystemRoleCode(roleCode))
+}
+
+/** 同角色的多个项目可编辑。混合、重复或不支持的范围保留全部原值，等待整行重配。 */
 export function grantsToEditorRows(
   grants: PlatformUserRoleGrant[],
   projects: ScanProject[],
 ): PlatformGrantEditorRow[] {
-  interface RoleBucket {
-    roleId: number
-    roleCode?: string
-    roleName?: string
-    hasStandardGlobal: boolean
-    projectIds: number[]
-    unknownProjectScopes: Record<number, string>
-    resolvedProjectScopes: Record<number, string>
-    extraProjectGrants: PlatformGrantPreservedCommand[]
-    otherGrants: PlatformGrantPreservedCommand[]
-  }
-
-  const buckets = new Map<number, RoleBucket>()
-  let nextPlaceholderId = -1
-  const unknownPlaceholderByRoleAndScope = new Map<string, number>()
-
+  const groups = new Map<number, PlatformUserRoleGrant[]>()
   for (const grant of grants) {
-    const bucket: RoleBucket = buckets.get(grant.roleId) ?? {
-      roleId: grant.roleId,
-      roleCode: grant.roleCode,
-      roleName: grant.roleName,
-      hasStandardGlobal: false,
-      projectIds: [],
-      unknownProjectScopes: {},
-      resolvedProjectScopes: {},
-      extraProjectGrants: [],
-      otherGrants: [],
+    const group = groups.get(grant.roleId) ?? []
+    group.push(grant)
+    groups.set(grant.roleId, group)
+  }
+
+  let nextPlaceholderId = -1
+  return Array.from(groups, ([roleId, group]): PlatformGrantEditorRow => {
+    const roleCode = group.find(grant => grant.roleCode)?.roleCode
+    const roleName = group.find(grant => grant.roleName)?.roleName
+    const original = group.map(({ scopeType, scopeValue }) => ({
+      scopeType: scopeType ?? '', scopeValue: scopeValue ?? '',
+    }))
+    const scopeType = original[0].scopeType.trim().toUpperCase()
+    const values = original.map(item => item.scopeValue.trim())
+    const row: PlatformGrantEditorRow = {
+      roleId, roleCode, roleName, originalRoleId: roleId, projectIds: [],
+      scopeType: scopeType === 'GLOBAL' || scopeType === 'INDEPENDENT' ? scopeType : 'PROJECT',
+      explicitGlobal: scopeType === 'GLOBAL' && resolveRoleScopePolicy(roleCode) !== 'GLOBAL_ONLY',
     }
-    if (!bucket.roleCode && grant.roleCode) bucket.roleCode = grant.roleCode
-    if (!bucket.roleName && grant.roleName) bucket.roleName = grant.roleName
-
-    const rawScopeType = (grant.scopeType || 'GLOBAL').trim().toUpperCase()
-    const rawScopeValue = (grant.scopeValue ?? '').trim()
-
-    if (rawScopeType === 'PROJECT') {
-      const normalizedProjectScope = rawScopeValue || '*'
-      if (normalizedProjectScope === '*') {
-        if (!bucket.otherGrants.some((g) => g.scopeType === 'PROJECT' && g.scopeValue === '*')) {
-          bucket.otherGrants.push({ scopeType: 'PROJECT', scopeValue: '*' })
-        }
+    if (new Set(values).size !== values.length || original.some((item, index) =>
+      item.scopeType.trim().toUpperCase() !== scopeType || !supportedScope(roleCode, scopeType, values[index]))) {
+      return { ...row, preservedGrants: original }
+    }
+    if (scopeType !== 'PROJECT') return row
+    for (const value of values) {
+      const projectId = resolveScopeValueToProjectId(value, projects)
+      if (projectId == null) {
+        const id = nextPlaceholderId--
+        row.projectIds.push(id)
+        row.unknownProjectScopes ??= {}
+        row.unknownProjectScopes[id] = value
       } else {
-        if (!bucket.extraProjectGrants.some((g) => g.scopeValue === normalizedProjectScope)) {
-          bucket.extraProjectGrants.push({ scopeType: 'PROJECT', scopeValue: normalizedProjectScope })
-        }
-        const projectId = resolveScopeValueToProjectId(normalizedProjectScope, projects)
-        if (projectId != null) {
-          if (!bucket.projectIds.includes(projectId)) {
-            bucket.projectIds.push(projectId)
-          }
-          const matchedProject = projects.find((item) => item.id === projectId)
-          bucket.resolvedProjectScopes[projectId] = matchedProject
-            ? projectScopeValue(matchedProject)
-            : normalizedProjectScope
-        } else {
-          const dedupKey = `${grant.roleId}|${normalizedProjectScope}`
-          let placeholderId = unknownPlaceholderByRoleAndScope.get(dedupKey)
-          if (placeholderId === undefined) {
-            placeholderId = nextPlaceholderId
-            nextPlaceholderId -= 1
-            unknownPlaceholderByRoleAndScope.set(dedupKey, placeholderId)
-          }
-          if (!bucket.projectIds.includes(placeholderId)) {
-            bucket.projectIds.push(placeholderId)
-          }
-          bucket.unknownProjectScopes[placeholderId] = normalizedProjectScope
-        }
-      }
-    } else if (rawScopeType === 'GLOBAL') {
-      const effectiveGlobalValue = rawScopeValue || '*'
-      if (effectiveGlobalValue === '*') {
-        bucket.hasStandardGlobal = true
-      } else if (!bucket.otherGrants.some((g) => g.scopeType === 'GLOBAL' && g.scopeValue === effectiveGlobalValue)) {
-        bucket.otherGrants.push({ scopeType: 'GLOBAL', scopeValue: effectiveGlobalValue })
-      }
-    } else {
-      const effectiveOtherValue = rawScopeValue || '*'
-      if (!bucket.otherGrants.some((g) => g.scopeType === rawScopeType && g.scopeValue === effectiveOtherValue)) {
-        bucket.otherGrants.push({ scopeType: rawScopeType, scopeValue: effectiveOtherValue })
+        row.projectIds.push(projectId)
+        row.resolvedProjectScopes ??= {}
+        row.resolvedProjectScopes[projectId] = value
       }
     }
-
-    buckets.set(grant.roleId, bucket)
-  }
-
-  const rows: PlatformGrantEditorRow[] = []
-  for (const bucket of buckets.values()) {
-    const policy = resolveRoleScopePolicy(bucket.roleCode)
-    const hasUnknown = Object.keys(bucket.unknownProjectScopes).length > 0
-    const hasResolved = Object.keys(bucket.resolvedProjectScopes).length > 0
-
-    if (bucket.hasStandardGlobal) {
-      const preserved = [...bucket.extraProjectGrants, ...bucket.otherGrants]
-      rows.push({
-        roleId: bucket.roleId,
-        roleCode: bucket.roleCode,
-        roleName: bucket.roleName,
-        scopeType: 'GLOBAL',
-        projectIds: [],
-        explicitGlobal: policy !== 'GLOBAL_ONLY',
-        preservedGrants: preserved.length ? preserved : undefined,
-      })
-      continue
-    }
-
-    if (bucket.projectIds.length > 0) {
-      rows.push({
-        roleId: bucket.roleId,
-        roleCode: bucket.roleCode,
-        roleName: bucket.roleName,
-        scopeType: 'PROJECT',
-        projectIds: bucket.projectIds,
-        explicitGlobal: false,
-        unknownProjectScopes: hasUnknown ? bucket.unknownProjectScopes : undefined,
-        resolvedProjectScopes: hasResolved ? bucket.resolvedProjectScopes : undefined,
-        preservedGrants: bucket.otherGrants.length ? bucket.otherGrants : undefined,
-      })
-      continue
-    }
-
-    if (bucket.otherGrants.length > 0) {
-      rows.push({
-        roleId: bucket.roleId,
-        roleCode: bucket.roleCode,
-        roleName: bucket.roleName,
-        scopeType: 'GLOBAL',
-        projectIds: [],
-        explicitGlobal: false,
-        preservedGrants: bucket.otherGrants,
-        omitPrimaryGlobal: true,
-      })
-    }
-  }
-
-  return rows
+    return row
+  })
 }
 
-/** 编辑行展开为保存请求体，保证未知项目及原有附加授权不静默丢失 */
 export function editorRowsToCommands(
   rows: PlatformGrantEditorRow[],
   projects: ScanProject[],
 ): PlatformUserRoleGrantCommand[] {
   const commands: PlatformUserRoleGrantCommand[] = []
+  const byRole = new Map<number, string>()
   const seen = new Set<string>()
-
-  const pushUnique = (roleId: number, scopeType: string, scopeValue: string) => {
-    const normalizedType = scopeType.trim().toUpperCase()
-    const normalizedValue = scopeValue.trim()
-    if (!normalizedType || !normalizedValue) return
-    const key = `${roleId}|${normalizedType}|${normalizedValue}`
-    if (seen.has(key)) return
-    seen.add(key)
-    commands.push({
-      roleId,
-      scopeType: normalizedType,
-      scopeValue: normalizedValue,
-    })
-  }
-
   for (const row of rows) {
-    if (!row.roleId) continue
-    const scopeType = row.scopeType.toUpperCase()
-    if (scopeType === 'PROJECT') {
-      for (const projectId of row.projectIds) {
-        const unknownScope = row.unknownProjectScopes?.[projectId]
-        if (unknownScope) {
-          pushUnique(row.roleId, 'PROJECT', unknownScope)
-          continue
-        }
-        const project = projects.find((p) => p.id === projectId)
-        if (project) {
-          pushUnique(row.roleId, 'PROJECT', projectScopeValue(project))
-          continue
-        }
-        const cachedScope = row.resolvedProjectScopes?.[projectId]
-        if (cachedScope) {
-          pushUnique(row.roleId, 'PROJECT', cachedScope)
-          continue
-        }
-        if (Number.isInteger(projectId) && projectId > 0) {
-          pushUnique(row.roleId, 'PROJECT', String(projectId))
-        }
+    if (row.preservedGrants?.length) throw new Error('角色授权范围冲突，请删除整行后重新授权。')
+    const { roleId, scopeType } = row
+    if (!roleId) throw new Error('请选择授权角色。')
+    if (byRole.has(roleId) && byRole.get(roleId) !== scopeType) throw new Error('同一角色只能使用一种授权范围。')
+    byRole.set(roleId, scopeType)
+    const values = scopeType === 'PROJECT' ? row.projectIds.map(id => {
+      const code = rowProjectScopeValue(row, id, projects)
+      if (!code || code === '*') throw new Error('无法核对授权项目编码，请刷新项目列表后重试。')
+      if (row.originalRoleId !== roleId && !projects.some(project => project.id === id && project.projectCode === code)) {
+        throw new Error('更换角色前请移除无法核对的项目。')
       }
-    } else if (!row.omitPrimaryGlobal) {
-      pushUnique(row.roleId, 'GLOBAL', '*')
-    }
-
-    if (row.preservedGrants?.length) {
-      for (const preserved of row.preservedGrants) {
-        pushUnique(row.roleId, preserved.scopeType, preserved.scopeValue)
-      }
+      return code
+    }) : ['*']
+    if (!values.length) throw new Error('请选择授权项目。')
+    for (const scopeValue of values) {
+      if (!supportedScope(row.roleCode, scopeType, scopeValue)) throw new Error('角色不支持该授权范围。')
+      const key = roleId + '|' + scopeType + '|' + scopeValue
+      if (seen.has(key)) throw new Error('重复授权。')
+      seen.add(key)
+      commands.push({ roleId, scopeType, scopeValue })
     }
   }
   return commands
@@ -553,7 +446,7 @@ export function groupGrantsForDisplay(
   }>()
 
   for (const grant of grants) {
-    const scopeType = (grant.scopeType || 'GLOBAL').toUpperCase()
+    const scopeType = grant.scopeType?.trim().toUpperCase() || 'UNKNOWN'
     const key = `${grant.roleId}|${scopeType}`
     const entry = grouped.get(key) ?? {
       roleId: grant.roleId,
@@ -570,7 +463,7 @@ export function groupGrantsForDisplay(
         entry.projectLabels.push(label)
       }
     } else if (scopeType !== 'GLOBAL') {
-      const label = grant.scopeValue?.trim() || '*'
+      const label = grant.scopeValue?.trim() || '未指定'
       if (!entry.projectLabels.includes(label)) {
         entry.projectLabels.push(label)
       }
@@ -586,6 +479,7 @@ export function groupGrantsForDisplay(
     scopeSummary:
       entry.scopeType === 'PROJECT'
         ? entry.projectLabels.join('、') || '未选项目'
+        : entry.scopeType === 'INDEPENDENT' ? '独立资源'
         : entry.scopeType === 'GLOBAL'
           ? '全部'
           : entry.projectLabels.join('、') || '自定义范围',

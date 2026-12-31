@@ -1,4 +1,4 @@
-import type { AgentForm } from '@/types/agent'
+import type { WorkflowCanvasSource } from '@/types/agent'
 import { studioNodeCategory, studioNodeRetryable } from '@/utils/studioNodeRegistry'
 import type {
   CanvasNodeKind,
@@ -28,13 +28,11 @@ import type {
   UserInputNodeConfig,
   VariableAggregateNodeConfig,
 } from '@/types/studio'
-import { arrayValue, numberValue, stringValue } from './values'
+import { arrayValue, firstNonEmptyText, numberValue, objectRecordValue, stringValue } from './values'
 
-export function defaultLlmConfig(base?: AgentForm): LlmNodeConfig {
+export function defaultLlmConfig(base?: WorkflowCanvasSource): LlmNodeConfig {
   return {
     modelInstanceId: base?.modelInstanceId || '',
-    systemPrompt: base?.systemPrompt || '',
-    userPrompt: '{{ input }}',
     contextVariables: ['input', 'lastOutput'],
     modelParams: {},
     outputFormat: 'text',
@@ -213,8 +211,6 @@ export function defaultApprovalConfig(): HumanApprovalNodeConfig {
   return {
     title: '人工确认',
     prompt: '{{ lastOutput }}',
-    approvers: [],
-    timeoutSeconds: 3600,
   }
 }
 
@@ -269,23 +265,54 @@ export function normalizeParallelConfig(raw: Partial<ParallelNodeConfig> | undef
 function normalizeLoopVariables(raw: unknown): LoopVariable[] {
   if (Array.isArray(raw)) {
     return raw
-      .map((item) => ({
-        name: stringValue((item as Record<string, unknown>)?.name),
-        value: (item as Record<string, unknown>)?.value === undefined || (item as Record<string, unknown>)?.value === null
-          ? ''
-          : String((item as Record<string, unknown>).value),
-      }))
+      .map(objectRecordValue)
+      .map(item => ({ name: stringValue(item.name).trim(), value: item.value }))
       .filter((item) => item.name)
   }
-  if (raw && typeof raw === 'object') {
-    return Object.entries(raw as Record<string, unknown>)
-      .map(([name, value]) => ({ name, value: value === undefined || value === null ? '' : String(value) }))
-  }
-  return []
+  return Object.entries(objectRecordValue(raw))
+    .map(([name, value]) => ({ name: name.trim(), value }))
+    .filter(item => item.name)
 }
 
-export function normalizeLoopConfig(raw: Partial<LoopNodeConfig> | undefined): LoopNodeConfig {
-  const collection = stringValue(raw?.collection || raw?.itemExpression) || ''
+export function graphLoopConfig(fields: Record<string, unknown>): LoopNodeConfig {
+  // The runtime defaults to 100 iterations before applying the WHILE limit of 50.
+  const mode = stringValue(fields.mode).trim().toUpperCase() === 'WHILE' ? 'WHILE' : 'FOREACH'
+  return normalizeLoopConfig({
+    mode,
+    collection: firstNonEmptyText(fields.collection),
+    outputAlias: firstNonEmptyText(fields.outputAlias, 'loop_results'),
+    itemAlias: firstNonEmptyText(fields.itemAlias, 'item'),
+    indexAlias: firstNonEmptyText(fields.indexAlias, 'index'),
+    bodyOutput: firstNonEmptyText(fields.bodyOutput, 'lastOutput'),
+    bodyEntry: stringValue(fields.bodyEntry).trim(),
+    bodyExit: stringValue(fields.bodyExit).trim(),
+    bodyNodeIds: Array.isArray(fields.bodyNodeIds) ? fields.bodyNodeIds.map(id => stringValue(id).trim()) : [],
+    maxIterations: numberValue(firstNonEmptyText(fields.maxIterations, 100), 100),
+    parallelism: numberValue(fields.parallelism, 1),
+    errorMode: stringValue(fields.errorMode).trim().toUpperCase() as LoopNodeConfig['errorMode'],
+    breakConditions: Array.isArray(fields.breakConditions) ? fields.breakConditions : [],
+    breakLogic: stringValue(fields.breakLogic).trim().toUpperCase() === 'OR' ? 'OR' : 'AND',
+    loopVariables: fields.loopVariables,
+  })
+}
+
+export function graphParallelConfig(fields: Record<string, unknown>): ParallelNodeConfig {
+  const mode = stringValue(fields.mode).trim().toUpperCase()
+  const itemsExpression = stringValue(fields.itemsExpression).trim()
+  return normalizeParallelConfig({
+    mode: mode === 'DYNAMIC_MAP' ? 'DYNAMIC_MAP' : 'STATIC',
+    itemsExpression,
+    itemAlias: stringValue(fields.itemAlias),
+    indexAlias: stringValue(fields.indexAlias),
+    joinNodeId: stringValue(fields.joinNodeId),
+    maxItems: numberValue(firstNonEmptyText(fields.maxItems, 32), 32),
+    maxConcurrency: numberValue(firstNonEmptyText(fields.maxConcurrency, 4), 4),
+    failureMode: stringValue(fields.failureMode).trim().toUpperCase() === 'CONTINUE' ? 'CONTINUE' : 'FAIL_FAST',
+  })
+}
+
+export function normalizeLoopConfig(raw: (Partial<Omit<LoopNodeConfig, 'loopVariables'>> & { loopVariables?: unknown }) | undefined): LoopNodeConfig {
+  const collection = stringValue(raw?.collection)
   const bodyEntry = stringValue(raw?.bodyEntry)
   const bodyExit = stringValue(raw?.bodyExit) || bodyEntry
   const bodyNodeIds = Array.from(new Set([
@@ -313,7 +340,7 @@ export function normalizeLoopConfig(raw: Partial<LoopNodeConfig> | undefined): L
     collection,
     itemAlias: stringValue(raw?.itemAlias) || 'item',
     indexAlias: stringValue(raw?.indexAlias) || 'index',
-    outputAlias: stringValue(raw?.outputAlias || raw?.loopKey) || 'loop_results',
+    outputAlias: stringValue(raw?.outputAlias) || 'loop_results',
     bodyOutput: stringValue(raw?.bodyOutput) || 'lastOutput',
     maxIterations,
     bodyEntry,
@@ -327,8 +354,6 @@ export function defaultKnowledgeWriteConfig(): KnowledgeWriteNodeConfig {
     knowledgeBaseCode: '',
     titleExpression: '工作流写入',
     contentExpression: 'lastOutput',
-    tags: [],
-    mode: 'draft',
   }
 }
 
@@ -386,11 +411,11 @@ export function defaultToolConfig(): ToolNodeConfig {
     maxRequestTimeMs: 180000,
     inputMapping: {},
     mappingNote: '',
-    argumentSource: 'inputMapping',
   }
 }
 
 export function defaultOutputAlias(kind: CanvasNodeKind) {
+  if (kind === 'loop') return 'loop_results'
   if (kind === 'userInput') return 'params'
   if (kind === 'interaction') return 'interaction_output'
   if (kind === 'pageAction') return 'page_action_result'
@@ -413,8 +438,8 @@ export function canvasKindValue(kind: string | undefined | null): CanvasNodeKind
   return raw as CanvasNodeKind
 }
 
-export function defaultRetryPolicy(kind: CanvasNodeKind): StudioRetryPolicy {
-  const enabled = studioNodeRetryable(kind)
+export function defaultRetryPolicy(kind?: CanvasNodeKind): StudioRetryPolicy {
+  const enabled = kind != null && studioNodeRetryable(kind)
   return {
     enabled,
     maxAttempts: enabled ? 2 : 1,
@@ -432,9 +457,14 @@ export function nodeCategory(kind: CanvasNodeKind) {
   return studioNodeCategory(kind)
 }
 
-export function llmMessagesValue(value: unknown, systemPrompt: string, userPrompt: string): NonNullable<LlmNodeConfig['messages']> {
+export function editableLlmMessage(messages: LlmPromptMessage[], role: 'system' | 'user') {
+  const ordered = role === 'system' ? messages : [...messages].reverse()
+  return ordered.find(message => message.role === role && message.enabled !== false)
+}
+
+export function llmMessagesValue(value: unknown): NonNullable<LlmNodeConfig['messages']> {
   if (!Array.isArray(value)) {
-    return defaultLlmMessages(systemPrompt, userPrompt)
+    return defaultLlmMessages('', '{{ input }}')
   }
   const messages = value
     .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
@@ -449,6 +479,5 @@ export function llmMessagesValue(value: unknown, systemPrompt: string, userPromp
         enabled: item.enabled !== false,
       }
     })
-    .filter((item) => !!item.content || item.role === 'system')
-  return messages.length ? messages : defaultLlmMessages(systemPrompt, userPrompt)
+  return messages
 }

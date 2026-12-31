@@ -105,7 +105,7 @@ function goToEvolution() {
       <header>
         <h3>业务系统分布</h3>
         <LiquidGlassButton v-if="canUseProjectPermission(PLATFORM_PERMISSION_AGENT_READ, report.projectCode)"
-          link type="primary" @click="goToEvolution">前往流程进化</LiquidGlassButton>
+          link type="primary" @click="goToEvolution">前往流程改进</LiquidGlassButton>
       </header>
       <p v-if="!report.systemUsage.length">当前范围暂无{{ report.embedIncluded ? '' : '可查看的' }}使用记录。可切换统计周期或业务系统。</p>
       <div v-else class="system-table">

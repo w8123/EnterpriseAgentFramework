@@ -15,9 +15,16 @@ public interface McpPlatformModelWritePort {
     ResponseEntity<?> change(Operation operation, String modelId, Map<String, Object> body);
     ResponseEntity<?> templates();
     ResponseEntity<?> template(String templateId);
-    default ResponseEntity<?> price(String modelId) {
-        throw new UnsupportedOperationException("price");
-    }
+    ResponseEntity<?> price(String modelId);
+
+    ResponseEntity<?> updateModelPrice(String modelId, Map<String, Object> body);
+
+    ResponseEntity<?> testConnectionModel(String modelId, Map<String, Object> body);
+
+    ResponseEntity<?> createConnectionModel(String modelId, Map<String, Object> body);
+
+    ResponseEntity<?> createModelFromTemplate(String templateId, Map<String, Object> body);
+
     /** Draft connection test or model discovery with credentials the caller supplies; nothing is saved. */
     enum DraftOperation { TEST, DISCOVER }
     ResponseEntity<?> draft(DraftOperation operation, Map<String, Object> body);

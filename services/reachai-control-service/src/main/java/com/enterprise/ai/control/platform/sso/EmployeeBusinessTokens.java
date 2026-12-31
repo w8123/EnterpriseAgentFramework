@@ -30,7 +30,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 「用员工自己的令牌调用」: the token a business system gave an employee when they signed in to ReachAI with
@@ -55,7 +54,6 @@ public class EmployeeBusinessTokens {
     private final BusinessSsoProviderStore store;
     private final Clock clock;
     private final Map<String, Held> memoryTokens = new ConcurrentHashMap<>();
-    private final AtomicBoolean dbUnavailableLogged = new AtomicBoolean(false);
     private EmployeeBusinessTokenMapper mapper;
     private BusinessSsoSecretCipher cipher;
     private JdbcTemplate jdbcTemplate;
@@ -104,14 +102,10 @@ public class EmployeeBusinessTokens {
         Instant now = clock.instant();
         Instant expiresAt = now.plus(MAX_HOLD);
         if (dbEnabled()) {
-            try {
-                persistEncrypted(tokenKeyHash(memKey), normalizedTenant, projectCode, user,
-                        provider.code(), token.trim(), expiresAt, now);
-                memoryTokens.remove(memKey);
-                return;
-            } catch (DataAccessException unavailable) {
-                logDbFallbackOnce("write", unavailable);
-            }
+            persistEncrypted(tokenKeyHash(memKey), normalizedTenant, projectCode, user,
+                    provider.code(), token.trim(), expiresAt, now);
+            memoryTokens.remove(memKey);
+            return;
         }
         putInMemory(memKey, new Held(provider.code(), token.trim(), expiresAt), now);
     }
@@ -197,7 +191,7 @@ public class EmployeeBusinessTokens {
                             // chunked cleanup within time budget
                         }
                     } catch (DataAccessException unavailable) {
-                        logDbFallbackOnce("purge", unavailable);
+                        log.warn("[EmployeeToken] expired token purge failed ({})", unavailable.getClass().getSimpleName());
                     }
                 });
     }
@@ -272,13 +266,6 @@ public class EmployeeBusinessTokens {
             }
         }
         memoryTokens.put(memKey, held);
-    }
-
-    private void logDbFallbackOnce(String op, DataAccessException unavailable) {
-        if (dbUnavailableLogged.compareAndSet(false, true)) {
-            log.warn("[EmployeeToken] DB persistence unavailable during {}, falling back to local memory: {}",
-                    op, unavailable.getMostSpecificCause().getMessage());
-        }
     }
 
     private static String normalizeTenant(String tenantId) {

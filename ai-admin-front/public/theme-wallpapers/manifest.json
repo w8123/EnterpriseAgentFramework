@@ -12,16 +12,6 @@
   ],
   "images": [
     {
-      "file": "violet-waves.webp",
-      "author": "Milad Fakurian",
-      "photoId": "DX7pT_guAyE",
-      "source": "https://unsplash.com/photos/an-abstract-purple-background-with-wavy-lines-DX7pT_guAyE",
-      "download": "https://images.unsplash.com/photo-1638272181967-7d3772a91265?fm=webp&fit=max&w=2560&q=82",
-      "brands": [],
-      "bytes": 49130,
-      "sha256": "0d60f0adeaf4cbbbfd8a77922f1b3debd97e4870c7f242bd0f87abbfb2555c96"
-    },
-    {
       "file": "ice-blue.webp",
       "author": "Rohit Choudhari",
       "photoId": "_E6sXQHsgQc",
@@ -32,16 +22,6 @@
       ],
       "bytes": 151552,
       "sha256": "ba0d56bba23c5b8f5d503519e69f223abfcd7f9a40001f6827abb4caec17195f"
-    },
-    {
-      "file": "rose-glow.webp",
-      "author": "Milad Fakurian",
-      "photoId": "nY14Fs8pxT8",
-      "source": "https://unsplash.com/photos/abstract-purple-and-pink-gradient-waves-nY14Fs8pxT8",
-      "download": "https://images.unsplash.com/photo-1620641788421-7a1c342ea42e?fm=webp&fit=max&w=2560&q=82",
-      "brands": [],
-      "bytes": 42336,
-      "sha256": "7b0ab6c301d67a17b11927cbc37120a76b1024cd772888ce1f9bc74308946f84"
     },
     {
       "file": "sage-folds.webp",

@@ -51,10 +51,13 @@ public class InternalAgentSkillCatalogController {
         if (input.size() > 64) {
             throw AgentSkillException.invalidState("At most 64 Agent Skill versions can be resolved per execution");
         }
-        return input.stream().map(this::resolveReference).toList();
+        var ids = input.stream().filter(java.util.Objects::nonNull).map(ExecutionReference::skillId)
+                .filter(java.util.Objects::nonNull).collect(java.util.stream.Collectors.toSet());
+        Set<Long> independent = catalogService.independentIds(ids);
+        return input.stream().map(reference -> resolveReference(reference, independent)).toList();
     }
 
-    private ExecutionResolution resolveReference(ExecutionReference reference) {
+    private ExecutionResolution resolveReference(ExecutionReference reference, Set<Long> independent) {
         if (reference == null
                 || reference.skillId() == null || reference.skillId() < 1L
                 || reference.skillVersionId() == null || reference.skillVersionId() < 1L
@@ -66,6 +69,10 @@ public class InternalAgentSkillCatalogController {
                     "INVALID_REFERENCE", null, false, "REFERENCE_INVALID");
         }
         try {
+            if (independent.contains(reference.skillId()) != reference.independent()) {
+                return new ExecutionResolution(reference.skillId(), reference.skillVersionId(),
+                        "INVALID_REFERENCE", null, false, "SCOPE_MISMATCH");
+            }
             VersionView version = catalogService.version(reference.skillId(), reference.skillVersionId());
             boolean digestMatches = version.sourceSha256().equalsIgnoreCase(reference.sourceSha256());
             boolean executable = digestMatches && EXECUTABLE_STATUSES.contains(version.status());
@@ -114,7 +121,7 @@ public class InternalAgentSkillCatalogController {
                 .body(body);
     }
 
-    public record ExecutionReference(Long skillId, Long skillVersionId, String sourceSha256) {
+    public record ExecutionReference(Long skillId, Long skillVersionId, String sourceSha256, boolean independent) {
     }
 
     public record ExecutionResolution(Long skillId,

@@ -117,14 +117,16 @@ class PublishedAssetsTest {
             ObjectNode rpc = PublicationHttp.JSON.createObjectNode().put("jsonrpc", "2.0").set("id", request.get("id"));
             rpc.putObject("error").put("code", -32601).put("message", "method not found");
             byte[] response = PublicationHttp.JSON.writeValueAsBytes(rpc);
-            exchange.sendResponseHeaders(400, response.length);
+            exchange.sendResponseHeaders(attempts.get() == 1 ? 400 : 200, response.length);
             try (java.io.OutputStream stream = exchange.getResponseBody()) { stream.write(response); }
         });
         ReachWorkflow<Integer, String> flow = ReachWorkflow.define("quote", Integer.class, String.class)
                 .capability("lookup", "orders:lookup").build();
-        assertEquals("MCP_WORKFLOW_BINDING_UNSUPPORTED", ReachAiPublishedTools.application(base, () -> "token")
-                .bind(flow, "quote").run(7).getErrorCode());
+        ReachWorkflowCall<Integer, String> call = ReachAiPublishedTools.application(base, () -> "token").bind(flow, "quote");
+        assertEquals("MCP_TRANSPORT_ERROR", call.run(7).getErrorCode());
         assertEquals(1, attempts.get());
+        assertEquals("MCP_TRANSPORT_ERROR", call.run(7).getErrorCode());
+        assertEquals(2, attempts.get());
     }
 
     @Test void onlyExplicitPublicReadRefusalsReachTypedAndUntypedCallers() throws IOException {

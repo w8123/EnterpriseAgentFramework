@@ -7,8 +7,8 @@ const prompts = fc.array(fc.string({ minLength: 1, maxLength: 64 }), { minLength
 function workflow(values: string[]) {
   const nodes = [
     { id: 'start', type: 'USER_INPUT', config: { fields: [] } },
-    ...values.map((systemPrompt, index) => ({
-      id: 'llm_' + index, type: 'LLM', config: { modelInstanceId: 'model', systemPrompt },
+    ...values.map((content, index) => ({
+      id: 'llm_' + index, type: 'LLM', config: { modelInstanceId: 'model', messages: [{ role: 'system', content }] },
     })),
     { id: 'end', type: 'ANSWER', config: { template: '{{ lastOutput }}' } },
   ]

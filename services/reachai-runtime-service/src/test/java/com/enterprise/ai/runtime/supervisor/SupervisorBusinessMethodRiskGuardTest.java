@@ -44,4 +44,12 @@ class SupervisorBusinessMethodRiskGuardTest {
         var irreversible = RuntimeAgentWorkflowToolSnapshot.builder().riskLevel("IRREVERSIBLE").readOnly(false).build();
         assertDoesNotThrow(() -> guard.requireCompatible(irreversible, target));
     }
+
+    @Test
+    void neverInfersWorkflowRiskFromTheReadOnlyFlag() {
+        for (String risk : new String[]{null, "", "READ_ONLY", "OTHER"}) {
+            var tool = RuntimeAgentWorkflowToolSnapshot.builder().riskLevel(risk).readOnly(true).build();
+            assertThrows(IllegalArgumentException.class, () -> guard.requireCompatible(tool, target));
+        }
+    }
 }

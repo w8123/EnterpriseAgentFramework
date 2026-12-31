@@ -92,7 +92,7 @@ class KnowledgeCollectionLifecycleTest {
         doAnswer(call->{Object result=call.callRealMethod();tx.executeWithoutResult(status->service.deleteByCode("kb"));remote.remove(collection);return result;})
                 .when(store).register(any(),any());
         var context=new PipelineContext();context.setKnowledgeBaseId(kb);context.setKnowledgeBaseCode("kb");context.setVectorCollectionName(collection);context.setKnowledgeBaseDimension(2);
-        context.setFileId("file");context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation("DIRECT");context.setChunks(List.of("旧任务正文"));context.setVectors(List.of(List.of(1f,0f)));
+        context.setFileId("file");context.setIndexExecutionId(UUID.randomUUID().toString());context.setIndexOperation("WORKFLOW_UPSERT");context.setChunks(List.of("旧任务正文"));context.setVectors(List.of(List.of(1f,0f)));
         try{new VectorStoreStep(vectors,store).process(context);}catch(RuntimeException expected){/* A missing collection rejects upsert. */}
         assertFalse(remote.contains(collection),"A late indexer must not recreate the retired physical collection");
     }
@@ -196,12 +196,16 @@ class KnowledgeCollectionLifecycleTest {
 
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans={false,true})
-    void aLegacyKnowledgeBaseDoesNotInventACreateAcknowledgementDuringDeletion(boolean unknownDimension) {
-        create();String collection=physical();db.jdbc().update("DELETE FROM knowledge_collection_lifecycle");
-        if(unknownDimension)db.jdbc().update("UPDATE knowledge_base SET dimension=NULL");
-        service.deleteByCode("kb");reclaimer().reclaimPending();assertFalse(remote.contains(collection));
-        assertEquals("RECLAIMING",state(collection));assertEquals(0,db.jdbc().queryForObject("SELECT create_acknowledged FROM knowledge_collection_lifecycle",Integer.class));
-        assertEquals(unknownDimension?null:2,db.jdbc().queryForObject("SELECT dimension FROM knowledge_collection_lifecycle",Integer.class));
+    void missingJournalPreventsDeletionWithoutInventingACreation(boolean unknownDimension) {
+        create();
+        String collection = physical();
+        db.jdbc().update("DELETE FROM knowledge_collection_lifecycle");
+        if (unknownDimension) db.jdbc().update("UPDATE knowledge_base SET dimension=NULL");
+        assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(status -> service.deleteByCode("kb")));
+        reclaimer().reclaimPending();
+        assertTrue(remote.contains(collection));
+        assertEquals(1, count("knowledge_base"));
+        assertEquals(0, count("knowledge_collection_lifecycle"));
     }
 
     @Test

@@ -117,7 +117,7 @@ class DefaultKnowledgeRetrievalAdvancedRagTest {
 
         // Verify KnowledgeRetrievalInternalController promotes parentContext into RetrievalHit.content when contextWindowChunks > 0
         KnowledgeRetrievalCore core = new KnowledgeRetrievalCore(engine);
-        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core);
+        KnowledgeRetrievalInternalController controller = new KnowledgeRetrievalInternalController(core, mock(com.enterprise.ai.repository.KnowledgeBaseRepository.class));
         ApiResult<KnowledgeRetrievalInternalController.RetrievalData> internalRes = controller.retrieve(
                 new KnowledgeRetrievalInternalController.RetrievalRequest(
                         "冷链破损怎么退",
@@ -133,7 +133,7 @@ class DefaultKnowledgeRetrievalAdvancedRagTest {
                         null,
                         null,
                         List.of("生鲜包装毁损免举证赔付条款"),
-                        1));
+                        1, null, null, false, false));
         assertEquals(200, internalRes.getCode());
         KnowledgeRetrievalInternalController.RetrievalHit firstHit = internalRes.getData().hits().get(0);
         assertTrue(firstHit.content().contains("第二章 售后总则。"));

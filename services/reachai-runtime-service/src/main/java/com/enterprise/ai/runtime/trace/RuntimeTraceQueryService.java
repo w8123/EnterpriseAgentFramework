@@ -1,7 +1,6 @@
 package com.enterprise.ai.runtime.trace;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -23,9 +22,6 @@ import java.util.stream.Stream;
 @RequiredArgsConstructor
 public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, RuntimeCapabilityCallQuery, RuntimeFlowEvolutionQuery {
 
-    private static final TypeReference<List<Map<String, Object>>> CANDIDATES_TYPE = new TypeReference<>() {
-    };
-
     private final RuntimeToolCallLogMapper toolLogMapper;
     private final RuntimeTraceSpanMapper spanMapper;
     private final ObjectMapper objectMapper;
@@ -37,10 +33,31 @@ public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, Runtim
     }
 
     @Override
-    public List<Map<String, Object>> findEvolutionEmbedRuns(String projectCode, LocalDateTime since, int limit) {
-        String code = StringUtils.hasText(projectCode) ? projectCode.trim() : null;
-        return spanMapper.selectEvolutionEmbedRuns(code, since, limit).stream()
-                .map(row -> Collections.unmodifiableMap(new LinkedHashMap<>(row))).toList();
+    public List<Map<String, Object>> findEvolutionEmbedRuns(List<String> projectCodes, LocalDateTime since, int limit) {
+        if (projectCodes != null && projectCodes.isEmpty()) return List.of();
+        return spanMapper.selectEvolutionEmbedRuns(projectCodes, since, limit).stream()
+                .map(this::evolutionRow).toList();
+    }
+
+    /** Keep raw metadata inside Trace. Unknown, partial and malformed receipts never imply delivery. */
+    private Map<String, Object> evolutionRow(Map<String, Object> row) {
+        var facts = new LinkedHashMap<>(row);
+        String key = facts.keySet().stream().filter("routeEvidence"::equalsIgnoreCase).findFirst().orElse(null);
+        if (key != null && facts.remove(key) instanceof String json) {
+            try {
+                var receipt = objectMapper.reader()
+                        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .with(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        .readTree(json);
+                if (receipt.path("directFlow").isBoolean() && receipt.path("directFlowDelivered").isBoolean()) {
+                    facts.put("directFlowDelivered", receipt.path("directFlow").booleanValue()
+                            && receipt.path("directFlowDelivered").booleanValue());
+                }
+            } catch (java.io.IOException ignored) {
+                // A damaged historical row must not block other projects' statistics.
+            }
+        }
+        return Collections.unmodifiableMap(facts);
     }
 
     @Override
@@ -63,6 +80,16 @@ public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, Runtim
             }
         }
         return all;
+    }
+
+    @Override
+    public java.util.Set<String> verifiedApprovalIds(Collection<ApprovalNode> nodes) {
+        var unique = nodes.stream().distinct().toList();
+        var matches = new LinkedHashSet<String>();
+        for (int i = 0; i < unique.size(); i += 64) {
+            matches.addAll(spanMapper.selectVerifiedApprovalIds(unique.subList(i, Math.min(i + 64, unique.size()))));
+        }
+        return java.util.Set.copyOf(matches);
     }
 
     @Override
@@ -184,7 +211,6 @@ public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, Runtim
                 log.errorCode(),
                 log.elapsedMs(),
                 log.tokenCost(),
-                parseRetrieval(log.retrievalTraceJson()),
                 log.createTime());
     }
 
@@ -206,19 +232,7 @@ public class RuntimeTraceQueryService implements RuntimeTraceRecordQuery, Runtim
                 span.errorCode(),
                 span.latencyMs(),
                 span.tokenCost(),
-                List.of(),
                 span.startedAt() == null ? span.createdAt() : span.startedAt());
-    }
-
-    private List<Map<String, Object>> parseRetrieval(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return List.of();
-        }
-        try {
-            return objectMapper.readValue(raw, CANDIDATES_TYPE);
-        } catch (Exception ignored) {
-            return List.of(Map.of("raw", raw));
-        }
     }
 
     static String traceSpanName(RuntimeTraceRecords.Span span) {

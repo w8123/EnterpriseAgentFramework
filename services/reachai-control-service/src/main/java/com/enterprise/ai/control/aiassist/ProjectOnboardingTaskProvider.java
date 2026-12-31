@@ -19,13 +19,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import feign.FeignException;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -41,7 +39,6 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
             "PROJECT",
             "STARTER",
             "GATEWAY",
-            "BUSINESS_API",
             "EMBED_TOKEN",
             "FINAL_CHECK");
     private static final Set<String> FINAL_STEP_STATUSES = Set.of(
@@ -93,7 +90,14 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         root.set("project", safeProject(source, task));
         root.put("sdkLanguage", sdkLanguage(task, Map.of()));
 
+        applySystemScope(root, task);
+        return root;
+    }
+
+    private void applySystemScope(ObjectNode root, TaskDescriptor task) {
+        boolean embed = selectedEmbedding(task);
         ObjectNode scope = root.putObject("scope");
+        scope.put("embedChat", embed);
         scope.put("accessMode", "READ_WRITE");
         scope.putArray("includedRules")
                 .add("Modify only the current business repository and its explicit gateway/frontend modules.")
@@ -101,16 +105,15 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                 .add("Use the supplied contracts instead of inventing endpoints or response shapes.");
         scope.putArray("excludedRules")
                 .add("Do not scan or modify unrelated repositories or modules.")
+                .add("Do not inventory or register business resources, synchronize capabilities, update semantics or publish tools as part of this task.")
                 .add("Do not install ReachAI Runner, resident processes, global npm packages or system software.")
-                .add("Do not print, persist or return credentials, activation codes or task tokens.")
+                .add("Do not print, persist or return credentials or claim codes.")
                 .add("Do not claim runtime or E2E success without observed evidence.");
         scope.putArray("requiredChecks")
-                .add("For every selected module report a full source operation inventory in modules[].operations, including filters, pagination, sorting and explicit exclusions. Check coverage.items, employee permissions and real outcomes.")
-                .add("For every selected module implement all applicable page actions on the real host including visible filters, sorting, paging, detail views and safe drafts. Register pages[].actions including targetAlias. Declare metadata.implementationRef, schema titles and paired enum/x-enumLabels. Keep writes protected. Have a publisher review read actions in the workbench. Enable businessDiscovery.actions and pages in the project copilot, without replacing custom settings.")
                 .add("Run focused backend/frontend tests for every changed module.")
                 .add("Start or restart the business service and verify ReachAI instance heartbeat.")
-                .add("Exercise the authorized Token Broker, Embed proxy, session and message path through a real business page or reachai-doctor with business-supplied test authorization.")
-                .add("Before final user acceptance, open a real business page and verify the ReachAI entry is visible and usable.")
+                .add(embed ? "Verify a real authorized conversation through the business login, token broker and embedded chat. Confirm the entry and reply on the business page."
+                        : "Skip the optional embed step. Verify SDK registration and heartbeat without provisioning an assistant.")
                 .add("If browser verification is performed, report its exact URL, scenarios, screenshot path and observed result.")
                 .add("Submit exactly one final project-onboarding artifact through this task.");
 
@@ -120,36 +123,38 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         addStep(steps, "STARTER", "后端 SDK",
                 "Add the ReachAI SDK appropriate to the business language and declare registration configuration.");
         addStep(steps, "GATEWAY", "网关路由",
-                "Wire embed proxy and registry callback routes without mixing business JWT and embed auth.");
-        addStep(steps, "BUSINESS_API", "业务服务校验",
-                "Expose and register real business capabilities with domain authorization preserved.");
+                "Check the gateway and registry routes. When embedding, keep business JWT and embed auth separate.");
         addStep(steps, "EMBED_TOKEN", "前端 Embed Token",
-                "Broker short-lived embed tokens behind business login and integrate the browser package.");
-        addStep(steps, "FINAL_CHECK", "测试与浏览器验收",
-                "Run tests, service heartbeat checks, authorized conversation E2E and final visible browser acceptance.");
+                embed ? "Broker short-lived embed tokens behind business login and integrate the browser package."
+                        : "Report SKIPPED. Embedded chat was not selected.");
+        addStep(steps, "FINAL_CHECK", "基础接入验收",
+                embed ? "Verify heartbeat and authorized conversation E2E in the business page."
+                        : "Verify backend tests, SDK registration and heartbeat.");
 
         root.set(
                 "sdkArtifacts",
                 objectMapper.valueToTree(ControlAiAssistProjectController.sdkArtifacts()));
-        root.set(
-                "gatewayChecklist",
-                objectMapper.valueToTree(ControlAiAssistProjectController.gatewayChecklist()));
-        Map<String, ControlAiAssistProjectController.ResponseShape> shapes =
-                new LinkedHashMap<>(ControlAiAssistProjectController.responseShapes());
-        shapes.remove("aiAccessSessions");
-        root.set("responseShapes", objectMapper.valueToTree(shapes));
+        var checklist = ControlAiAssistProjectController.gatewayChecklist().stream()
+                .filter(item -> embed || "registry-callback-route".equals(item.id())).toList();
+        root.set("gatewayChecklist", objectMapper.valueToTree(checklist));
+        var shapes = ControlAiAssistProjectController.responseShapes();
+        var responses = root.putObject("responseShapes");
+        responses.set("sdkAccessCheck", objectMapper.valueToTree(shapes.get("sdkAccessCheck")));
+        if (embed) responses.set("embed", objectMapper.valueToTree(shapes.get("embed")));
 
         ObjectNode implementation = root.putObject("implementationGuidance");
-        implementation.put("objective", task.objective());
+        implementation.put("objective", embed
+                ? "Verify SDK registration, business identity and authorized embedded chat."
+                : "Verify SDK registration and heartbeat.");
         String selectedLanguage = sdkLanguage(task, Map.of());
-        boolean csharp = "csharp".equals(selectedLanguage);
-        boolean python = "python".equals(selectedLanguage);
-        boolean node = "node".equals(selectedLanguage);
-        boolean go = "go".equals(selectedLanguage);
-        boolean php = "php".equals(selectedLanguage);
-        implementation.put("secretEnvironmentVariable", csharp ? "ReachAI__AppSecret"
-                : python || node || go || php ? "REACHAI_APP_SECRET" : "REACHAI_REGISTRY_APP_SECRET");
-        if (csharp || python || node || go || php) {
+        String secretName = switch (selectedLanguage) {
+            case "java" -> "REACHAI_REGISTRY_APP_SECRET";
+            case "csharp" -> "ReachAI__AppSecret";
+            case "python", "node", "go", "php" -> "REACHAI_APP_SECRET";
+            default -> null;
+        };
+        implementation.put("secretEnvironmentVariable", secretName);
+        if (!"java".equals(selectedLanguage)) {
             implementation.putNull("secretSetupCommandTemplate");
         } else {
             implementation.put("secretSetupCommandTemplate",
@@ -157,10 +162,8 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                             + "\"{skillExtractDir}/reachai-onboarding/scripts/"
                             + "set-reachai-registry-secret.ps1\" -Target User");
         }
-        implementation.put(
-                "sdkSyncVerificationKey",
-                "SDK_SYNC");
-        implementation.put("callbackPath", "/reachai/registry/capabilities/sync");
+        implementation.put("acceptanceBoundary", "A report does not prove readiness. Platform checks and user acceptance close the task.");
+        if (!embed) return;
         implementation.put("embedProxyPath", "/api/reachai/embed/**");
         implementation.put(
                 "embedTokenExchangeClient",
@@ -191,8 +194,6 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         pageIdentity.put(
                 "fallbackRule",
                 "Never generate a replacement pageInstanceId in the browser token provider, business broker or platform client.");
-        implementation.put("acceptanceBoundary",
-                "Coding completion only submits a report. ReachAI platform checks and browser acceptance close the task.");
         ObjectNode deliveryEvidence = implementation.putObject(
                 "deliveryEvidencePolicy");
         deliveryEvidence.put(
@@ -209,7 +210,31 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         deliveryEvidence.put(
                 "authority",
                 "Reported tests and browser evidence are review material only; platform readiness and user acceptance remain authoritative.");
-        return root;
+    }
+
+    private static boolean selectedEmbedding(TaskDescriptor task) {
+        if (task.targets() != null) {
+            for (var target : task.targets()) {
+                if (target != null && target.snapshot() != null && target.snapshot().has("embedChat")) {
+                    JsonNode selection = target.snapshot().get("embedChat");
+                    if (!selection.isBoolean()) throw new IllegalArgumentException("embedChat must be a boolean");
+                    return selection.booleanValue();
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean embedRequested(TaskDescriptor task) {
+        return checkedEmbedding(task, task.contextSnapshot());
+    }
+
+    private static boolean checkedEmbedding(TaskDescriptor task, JsonNode context) {
+        JsonNode selection = context == null ? null : context.at("/scope/embedChat");
+        if (selection == null || !selection.isBoolean() || selection.booleanValue() != selectedEmbedding(task)) {
+            throw new IllegalArgumentException("接入任务范围缺失或与接入目标不一致，请重新创建任务");
+        }
+        return selection.booleanValue();
     }
 
     @Override
@@ -217,9 +242,8 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
             TaskDescriptor task,
             JsonNode contextSnapshot,
             String publicBaseUrl) {
-        ObjectNode root = contextSnapshot != null && contextSnapshot.isObject()
-                ? ((ObjectNode) contextSnapshot).deepCopy()
-                : objectMapper.createObjectNode();
+        checkedEmbedding(task, contextSnapshot);
+        ObjectNode root = ((ObjectNode) contextSnapshot).deepCopy();
         root.set(
                 "sdkArtifacts",
                 objectMapper.valueToTree(
@@ -254,12 +278,10 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
     }
 
     @Override
-    public List<String> acceptanceReadinessKeys() {
-        return List.of(
-                "CODE_READY",
-                "RUNTIME_READY",
-                "SDK_CALLBACK_READY",
-                "E2E_READY");
+    public List<String> acceptanceReadinessKeys(TaskDescriptor task) {
+        return embedRequested(task)
+                ? List.of("CODE_READY", "RUNTIME_READY", "E2E_READY")
+                : List.of("CODE_READY", "RUNTIME_READY");
     }
 
     @Override
@@ -280,32 +302,9 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
     }
 
     @Override
-    public List<VerificationGuideItem> verificationGuide(
-            TaskDescriptor task,
-            String taskRoot) {
+    public List<VerificationGuideItem> verificationGuide(TaskDescriptor task) {
+        if (!embedRequested(task)) return List.of();
         return List.of(
-                new VerificationGuideItem(
-                        "SDK_SYNC",
-                        "ACTION",
-                        "触发签名 SDK 同步",
-                        "请求 ReachAI 对当前项目执行一次审计过的 SDK 回调；它不是启动时自动扫描。",
-                        "POST",
-                        taskRoot + "/verifications/SDK_SYNC",
-                        List.of("任务状态为 RUNNING", "CODE_READY 已满足", "RUNTIME_READY 为 PASS"),
-                        List.of("SDK_CALLBACK_READY"),
-                        "返回 SDK callback 的能力快照或稳定错误原因。",
-                        "Capability owning service 记录的签名回调与 capability snapshot"),
-                new VerificationGuideItem(
-                        "SDK_CALLBACK_READY",
-                        "READINESS_GATE",
-                        "SDK 同步回调",
-                        "只有签名回调成功且平台收到本次 capability snapshot 才会通过；推导出的 URL 不构成通过。",
-                        null,
-                        null,
-                        List.of("已执行 SDK_SYNC 或 API 管理手动同步"),
-                        List.of("SDK_CALLBACK_READY"),
-                        "readiness.status=PASS。",
-                        "Capability owning service 的 callback 状态与快照事实"),
                 new VerificationGuideItem(
                         "EMBED_CONVERSATION_E2E",
                         "OBSERVATION",
@@ -328,28 +327,6 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                         List.of("E2E_READY"),
                         "readiness.status=PASS；否则保留 RESULT_APPLIED 并等待重新验证。",
                         "当前任务启动后的平台观察事实"));
-    }
-
-    @Override
-    public JsonNode requestVerification(
-            TaskDescriptor task,
-            String verificationKey) {
-        if (!"SDK_SYNC".equals(verificationKey)) {
-            return AiCodingTaskKindProvider.super.requestVerification(
-                    task,
-                    verificationKey);
-        }
-        try {
-            return objectMapper.valueToTree(
-                    capabilityClient.triggerSdkSync(task.projectId()));
-        } catch (FeignException ex) {
-            String message = dependencyMessage(ex);
-            throw new IllegalStateException(
-                    StringUtils.hasText(message)
-                            ? message
-                            : "ReachAI capability service could not complete SDK sync.",
-                    ex);
-        }
     }
 
     @Override
@@ -377,7 +354,7 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         platform.put("checkedAt", LocalDateTime.now().toString());
         result.set("platformCheck", platform);
         return ArtifactApplyResult.acceptanceRequired(
-                "项目接入报告已保留；ReachAI 已追加当前平台检查，等待真实运行与浏览器验收",
+                "基础接入报告已保留，请核对平台检查和本次选择的接入范围",
                 result);
     }
 
@@ -397,7 +374,7 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                 report.steps() == null ? List.of() : report.steps();
         if (steps.size() != STEP_KEYS.size()) {
             throw new IllegalArgumentException(
-                    "steps must contain exactly the six canonical onboarding steps");
+                    "steps must contain the five system onboarding steps");
         }
         Set<String> seen = new HashSet<>();
         for (ProjectOnboardingStep step : steps) {
@@ -432,17 +409,12 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         LocalDateTime observedAfter = task.startedAt() == null
                 ? task.createdAt()
                 : task.startedAt();
-        EmbedConversationEvidence e2eEvidence =
-                embedE2eEvidenceService.latestSuccessfulConversation(
-                        task.projectCode(),
-                        observedAfter);
         String sdkLanguage = sdkLanguage(task, facts);
         facts = factsForLanguage(sdkLanguage, facts);
-        if (Set.of("python", "node", "go", "php").contains(sdkLanguage)) {
-            // The existing browser evidence is scoped to a project, not a specific SDK instance.
-            e2eEvidence = EmbedConversationEvidence.pending(
-                    "项目级 Embed 会话无法证明来自 " + sdkLanguage + " 实例，请另行完成真实浏览器验收。");
-        }
+        boolean embed = embedRequested(task);
+        EmbedConversationEvidence e2eEvidence = embed
+                ? conversationEvidence(task, observedAfter, sdkLanguage, facts)
+                : EmbedConversationEvidence.pending("本次未选择嵌入助手。");
         boolean backendArtifactAvailable = switch (sdkLanguage) {
             case "csharp" -> ControlDotnetSdkArtifactSupport.integritySha256() != null;
             case "python" -> ControlPythonSdkArtifactSupport.integritySha256() != null;
@@ -455,31 +427,77 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
                     ControlJavaSdkArtifactSupport.SPRING_BOOT2_STARTER, "jar") != null;
             default -> false;
         };
-        boolean artifactAvailable = ControlEmbedChatArtifactSupport.integritySha256() != null
-                && backendArtifactAvailable;
-        return ControlSdkAccessReadinessCalculator.calculate(
-                project == null ? Map.of() : project,
-                facts == null ? Map.of() : facts,
-                artifactAvailable,
-                artifactAvailable
-                        ? ControlEmbedChatArtifactSupport.downloadUrl("")
-                        : null,
-                e2eEvidence);
+        boolean artifactAvailable = backendArtifactAvailable && (!embed || ControlEmbedChatArtifactSupport.integritySha256() != null);
+        var check = ControlSdkAccessReadinessCalculator.calculate(
+                project == null ? Map.of() : project, facts, artifactAvailable,
+                embed && artifactAvailable ? ControlEmbedChatArtifactSupport.downloadUrl("") : null, e2eEvidence);
+        var keys = acceptanceReadinessKeys(task);
+        var readiness = check.readiness().stream().filter(item -> keys.contains(item.key())).toList();
+        String status = "PASS".equals(check.overallStatus()) && embed && !e2eEvidence.passed() ? "WARN" : check.overallStatus();
+        return new ControlAiAssistProjectController.SdkAccessCheckResponse(
+                check.projectId(), check.projectCode(), status, readiness,
+                check.checks().stream().filter(item -> !"SDK_SYNC_CALLBACK".equals(item.key())
+                        && (embed || !"EMBED_CONVERSATION_E2E".equals(item.key()))).toList());
+    }
+
+    EmbedConversationEvidence conversationEvidence(TaskDescriptor task, LocalDateTime observedAfter,
+                                                    String language, Map<String, Object> facts) {
+        if ("java".equals(language) || "csharp".equals(language)) {
+            return embedE2eEvidenceService.latestSuccessfulConversation(task.projectCode(), observedAfter);
+        }
+        if (!Set.of("python", "node", "go", "php").contains(language)
+                || !task.projectCode().equals(facts.get("projectCode"))
+                || !String.valueOf(task.projectId()).equals(String.valueOf(facts.get("projectId")))
+                || !hasUniqueOnlineInstance(language, facts)) {
+            return EmbedConversationEvidence.pending("请核对当前项目唯一在线的同语言 SDK 实例，并在该实例完成签名换票和授权对话。");
+        }
+        return embedE2eEvidenceService.latestSuccessfulSdkConversation(
+                task.projectCode(), observedAfter, language, (String) facts.get("latestInstanceId"));
+    }
+
+    // Several instances can share a callback destination. Only Capability counts online instances.
+    private static boolean hasUniqueOnlineInstance(String language, Map<String, Object> facts) {
+        return facts.get("onlineInstanceCount") instanceof Number count
+                && count.doubleValue() == 1 && Boolean.TRUE.equals(facts.get("instanceExists"))
+                && Boolean.TRUE.equals(facts.get("online")) && "ONLINE".equals(facts.get("latestInstanceStatus"))
+                && language.equalsIgnoreCase(String.valueOf(facts.get("sdkLanguage")))
+                && facts.get("latestInstanceId") instanceof String id && StringUtils.hasText(id);
     }
 
     static Map<String, Object> factsForLanguage(String language, Map<String, Object> facts) {
-        if (!Set.of("python", "node", "go", "php").contains(language)) return facts == null ? Map.of() : facts;
+        boolean matches = facts != null && facts.get("sdkLanguage") instanceof String reported
+                && !"unknown".equals(language) && normalizeSdkLanguage(reported).equals(language);
+        if (matches && ("java".equals(language) || "csharp".equals(language))) return facts;
         Map<String, Object> scoped = new java.util.LinkedHashMap<>(facts == null ? Map.of() : facts);
-        if (!language.equalsIgnoreCase(String.valueOf(scoped.get("sdkLanguage")))) {
+        if (!matches) {
             scoped.put("instanceExists", false);
             scoped.put("online", false);
             scoped.remove("lastHeartbeatAt");
         }
-        // Callback proof is currently project-scoped, with no language/instance provenance.
+        if (hasInstanceCallback(language, scoped)) return scoped;
         scoped.put("sdkCallbackStatus", "WARN");
-        scoped.put("sdkCallbackMessage", "项目级回调证据未关联 " + language + " 实例，请单独验证签名回调和能力快照。");
+        scoped.put("sdkCallbackMessage", "尚未核实当前 " + language + " 实例的签名回调与能力快照，请确认在线实例后重新执行 SDK 同步。");
         scoped.remove("sdkCallbackEvidence");
+        scoped.remove("sdkCallbackVerifiedAt");
+        scoped.remove("sdkCallbackInstanceId");
+        scoped.remove("sdkCallbackLanguage");
+        scoped.remove("sdkCallbackSnapshotSyncId");
         return scoped;
+    }
+
+    /** Only Capability can associate a platform-initiated callback with its observed source snapshot. */
+    static boolean hasInstanceCallback(String language, Map<String, Object> facts) {
+        return facts != null && StringUtils.hasText(language)
+                && Boolean.TRUE.equals(facts.get("instanceExists")) && Boolean.TRUE.equals(facts.get("online"))
+                && "ONLINE".equals(facts.get("latestInstanceStatus"))
+                && facts.get("instanceCount") instanceof Number count && count.doubleValue() == 1
+                && facts.get("sdkLanguage") instanceof String current && language.equalsIgnoreCase(current)
+                && facts.get("sdkCallbackLanguage") instanceof String observed && language.equalsIgnoreCase(observed)
+                && facts.get("latestInstanceId") instanceof String id && StringUtils.hasText(id)
+                && id.equals(facts.get("sdkCallbackInstanceId")) && "PASS".equals(facts.get("sdkCallbackStatus"))
+                && facts.get("sdkCallbackSnapshotSyncId") instanceof String syncId && StringUtils.hasText(syncId)
+                && facts.get("sdkCallbackEvidence") instanceof String target && StringUtils.hasText(target)
+                && facts.get("sdkCallbackVerifiedAt") instanceof String verified && StringUtils.hasText(verified);
     }
 
     /** A user-selected target hint takes precedence over an SDK-reported instance hint. */
@@ -492,8 +510,7 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
             }
         }
         Object hint = facts == null ? null : facts.get("sdkLanguage");
-        // Older Java instances do not report a language; retain their existing readiness behavior.
-        return hint == null ? "java" : normalizeSdkLanguage(String.valueOf(hint));
+        return hint instanceof String value ? normalizeSdkLanguage(value) : "unknown";
     }
 
     private static String normalizeSdkLanguage(String language) {
@@ -504,21 +521,6 @@ public class ProjectOnboardingTaskProvider implements AiCodingTaskKindProvider {
         if ("go".equalsIgnoreCase(language.trim())) return "go";
         if ("php".equalsIgnoreCase(language.trim())) return "php";
         return "unknown";
-    }
-
-    private String dependencyMessage(FeignException ex) {
-        if (ex == null || !StringUtils.hasText(ex.contentUTF8())) {
-            return null;
-        }
-        try {
-            JsonNode body = objectMapper.readTree(ex.contentUTF8());
-            JsonNode message = body == null ? null : body.get("message");
-            return message == null || message.isNull()
-                    ? null
-                    : message.asText();
-        } catch (JsonProcessingException ignored) {
-            return null;
-        }
     }
 
     private ObjectNode safeProject(

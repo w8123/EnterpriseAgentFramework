@@ -23,12 +23,37 @@ function devPage(name, title, route, prepare, workspace) {
   }
 }
 
+function businessIndexRoute(list = false) {
+  const project = process.env.REACHAI_INDEX_EXAMPLE_PROJECT?.trim() || 'yudao-erp'
+  const code = !list && process.env.REACHAI_INDEX_EXAMPLE_CODE?.trim()
+  return '/biz-index' + (code ? '/' + encodeURIComponent(code) : '') + '?projectCode=' + encodeURIComponent(project)
+}
+
+// 仅在体验环境已准备好示例索引时采集详情，避免把空列表误存为详情截图。
+function businessIndexShots() {
+  if (!process.env.REACHAI_INDEX_EXAMPLE_CODE?.trim()) return []
+  return [
+    ['overview', '索引概览', '.overview .counts'],
+    ['structure', '索引数据结构', '.field-browser .rows'],
+    ['sync', '索引数据同步', '.sync .outcome, .sync .records'],
+    ['test', '索引检索测试', '.search-test .workspace'],
+    ['sdk', '索引 SDK 接入', '.examples .code-shell'],
+  ].map(([tab, title, selector]) =>
+    devPage(`dev-business-data-index-${tab}`, title, businessIndexRoute() + '&tab=' + tab, async page => {
+      await page.locator(selector).first().waitFor()
+      await settle(page, 500)
+    }))
+}
+
 async function openAgent(page, tabText) {
-  await page.getByText('编辑', { exact: true }).first().click()
+  const erp = page.locator('.agent-card, .agent-table tr').filter({ has: page.getByText('ERP 助手', { exact: true }) })
+  await erp.getByRole('button', { name: '编辑', exact: true }).first().click()
   await settle(page, 2000)
   if (tabText) {
     await page.getByText(tabText, { exact: true }).first().click()
     await settle(page, 1500)
+  } else {
+    await page.getByRole('radiogroup', { name: '员工选模范围' }).waitFor()
   }
 }
 
@@ -47,17 +72,44 @@ export const developerShots = [
     await page.getByPlaceholder('http://localhost:8080').fill('http://192.168.1.20:8080')
   }),
   devPage('dev-project-detail', '项目详情', '/registry/projects/yudao-erp'),
-  devPage('dev-sdk-access', '项目接入工作台', '/registry/projects/yudao-erp/sdk-access'),
+  devPage('dev-business-data-index', '业务数据索引', businessIndexRoute(), async page => {
+    await page.locator('.biz-index-list-page .workbench-list-surface, .biz-index-detail-page .index-workspace').waitFor()
+    await page.locator('.el-loading-mask').first().waitFor({ state: 'hidden' })
+  }),
+  devPage('dev-business-data-index-create', '新建业务数据索引', businessIndexRoute(true), async page => {
+    await page.getByRole('button', { name: '新建索引', exact: true }).first().click()
+    const dialog = page.locator('.biz-index-editor')
+    await dialog.getByLabel('索引名称', { exact: true }).waitFor()
+    await dialog.locator('.source').waitFor()
+    await settle(page, 450)
+  }),
+  ...businessIndexShots(),
+  devPage('dev-sdk-access', '项目接入工作台', '/registry/projects/yudao-erp/sdk-access', async page => {
+    await page.getByText('高级开发', { exact: true }).waitFor()
+  }),
+  devPage('dev-sdk-grants', 'SDK 资源授权', '/registry/projects/yudao-erp/sdk-access', async page => {
+    await page.getByText('高级开发', { exact: true }).click()
+    await page.getByRole('menuitem', { name: 'SDK 资源授权', exact: true }).click()
+    await page.getByRole('button', { name: '添加模型别名' }).click()
+    await page.getByPlaceholder('如 order-summary').fill('order-summary')
+    await settle(page, 500)
+    return page.locator('.el-drawer').filter({ has: page.locator('.resource-grants-drawer') })
+  }),
   devPage('dev-code-agent', '代码 Agent 接入状态', '/registry/projects/' +
-    encodeURIComponent(process.env.REACHAI_SDK_EXAMPLE_PROJECT || 'yudao-erp') + '/sdk-access', async page => {
+    encodeURIComponent(process.env.REACHAI_SDK_EXAMPLE_PROJECT || 'yudao-erp'), async page => {
+    await page.getByText('代码 Agent 接入状态', { exact: true }).first().click()
     const panel = page.getByRole('region', { name: '代码 Agent 接入' })
     await panel.waitFor()
     await panel.getByText(/正在读取|正在核对/).waitFor({ state: 'hidden' })
     return panel
   }),
-  devPage('dev-capabilities', '业务能力目录', '/business-capabilities'),
-  devPage('dev-capability-detail', '业务方法详情', '/business-capabilities', async page => {
-    await page.locator('tr', { hasText: '查询产品库存' }).getByText('查看').first().click()
+  devPage('dev-capabilities', '项目业务能力', '/registry/projects/yudao-erp/resources?tab=capabilities', async page => {
+    await page.locator('.entries article').first().waitFor()
+  }),
+  devPage('dev-capability-detail', '业务方法详情', '/registry/projects/yudao-erp/resources?tab=capabilities', async page => {
+    await page.getByRole('textbox', { name: '搜索资源' }).fill('查询产品库存')
+    await page.locator('.entries article button.title', { hasText: '查询产品库存' }).first().click()
+    await page.getByRole('tab', { name: '输入与返回' }).waitFor()
     await settle(page, 2000)
   }),
   devPage('dev-model-new', '接入模型：选择厂商', '/model/instances', async page => {
@@ -73,8 +125,8 @@ export const developerShots = [
     await page.getByText('查询产品库存').first().click()
     await settle(page, 2500)
   }),
-  devPage('dev-agent-overview', 'Agent 配置', '/agent', page => openAgent(page)),
-  devPage('dev-agent-business', 'Agent 能力管理', '/agent', page => openAgent(page, '能力管理')),
+  devPage('dev-agent-overview', 'Agent 模型与决策', '/agent', page => openAgent(page)),
+  devPage('dev-agent-business', 'Agent 项目能力', '/agent', page => openAgent(page, '项目能力')),
   devPage('dev-agent-embed', 'Agent 的嵌入设置', '/agent', page => openAgent(page, '嵌入')),
   // 芋道的业务方法要求真实员工身份，管理台调试用的是平台账号，调用会被拒绝，所以这里只拍调试页本身。
   devPage('dev-agent-debug', 'Agent 调试', '/agent', async page => {
@@ -86,7 +138,7 @@ export const developerShots = [
     await settle(page, 1200)
   }),
   devPage('dev-ai-connections', '我的 AI 工具接入（平台账号）', '/me/ai-connections', null, 'my'),
-  devPage('dev-page-assistant', '页面接入中心', '/registry/projects/yudao-erp/page-assistant'),
+  devPage('dev-page-assistant', '页面管理', '/registry/projects/yudao-erp/resources?tab=pages'),
   devPage('dev-retrofit', 'AI 改造记录', '/registry/projects/yudao-erp/retrofit-records'),
   devPage('dev-mcp-new', '新建 MCP 服务', '/mcp-hub/publications', async page => {
     await page.getByRole('button', { name: '新建 MCP 服务' }).click()

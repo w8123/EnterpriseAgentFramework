@@ -117,11 +117,11 @@ public class SdkAgentRegistrationController {
             item.put("instructions", definition.instructions());
             String granted;
             try {
-                granted = grants.requireModel(project, definition.model());
+                granted = grants.requireDefinitionModel(project, definition.model());
             } catch (ResponseStatusException denied) {
                 if (denied.getStatusCode() != HttpStatus.FORBIDDEN) throw denied;
                 return error(HttpStatus.FORBIDDEN, "SDK_AGENT_MODEL_GRANT_REQUIRED",
-                        "Grant the Agent's model alias to the registered project in Control.");
+                        "Grant the registered project permission to use this model alias in SDK definitions.");
             }
             try {
                 item.put("model", modelCatalog.resolveGrantedProjectModel(project.projectCode(), granted));
@@ -151,8 +151,15 @@ public class SdkAgentRegistrationController {
             if (definition.middleware() != null && !definition.middleware().isEmpty()) {
                 item.put("middleware", definition.middleware());
             }
+            // Only forward the requested dependencies. The authenticated project remains the owner.
+            if (definition.businessDiscovery() != null && !definition.businessDiscovery().isEmpty()) {
+                item.put("businessDiscovery", definition.businessDiscovery());
+            }
+            if (definition.marketTools() != null && !definition.marketTools().isEmpty()) {
+                item.put("marketTools", definition.marketTools());
+            }
             byte[] verified = json.writeValueAsBytes(Map.of("projectId", project.projectId(), "agents", List.of(item)));
-            String path = "/api/registry/projects/" + project.projectCode() + "/agents/sync";
+            String path = "/internal/runtime/registry/projects/" + project.projectCode() + "/agents/sync";
             var response = runtime.syncAgentDefinitions(project.projectCode(), signer.sign("POST", path,
                     InternalServiceAuthHeaders.IDENTITY_SOURCE_PROJECT_CREDENTIAL, project.projectCode(),
                     project.internalActorId(), verified), verified);
@@ -203,10 +210,7 @@ public class SdkAgentRegistrationController {
     public record Input(String syncId, String source, Boolean apply, List<Definition> agents) {}
     public record Definition(String code, Long revision, String name, String description, String instructions,
                              String model, String managedExecutor, List<String> workflows, Map<String, String> skills,
-                             List<String> handoffAgents, Map<String, Object> middleware) {
-        public Definition(String code, Long revision, String name, String description, String instructions,
-                          String model, String managedExecutor, List<String> workflows, Map<String, String> skills) {
-            this(code, revision, name, description, instructions, model, managedExecutor, workflows, skills, null, null);
-        }
+                             List<String> handoffAgents, Map<String, Object> middleware,
+                             Map<String, Object> businessDiscovery, List<Map<String, Object>> marketTools) {
     }
 }

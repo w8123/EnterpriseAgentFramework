@@ -8,7 +8,7 @@ const SAMPLE_GRAPH = {
   schemaVersion: 2,
   entryNodeId: 'doc_1',
   exitNodeIds: ['reply'],
-  inputSchema: [{ name: 'invoiceHtml', type: 'string', required: true }],
+  inputSchema: { type: 'object', properties: { invoiceHtml: { type: 'string' } }, required: ['invoiceHtml'] },
   nodes: [
     {
       id: 'doc_1',
@@ -24,7 +24,7 @@ const SAMPLE_GRAPH = {
       type: 'LLM',
       config: {
         modelInstanceId: 'vlm-1',
-        userPrompt: 'Audit {{ nodeOutput.doc_1.invoiceNo }}',
+        messages: [{ role: 'user', content: 'Audit {{ nodeOutput.doc_1.invoiceNo }}' }],
         visionEnabled: true,
         visionInputs: ['params.photoUrl'],
       },
@@ -32,7 +32,7 @@ const SAMPLE_GRAPH = {
     {
       id: 'approve_1',
       type: 'HUMAN_APPROVAL',
-      config: { title: '财务审批', prompt: '是否放行？', assignees: ['finance'] },
+      config: { title: '财务审批', prompt: '是否放行？', approverMode: 'ASSIGNED', approverRoles: ['finance'] },
     },
     {
       id: 'reply',
@@ -48,6 +48,96 @@ const SAMPLE_GRAPH = {
 }
 
 describe('workflowPolyglotCodegen', () => {
+  it('calls each SDK with a single mode and preserves ordered operations, values and output aliases', () => {
+    const graphSpec = { nodes: [
+      { id: 'seed', type: 'VARIABLE_ASSIGN', config: { assignments: { n: 0, old: 'var.n' }, operations: [], outputAlias: 'snapshot' } },
+      { id: 'steps', type: 'VARIABLE_ASSIGN', config: { assignments: {}, operations: [
+        { target: 'n', operator: 'set', value: false },
+        { target: 'copy', operator: 'set', value: 'var.n' },
+        { target: 'n', operator: 'set', value: null },
+      ], outputAlias: 'done' } },
+    ] }
+    const ts = generateTypeScriptReachGraphCode({ graphSpec }).definitionSource
+    expect(ts).toContain('.variableAssign("seed", {"n":0,"old":"var.n"}, undefined, {"outputAlias":"snapshot"})')
+    expect(ts).toContain('.variableAssign("steps", undefined, ' + JSON.stringify(graphSpec.nodes[1].config.operations) + ', {"outputAlias":"done"})')
+    const py = generatePythonReachGraphCode({ graphSpec }).definitionSource
+    expect(py).toContain('.variable_assign("seed", assignments={"n": 0, "old": "var.n"}, output_alias="snapshot")')
+    expect(py).toContain('.variable_assign("steps", operations=[{"target": "n", "operator": "set", "value": False}, '
+      + '{"target": "copy", "operator": "set", "value": "var.n"}, {"target": "n", "operator": "set", "value": None}], output_alias="done")')
+  })
+
+  it.each([
+    {}, { assignments: { n: 1 }, operations: [{ target: 'other', operator: 'clear' }] },
+    { assignments: { n: 1, 'var.n': 2 } }, { operations: [null] }, { operations: [{ target: 'sys.name' }] },
+    { assignments: {}, operations: {} }, { assignments: null, operations: [{ target: 'n' }] },
+    { operations: [{ target: 'n', operator: 'invalid' }] },
+    ...['overwrite', 'add', 'subtract'].map(operator => ({ operations: [{ target: 'n', operator, value: 1 }] })),
+  ])('rejects malformed VARIABLE_ASSIGN before emitting Python or TypeScript %#', config => {
+    const graphSpec = { nodes: [{ id: 'bad', type: 'VARIABLE_ASSIGN', config }] }
+    for (const generate of [generatePythonReachGraphCode, generateTypeScriptReachGraphCode]) {
+      expect(() => generate({ graphSpec })).toThrow(/VARIABLE_ASSIGN/)
+    }
+  })
+
+  for (const generate of [generatePythonReachGraphCode, generateTypeScriptReachGraphCode]) {
+    it(generate.name + ' exports aliases for bound resources, including the inherited rewrite model', () => {
+      const graphSpec = { nodes: [
+        { id: 'classify', type: 'INTENT_CLASSIFIER', config: {
+          strategy: 'LLM', modelInstanceId: 'physical-classifier',
+          sdkResourceAccess: { bindings: [{ kind: 'MODEL', alias: 'route-orders', target: 'physical-classifier' }] },
+        } },
+        { id: 'audio', type: 'LLM', config: {
+          modelOperation: 'TTS', modelInstanceId: 'physical-audio', voice: 'speaker',
+          sdkResourceAccess: { bindings: [{ kind: 'MODEL_TTS', alias: 'reader', target: 'physical-audio' }] },
+        } },
+        { id: 'kb', type: 'KNOWLEDGE_RETRIEVAL', config: {
+          queryRewriteEnabled: true, knowledgeBaseCodes: ['physical-kb'],
+          sdkKnowledgeBindings: [{ code: 'physical-kb', baseId: 42, projectCode: 'orders' }],
+          sdkResourceAccess: { projectCode: 'orders', bindings: [
+            { kind: 'KNOWLEDGE', alias: 'policy', target: '42' },
+            { kind: 'MODEL', alias: 'refine', target: 'physical-default' },
+          ] },
+        } },
+      ] }
+      const result = generate({ graphSpec: JSON.stringify(graphSpec), defaultModelInstanceId: 'physical-default' })
+      expect(result.warnings).toEqual([])
+      for (const value of ['route-orders', 'reader', 'policy', 'refine', 'modelOperation', 'TTS']) {
+        expect(result.definitionSource).toContain('"' + value + '"')
+      }
+      expect(result.definitionSource).not.toMatch(/sdkKnowledgeBindings|sdkResourceAccess|physical-/)
+    })
+
+    it(generate.name + ' warns instead of guessing aliases for mismatched, ambiguous or unbound targets', () => {
+      const graphSpec = { nodes: [
+        { id: 'llm', type: 'LLM', config: {
+          modelInstanceId: 'my-target',
+          sdkResourceAccess: { bindings: [
+            { kind: 'MODEL', target: 'my-target', alias: 'wrong-one' },
+            { kind: 'MODEL', target: 'my-target', alias: 'wrong-two' },
+          ] },
+        } },
+        { id: 'kb', type: 'KNOWLEDGE_RETRIEVAL', config: {
+          knowledgeBaseCodes: ['policy-db'], queryRewriteEnabled: true, queryRewriteModelInstanceId: 'new-id',
+          sdkKnowledgeBindings: [{ baseId: 17, code: 'policy-db', projectCode: 'orders', workspaceId: 'old-team' }],
+          sdkResourceAccess: { projectCode: 'orders', bindings: [
+            { kind: 'KNOWLEDGE', target: '17', workspaceId: 'new-team', alias: 'wrong-base' },
+            { kind: 'MODEL', target: 'old-id', alias: 'wrong-model' },
+            { kind: 'MODEL_TTS', target: 'new-id', alias: 'wrong-kind' },
+          ] },
+        } },
+        { id: 'other', type: 'CUSTOM', config: {
+          keep: 'visible', sdkResourceAccess: { projectCode: 'omitted' }, sdkKnowledgeBindings: [], expectedBaseId: 17,
+        } },
+      ] }
+      const result = generate({ graphSpec })
+      expect(result.definitionSource).toContain('登记前请将未匹配授权的模型实例 ID')
+      expect(result.definitionSource).toContain('登记前请将未匹配授权的知识库编码')
+      expect(result.definitionSource).toContain('查询改写模型')
+      expect(result.definitionSource).toContain('visible')
+      expect(result.definitionSource).not.toMatch(/wrong-|sdkKnowledgeBindings|sdkResourceAccess|expectedBaseId|omitted/)
+    })
+  }
+
   it('generates idiomatic Python ReachGraph definition and ReachWorkflowClient snippet', () => {
     const out = generatePythonReachGraphCode({
       code: 'invoice-audit',
@@ -78,7 +168,7 @@ describe('workflowPolyglotCodegen', () => {
     expect(out.clientSnippet).toContain('getTrace')
   })
 
-  it('handles JSON Schema object inputSchema, conversationVariables, and all 23 node types without unsupported fallbacks', () => {
+  it('handles JSON Schema object inputSchema, conversationVariables, and all 26 node types without unsupported fallbacks', () => {
     const fullGraph = {
       schemaVersion: 2,
       entryNodeId: 'n_input',
@@ -97,7 +187,7 @@ describe('workflowPolyglotCodegen', () => {
       ],
       nodes: [
         { id: 'n_input', type: 'USER_INPUT', config: { fields: [{ name: 'orderId', type: 'string', required: true }] } },
-        { id: 'n_llm', type: 'LLM', config: { userPrompt: '{{ params.orderId }}', systemPrompt: 'Sys' } },
+        { id: 'n_llm', type: 'LLM', config: { messages: [{ role: 'system', content: 'Sys' }, { role: 'user', content: '{{ params.orderId }}' }] } },
         {
           id: 'n_kb',
           type: 'KNOWLEDGE_RETRIEVAL',
@@ -112,7 +202,7 @@ describe('workflowPolyglotCodegen', () => {
         {
           id: 'n_kbw',
           type: 'KNOWLEDGE_WRITE',
-          config: { knowledgeBaseCode: 'kb_audit', titleExpression: 'Audit', contentExpression: 'lastOutput', tags: ['v1'], writeMode: 'publish' },
+          config: { knowledgeBaseCode: 'kb_audit', titleExpression: 'Audit', contentExpression: 'lastOutput' },
         },
         { id: 'n_tool', type: 'TOOL', ref: { qualifiedName: 'orders.getOrder' }, config: { inputMapping: { id: 'params.orderId' } } },
         { id: 'n_http', type: 'HTTP_REQUEST', config: { method: 'POST', url: 'https://api.example.com/hook', bodyType: 'json', body: '{}' } },
@@ -159,16 +249,18 @@ describe('workflowPolyglotCodegen', () => {
           },
         },
         { id: 'n_page', type: 'PAGE_ACTION', config: { pageKey: 'orders.detail', actionKey: 'orders.refresh', args: { id: 'params.orderId' } } },
+        { id: 'n_file', type: 'FILE_INPUT', config: { sourceExpression: 'params.attachment' } },
+        { id: 'n_report', type: 'FILE_OUTPUT', config: { fileName: 'report.txt', sourceExpression: 'lastOutput' } },
+        { id: 'n_skill', type: 'SKILL', config: { skillId: 3, skillVersionId: 6, scriptPath: 'scripts/export.py', environmentId: 'sandbox' } },
         { id: 'n_answer', type: 'ANSWER', config: { template: '完成' } },
       ],
       edges: [{ from: 'n_input', to: 'n_answer', condition: 'always' }],
     }
 
-    expect(fullGraph.nodes).toHaveLength(23)
+    expect(fullGraph.nodes).toHaveLength(26)
 
     const py = generatePythonReachGraphCode({ code: 'all-nodes', name: '全节点工作流', graphSpec: fullGraph })
-    expect(py.definitionSource).toContain('.input_field("orderId", "string", required=True, description="订单号")')
-    expect(py.definitionSource).toContain('.input_field("amount", "number", required=False, description="金额")')
+    expect(py.definitionSource).toContain('.input_schema({"type": "object", "properties": {"orderId": {"type": "string", "description": "订单号"}, "amount": {"type": "number", "description": "金额"}}, "required": ["orderId"]})')
     expect(py.definitionSource).toContain('.conversation_var("turnCount", "integer", default_value=0, description="对话轮次")')
     expect(py.definitionSource).toContain('knowledge_base_codes=["kb_orders", "kb_policy"]')
     expect(py.definitionSource).toContain('evidence_policy="REQUIRED"')
@@ -184,11 +276,13 @@ describe('workflowPolyglotCodegen', () => {
     expect(py.definitionSource).toContain('max_chars=50000')
     expect(py.definitionSource).toContain('.mcp_call("n_mcp"')
     expect(py.definitionSource).toContain('.page_action("n_page"')
+    expect(py.definitionSource).toContain('.file_input("n_file"')
+    expect(py.definitionSource).toContain('.file_output("n_report"')
+    expect(py.definitionSource).toContain('.node("n_skill", "SKILL"')
     expect(py.definitionSource).not.toContain('._add_node(')
 
     const ts = generateTypeScriptReachGraphCode({ code: 'all-nodes', name: '全节点工作流', graphSpec: fullGraph })
-    expect(ts.definitionSource).toContain('.inputField("orderId", "string", true, "订单号")')
-    expect(ts.definitionSource).toContain('.inputField("amount", "number", false, "金额")')
+    expect(ts.definitionSource).toContain(`.setInputSchema(${JSON.stringify(fullGraph.inputSchema)})`)
     expect(ts.definitionSource).toContain('.conversationVar("turnCount", "integer", 0, "对话轮次")')
     expect(ts.definitionSource).toContain('"knowledgeBaseCodes":["kb_orders","kb_policy"]')
     expect(ts.definitionSource).toContain('"evidencePolicy":"REQUIRED"')
@@ -201,6 +295,9 @@ describe('workflowPolyglotCodegen', () => {
     expect(ts.definitionSource).toContain('"maxChars":50000')
     expect(ts.definitionSource).toContain('.mcpCall("n_mcp"')
     expect(ts.definitionSource).toContain('.pageAction("n_page"')
+    expect(ts.definitionSource).toContain('.fileInput("n_file"')
+    expect(ts.definitionSource).toContain('.fileOutput("n_report"')
+    expect(ts.definitionSource).toContain('.node("n_skill", "SKILL"')
     expect(ts.definitionSource).not.toContain('Unsupported node type')
   })
 })

@@ -68,7 +68,7 @@ public class McpPlatformSkillGovernanceService {
             return refusal(denied);
         }
         ResponseEntity<?> response;
-        try { response = governance.change(actor.session(), skillId, versionId, operation, decision, comment, null); }
+        try { response = governance.change(actor.session(), skillId, versionId, operation, decision, comment); }
         catch (RuntimeException failure) {
             var denied = refusal(failure);
             if (denied.getStatusCode().is4xxClientError()) {

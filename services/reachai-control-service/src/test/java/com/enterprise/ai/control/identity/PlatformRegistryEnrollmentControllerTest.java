@@ -93,6 +93,10 @@ class PlatformRegistryEnrollmentControllerTest {
                         {"enrollmentToken":"renewed-token","projectCode":"orders","expiresAt":"2026-08-30T11:00:00Z","ttlHours":72}
                         """));
 
+        server.expect(requestTo(issuanceUrl))
+                .andRespond(withStatus(HttpStatus.CREATED).contentType(MediaType.APPLICATION_JSON).body("""
+                        {"enrollmentToken":"missing-ttl","projectCode":"orders","expiresAt":"2026-08-30T11:00:00Z"}
+                        """));
         var project = new EnrollmentProject(" Orders ", "订单", null, null, null, "https://orders.example.com",
                 null, "java", true, null);
         ResponseEntity<PlatformRegistryEnrollmentController.RegistryEnrollmentView> response =
@@ -107,6 +111,8 @@ class PlatformRegistryEnrollmentControllerTest {
         assertEquals(HttpStatus.CONFLICT, duplicate.getStatusCode());
         assertEquals(HttpStatus.CREATED, renewed.getStatusCode());
         assertEquals("renewed-token", renewed.getBody().enrollmentToken());
+        var malformed = assertThrows(ResponseStatusException.class, () -> controller.issue(request, project));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, malformed.getStatusCode());
         verify(auditService, times(2)).record(
                 eq(actor),
                 eq("REGISTRY_ENROLLMENT_ISSUED"),

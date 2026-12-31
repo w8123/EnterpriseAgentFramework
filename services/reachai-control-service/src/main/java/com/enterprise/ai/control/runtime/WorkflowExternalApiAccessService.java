@@ -1,10 +1,14 @@
 package com.enterprise.ai.control.runtime;
 
+import com.enterprise.ai.common.workflow.WorkflowDeletionReceipts;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
-import org.springframework.beans.factory.annotation.Autowired;
+import com.enterprise.ai.control.identity.PlatformPermissions;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
@@ -18,15 +22,9 @@ import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
-/**
- * Manages per-workflow external API enablement, legacy rotating SHA-256 secret credentials,
- * and named multi-API-Keys with optional expiry and per-key rate limits.
- *
- * <p>Plaintext secrets are never persisted and are returned at most once when first generated
- * or explicitly rotated. External requests must supply both a valid {@code workflowId} and the
- * matching secret via HTTP headers.</p>
- */
+/** The workflow switch gates employee access and all independently revocable API keys. */
 @Service
 public class WorkflowExternalApiAccessService {
 
@@ -38,24 +36,22 @@ public class WorkflowExternalApiAccessService {
     private static final int MAX_ACTIVE_KEYS_PER_WORKFLOW = 20;
     private static final int MAX_KEY_NAME_LENGTH = 64;
     private static final int MAX_KEY_RATE_LIMIT = 10_000;
-    private static final String WORKFLOW_ID_PATTERN = "[A-Za-z0-9._:-]{1,96}";
     private static final String KEY_ID_PATTERN = "wfk_[0-9a-f]{24}";
 
     private final ControlWorkflowApiAccessMapper mapper;
     private final PlatformAuthAuditService auditService;
     private final SecureRandom secureRandom = new SecureRandom();
-    private ControlWorkflowApiKeyMapper keyMapper;
+    private final ControlWorkflowApiKeyMapper keyMapper;
+    private final WorkflowExternalApiAuthorization authorization;
 
-    @Autowired
     public WorkflowExternalApiAccessService(ControlWorkflowApiAccessMapper mapper,
-                                            PlatformAuthAuditService auditService) {
+                                            PlatformAuthAuditService auditService,
+                                            ControlWorkflowApiKeyMapper keyMapper,
+                                            WorkflowExternalApiAuthorization authorization) {
         this.mapper = mapper;
         this.auditService = auditService;
-    }
-
-    @Autowired(required = false)
-    public void setKeyMapper(ControlWorkflowApiKeyMapper keyMapper) {
         this.keyMapper = keyMapper;
+        this.authorization = authorization;
     }
 
     public record WorkflowMeta(
@@ -66,7 +62,7 @@ public class WorkflowExternalApiAccessService {
             String keySlug,
             boolean hasPublishedVersion,
             Long activeVersionId,
-            Integer activeVersionNo) {
+            String activeVersion) {
     }
 
     public record AccessView(
@@ -76,32 +72,18 @@ public class WorkflowExternalApiAccessService {
             String workflowName,
             String keySlug,
             boolean enabled,
-            boolean hasSecret,
-            String secretHint,
-            int secretVersion,
-            LocalDateTime secretRotatedAt,
-            LocalDateTime lastUsedAt,
             boolean hasPublishedVersion,
             Long activeVersionId,
-            Integer activeVersionNo,
+            String activeVersion,
             String endpointBasePath) {
-    }
-
-    public record AccessMutationResult(
-            AccessView access,
-            String secret) {
     }
 
     public record VerifiedAccess(
             String workflowId,
             Long projectId,
             String projectCode,
-            int secretVersion,
             String keyId,
             Integer rateLimitPerMinute) {
-        public VerifiedAccess(String workflowId, Long projectId, String projectCode, int secretVersion) {
-            this(workflowId, projectId, projectCode, secretVersion, null, null);
-        }
     }
 
     public record KeyView(
@@ -169,57 +151,58 @@ public class WorkflowExternalApiAccessService {
         return toView(workflow, entity);
     }
 
-    @Transactional
-    public AccessMutationResult updateEnabled(PlatformAuthenticatedSession actor,
-                                              WorkflowMeta workflow,
-                                              boolean enabled) {
-        Long actorUserId = requireActorUserId(actor);
-        String workflowId = requireWorkflowId(workflow == null ? null : workflow.workflowId());
-        LocalDateTime now = LocalDateTime.now();
-        ControlWorkflowApiAccessEntity existing = mapper.selectById(workflowId);
-        String issuedSecret = null;
+    WorkflowMeta requireReadable(PlatformAuthenticatedSession actor, String id) {
+        return authorization.require(actor, requireWorkflowId(id), PlatformPermissions.WORKFLOW_READ);
+    }
 
-        if (existing == null) {
-            if (!enabled) {
-                return new AccessMutationResult(toView(workflow, null), null);
-            }
-            issuedSecret = generateRawSecret();
-            ControlWorkflowApiAccessEntity created = new ControlWorkflowApiAccessEntity();
-            created.setWorkflowId(workflowId);
-            created.setProjectId(workflow.projectId());
-            created.setProjectCode(trimOrNull(workflow.projectCode()));
-            created.setEnabled(true);
-            created.setSecretHash(digest(issuedSecret));
-            created.setSecretHint(secretHint(issuedSecret));
-            created.setSecretVersion(1);
-            created.setCreatedByUserId(actorUserId);
-            created.setUpdatedByUserId(actorUserId);
-            created.setSecretRotatedAt(now);
-            created.setCreatedAt(now);
-            created.setUpdatedAt(now);
-            mapper.insert(created);
-            existing = created;
-        } else {
-            existing.setProjectId(workflow.projectId());
-            existing.setProjectCode(trimOrNull(workflow.projectCode()));
-            existing.setEnabled(enabled);
-            existing.setUpdatedByUserId(actorUserId);
-            existing.setUpdatedAt(now);
-            if (enabled && !StringUtils.hasText(existing.getSecretHash())) {
-                issuedSecret = generateRawSecret();
-                int nextVersion = Math.max(1, (existing.getSecretVersion() == null ? 0 : existing.getSecretVersion()) + 1);
-                existing.setSecretHash(digest(issuedSecret));
-                existing.setSecretHint(secretHint(issuedSecret));
-                existing.setSecretVersion(nextVersion);
-                existing.setSecretRotatedAt(now);
-            }
-            mapper.updateById(existing);
+    private record LockedAccess(ControlWorkflowApiAccessEntity row, boolean created) {}
+
+    // READ_COMMITTED does not lock an absent row. Reserve the workflow ID before consulting
+    // Runtime. Only an uncommitted reservation has no creator. It must be completed or removed.
+    private LockedAccess lockAccess(String workflowId, Long actorUserId) {
+        var row = mapper.lockById(workflowId);
+        if (row != null) return new LockedAccess(row, false);
+        try {
+            mapper.reserve(workflowId);
+        } catch (DuplicateKeyException concurrentInsert) {
+            // A competing first writer committed on a database using plain INSERT.
+            var winner = mapper.lockById(workflowId);
+            if (winner == null) throw concurrentInsert;
+            return new LockedAccess(winner, false);
         }
+        row = mapper.lockById(workflowId);
+        if (row == null) throw new IllegalStateException("Workflow access reservation missing");
+        if (row.getCreatedByUserId() != null) return new LockedAccess(row, false);
+        row.setCreatedByUserId(actorUserId);
+        row.setUpdatedByUserId(actorUserId);
+        return new LockedAccess(row, true);
+    }
+
+    private WorkflowMeta authorizeWrite(PlatformAuthenticatedSession actor, String workflowId, LockedAccess lock) {
+        WorkflowMeta workflow = authorization.require(actor, workflowId, PlatformPermissions.WORKFLOW_PUBLISH);
+        lock.row().setProjectId(workflow.projectId());
+        lock.row().setProjectCode(trimOrNull(workflow.projectCode()));
+        return workflow;
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public AccessView updateEnabled(PlatformAuthenticatedSession actor, String id, boolean enabled) {
+        Long actorUserId = requireActorUserId(actor);
+        String workflowId = requireWorkflowId(id);
+        LockedAccess lock = lockAccess(workflowId, actorUserId);
+        WorkflowMeta workflow = authorizeWrite(actor, workflowId, lock);
+        if (lock.created() && !enabled) {
+            mapper.deleteById(workflowId);
+            return toView(workflow, null);
+        }
+        var existing = lock.row();
+        existing.setEnabled(enabled);
+        existing.setUpdatedByUserId(actorUserId);
+        existing.setUpdatedAt(LocalDateTime.now());
+        mapper.updateById(existing);
 
         Map<String, Object> auditPayload = new LinkedHashMap<>();
         auditPayload.put("enabled", enabled);
-        auditPayload.put("secretVersion", existing.getSecretVersion() == null ? 0 : existing.getSecretVersion());
-        auditPayload.put("generatedSecret", issuedSecret != null);
         if (StringUtils.hasText(workflow.projectCode())) {
             auditPayload.put("projectCode", workflow.projectCode().trim());
         }
@@ -228,65 +211,11 @@ public class WorkflowExternalApiAccessService {
                 "WORKFLOW_EXTERNAL_API",
                 workflowId,
                 auditPayload);
-        return new AccessMutationResult(toView(workflow, existing), issuedSecret);
-    }
-
-    @Transactional
-    public AccessMutationResult rotateSecret(PlatformAuthenticatedSession actor,
-                                             WorkflowMeta workflow) {
-        Long actorUserId = requireActorUserId(actor);
-        String workflowId = requireWorkflowId(workflow == null ? null : workflow.workflowId());
-        LocalDateTime now = LocalDateTime.now();
-        String newSecret = generateRawSecret();
-        ControlWorkflowApiAccessEntity existing = mapper.selectById(workflowId);
-        if (existing == null) {
-            ControlWorkflowApiAccessEntity created = new ControlWorkflowApiAccessEntity();
-            created.setWorkflowId(workflowId);
-            created.setProjectId(workflow.projectId());
-            created.setProjectCode(trimOrNull(workflow.projectCode()));
-            created.setEnabled(false);
-            created.setSecretHash(digest(newSecret));
-            created.setSecretHint(secretHint(newSecret));
-            created.setSecretVersion(1);
-            created.setCreatedByUserId(actorUserId);
-            created.setUpdatedByUserId(actorUserId);
-            created.setSecretRotatedAt(now);
-            created.setCreatedAt(now);
-            created.setUpdatedAt(now);
-            mapper.insert(created);
-            existing = created;
-        } else {
-            int nextVersion = Math.max(1, (existing.getSecretVersion() == null ? 0 : existing.getSecretVersion()) + 1);
-            existing.setProjectId(workflow.projectId());
-            existing.setProjectCode(trimOrNull(workflow.projectCode()));
-            existing.setSecretHash(digest(newSecret));
-            existing.setSecretHint(secretHint(newSecret));
-            existing.setSecretVersion(nextVersion);
-            existing.setUpdatedByUserId(actorUserId);
-            existing.setSecretRotatedAt(now);
-            existing.setUpdatedAt(now);
-            mapper.updateById(existing);
-        }
-
-        Map<String, Object> auditPayload = new LinkedHashMap<>();
-        auditPayload.put("enabled", Boolean.TRUE.equals(existing.getEnabled()));
-        auditPayload.put("secretVersion", existing.getSecretVersion());
-        if (StringUtils.hasText(workflow.projectCode())) {
-            auditPayload.put("projectCode", workflow.projectCode().trim());
-        }
-        auditService.record(actor,
-                "WORKFLOW_EXTERNAL_API_SECRET_ROTATED",
-                "WORKFLOW_EXTERNAL_API",
-                workflowId,
-                auditPayload);
-        return new AccessMutationResult(toView(workflow, existing), newSecret);
+        return toView(workflow, existing);
     }
 
     public List<KeyView> listKeys(WorkflowMeta workflow) {
         String workflowId = requireWorkflowId(workflow == null ? null : workflow.workflowId());
-        if (keyMapper == null) {
-            return List.of();
-        }
         LocalDateTime now = LocalDateTime.now();
         List<ControlWorkflowApiKeyEntity> rows = keyMapper.listByWorkflow(workflowId);
         if (rows == null || rows.isEmpty()) {
@@ -295,22 +224,22 @@ public class WorkflowExternalApiAccessService {
         return rows.stream().map(row -> toKeyView(row, now)).toList();
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public KeyCreationResult createKey(PlatformAuthenticatedSession actor,
-                                       WorkflowMeta workflow,
+                                       String id,
                                        String rawName,
                                        LocalDateTime expiresAt,
                                        Integer rateLimitPerMinute) {
         Long actorUserId = requireActorUserId(actor);
-        String workflowId = requireWorkflowId(workflow == null ? null : workflow.workflowId());
-        if (keyMapper == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "多 API Key 存储暂不可用");
-        }
+        String workflowId = requireWorkflowId(id);
         String name = trimOrNull(rawName);
         if (name == null || name.length() > MAX_KEY_NAME_LENGTH) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Key 名称不能为空且长度不能超过 " + MAX_KEY_NAME_LENGTH + " 个字符");
         }
+        LockedAccess lock = lockAccess(workflowId, actorUserId);
+        WorkflowMeta workflow = authorizeWrite(actor, workflowId, lock);
+        if (lock.created()) mapper.updateById(lock.row());
         LocalDateTime now = LocalDateTime.now();
         if (expiresAt != null && !expiresAt.isAfter(now)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "过期时间必须晚于当前时间");
@@ -319,29 +248,9 @@ public class WorkflowExternalApiAccessService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "单 Key 每分钟限流需在 1~" + MAX_KEY_RATE_LIMIT + " 之间");
         }
-        List<ControlWorkflowApiKeyEntity> existingKeys = keyMapper.listByWorkflow(workflowId);
-        long activeCount = existingKeys == null ? 0 : existingKeys.stream()
-                .filter(k -> isKeyActive(k, now))
-                .count();
-        if (activeCount >= MAX_ACTIVE_KEYS_PER_WORKFLOW) {
+        if (keyMapper.countActive(workflowId, now) >= MAX_ACTIVE_KEYS_PER_WORKFLOW) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "单个工作流最多保留 " + MAX_ACTIVE_KEYS_PER_WORKFLOW + " 个有效 API Key");
-        }
-
-        // Ensure parent workflow external-api row exists so project scope & master toggle are tracked.
-        ControlWorkflowApiAccessEntity parent = mapper.selectById(workflowId);
-        if (parent == null) {
-            ControlWorkflowApiAccessEntity createdParent = new ControlWorkflowApiAccessEntity();
-            createdParent.setWorkflowId(workflowId);
-            createdParent.setProjectId(workflow.projectId());
-            createdParent.setProjectCode(trimOrNull(workflow.projectCode()));
-            createdParent.setEnabled(false);
-            createdParent.setSecretVersion(0);
-            createdParent.setCreatedByUserId(actorUserId);
-            createdParent.setUpdatedByUserId(actorUserId);
-            createdParent.setCreatedAt(now);
-            createdParent.setUpdatedAt(now);
-            mapper.insert(createdParent);
         }
 
         String keyId = generateKeyId();
@@ -375,19 +284,18 @@ public class WorkflowExternalApiAccessService {
         return new KeyCreationResult(toKeyView(entity, now), rawSecret);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public KeyView revokeKey(PlatformAuthenticatedSession actor,
-                             WorkflowMeta workflow,
+                             String id,
                              String rawKeyId) {
         Long actorUserId = requireActorUserId(actor);
-        String workflowId = requireWorkflowId(workflow == null ? null : workflow.workflowId());
-        if (keyMapper == null) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "多 API Key 存储暂不可用");
-        }
+        String workflowId = requireWorkflowId(id);
         String keyId = trimOrNull(rawKeyId);
         if (keyId == null || !keyId.matches(KEY_ID_PATTERN)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "keyId is invalid");
         }
+        LockedAccess lock = lockAccess(workflowId, actorUserId);
+        WorkflowMeta workflow = authorizeWrite(actor, workflowId, lock);
         ControlWorkflowApiKeyEntity existing = keyMapper.findByWorkflowAndKeyId(workflowId, keyId);
         if (existing == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "API Key 不存在");
@@ -412,7 +320,6 @@ public class WorkflowExternalApiAccessService {
     /**
      * Authenticates an external workflow API request. Always validates the secret in constant time
      * before distinguishing a disabled workflow so unauthorized callers cannot enumerate workflow IDs.
-     * Supports named keys in {@code control_workflow_api_key} as well as the legacy single secret.
      */
     public VerifiedAccess authenticate(String workflowId, String rawSecret) {
         if (!isValidWorkflowId(workflowId) || !isValidSecretSyntax(rawSecret)) {
@@ -422,68 +329,51 @@ public class WorkflowExternalApiAccessService {
         ControlWorkflowApiAccessEntity entity = mapper.selectById(wfId);
         String actualHash = digest(rawSecret.trim());
 
-        if (keyMapper != null) {
-            ControlWorkflowApiKeyEntity matchedKey = keyMapper.findByWorkflowAndHash(wfId, actualHash);
-            if (matchedKey != null) {
-                String keyHash = matchedKey.getSecretHash();
-                if (keyHash == null
-                        || keyHash.length() != 64
-                        || !MessageDigest.isEqual(
-                                actualHash.getBytes(StandardCharsets.UTF_8),
-                                keyHash.getBytes(StandardCharsets.UTF_8))) {
-                    throw unauthorized();
-                }
-                LocalDateTime now = LocalDateTime.now();
-                if (!isKeyActive(matchedKey, now)) {
-                    throw unauthorized();
-                }
-                if (entity == null || !Boolean.TRUE.equals(entity.getEnabled())) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "该工作流未开启对外 API 访问");
-                }
-                int touched = keyMapper.touchLastUsed(matchedKey.getKeyId(), keyHash, now);
-                if (touched != 1) {
-                    throw unauthorized();
-                }
-                int version = entity.getSecretVersion() == null ? 0 : entity.getSecretVersion();
-                return new VerifiedAccess(
-                        wfId,
-                        entity.getProjectId(),
-                        trimOrNull(entity.getProjectCode()),
-                        version,
-                        matchedKey.getKeyId(),
-                        matchedKey.getRateLimitPerMinute());
-            }
-        }
-
-        String expectedHash = entity == null ? null : entity.getSecretHash();
-        if (expectedHash == null
-                || expectedHash.length() != 64
-                || !MessageDigest.isEqual(
-                        actualHash.getBytes(StandardCharsets.UTF_8),
-                        expectedHash.getBytes(StandardCharsets.UTF_8))) {
+        ControlWorkflowApiKeyEntity key = keyMapper.findByWorkflowAndHash(wfId, actualHash);
+        LocalDateTime now = LocalDateTime.now();
+        if (key == null || !isKeyActive(key, now) || key.getSecretHash() == null
+                || !MessageDigest.isEqual(actualHash.getBytes(StandardCharsets.UTF_8),
+                        key.getSecretHash().getBytes(StandardCharsets.UTF_8))) {
             throw unauthorized();
         }
-        if (!Boolean.TRUE.equals(entity.getEnabled())) {
+        if (entity == null || !Boolean.TRUE.equals(entity.getEnabled())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "该工作流未开启对外 API 访问");
         }
-        LocalDateTime now = LocalDateTime.now();
-        int touched = mapper.touchLastUsed(wfId, expectedHash, now);
-        if (touched != 1) {
-            throw unauthorized();
-        }
-        int version = entity.getSecretVersion() == null ? 0 : entity.getSecretVersion();
-        return new VerifiedAccess(wfId, entity.getProjectId(), trimOrNull(entity.getProjectCode()), version);
+        if (keyMapper.touchLastUsed(key.getKeyId(), actualHash, now) != 1) throw unauthorized();
+        return new VerifiedAccess(wfId, entity.getProjectId(), trimOrNull(entity.getProjectCode()),
+                key.getKeyId(), key.getRateLimitPerMinute());
     }
 
-    public void deleteForWorkflow(String workflowId) {
-        if (!isValidWorkflowId(workflowId)) {
-            return;
+    /** Serialize Runtime deletion with the same lock used by all API mutations, across Control replicas. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ResponseEntity<Object> deleteWorkflow(String id, Supplier<ResponseEntity<Object>> deleteAtRuntime) {
+        String workflowId = requireWorkflowId(id);
+        LockedAccess lock = lockAccess(workflowId, null);
+        ResponseEntity<Object> result = deleteAtRuntime.get();
+        // Runtime returns exactly 204 on deletion. An HTTP 200 error envelope is not a deletion receipt.
+        if (result == null || (result.getStatusCode().is2xxSuccessful()
+                && !HttpStatus.NO_CONTENT.equals(result.getStatusCode()))) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Workflow deletion was not confirmed");
         }
-        String wfId = workflowId.trim();
-        if (keyMapper != null) {
-            keyMapper.deleteByWorkflow(wfId);
+        if (HttpStatus.NO_CONTENT.equals(result.getStatusCode())) {
+            removeAccess(workflowId);
+        } else if (lock.created()) {
+            mapper.deleteById(workflowId);
         }
-        mapper.deleteById(wfId);
+        return result;
+    }
+
+    /** Only committed Runtime deletion receipts enter this path, including after a lost response. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void applyDeletionReceipt(String id) {
+        String workflowId = requireWorkflowId(id);
+        lockAccess(workflowId, null);
+        removeAccess(workflowId);
+    }
+
+    private void removeAccess(String workflowId) {
+        keyMapper.deleteByWorkflow(workflowId);
+        mapper.deleteById(workflowId);
     }
 
     private static boolean isKeyActive(ControlWorkflowApiKeyEntity key, LocalDateTime now) {
@@ -515,8 +405,6 @@ public class WorkflowExternalApiAccessService {
 
     private AccessView toView(WorkflowMeta workflow, ControlWorkflowApiAccessEntity entity) {
         boolean enabled = entity != null && Boolean.TRUE.equals(entity.getEnabled());
-        boolean hasSecret = entity != null && StringUtils.hasText(entity.getSecretHash());
-        int secretVersion = entity == null || entity.getSecretVersion() == null ? 0 : entity.getSecretVersion();
         return new AccessView(
                 workflow.workflowId(),
                 workflow.projectId(),
@@ -524,14 +412,9 @@ public class WorkflowExternalApiAccessService {
                 workflow.workflowName(),
                 workflow.keySlug(),
                 enabled,
-                hasSecret,
-                hasSecret ? entity.getSecretHint() : null,
-                secretVersion,
-                entity == null ? null : entity.getSecretRotatedAt(),
-                entity == null ? null : entity.getLastUsedAt(),
                 workflow.hasPublishedVersion(),
                 workflow.activeVersionId(),
-                workflow.activeVersionNo(),
+                workflow.activeVersion(),
                 "/api/v1/workflows/" + workflow.workflowId());
     }
 
@@ -559,7 +442,7 @@ public class WorkflowExternalApiAccessService {
     }
 
     static boolean isValidWorkflowId(String workflowId) {
-        return StringUtils.hasText(workflowId) && workflowId.trim().matches(WORKFLOW_ID_PATTERN);
+        return StringUtils.hasText(workflowId) && WorkflowDeletionReceipts.validWorkflowId(workflowId.trim());
     }
 
     static boolean isValidSecretSyntax(String rawSecret) {

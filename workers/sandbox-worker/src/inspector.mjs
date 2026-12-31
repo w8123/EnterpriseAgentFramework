@@ -26,22 +26,18 @@ const DEFAULT_FONT_DIRS = Object.freeze([
   '/usr/share/fonts',
 ]);
 
+const pythonProbes = COMPONENT_CATALOG.filter((item) => item.kind === 'python')
+  .map((item) => [item.id, item.pythonImports, item.pythonDistNames, Boolean(item.anyImportMode)]);
+const nodeProbes = COMPONENT_CATALOG.filter((item) => item.kind === 'node')
+  .map((item) => [item.id, item.nodeModule]);
+
 const PYTHON_BATCH_PROBE_SCRIPT = [
   'import importlib, importlib.metadata as md, json, os, platform, sys',
   'tmp = os.environ.get("TMPDIR") or os.environ.get("TEMP") or "."',
   'os.environ.setdefault("MPLCONFIGDIR", tmp)',
   'os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")',
   'os.environ.setdefault("OMP_NUM_THREADS", "1")',
-  'SPECS = [',
-  '  ("openpyxl", ["openpyxl"], ["openpyxl"], False),',
-  '  ("pandas", ["pandas"], ["pandas"], False),',
-  '  ("python-docx", ["docx"], ["python-docx"], False),',
-  '  ("python-pptx", ["pptx"], ["python-pptx"], False),',
-  '  ("matplotlib", ["matplotlib"], ["matplotlib"], False),',
-  '  ("pillow", ["PIL", "PIL.Image"], ["Pillow", "pillow"], False),',
-  '  ("pymupdf", ["pymupdf", "fitz"], ["PyMuPDF", "pymupdf"], True),',
-  '  ("numpy", ["numpy"], ["numpy"], False),',
-  ']',
+  'SPECS = json.loads(' + JSON.stringify(JSON.stringify(pythonProbes)) + ')',
   'results = {}',
   'for comp_id, mod_names, dist_names, any_mode in SPECS:',
   '  loaded = None',
@@ -85,7 +81,7 @@ const NODE_BATCH_PROBE_SCRIPT = [
   "import { fileURLToPath } from 'node:url';",
   "import { createRequire } from 'node:module';",
   'const req = createRequire(import.meta.url);',
-  "const PACKAGES = ['dayjs', 'exceljs', 'sharp', 'lodash'];",
+  'const PACKAGES = ' + JSON.stringify(nodeProbes) + ';',
   'function findVersionFromResolvedFile(entryPath, pkgName) {',
   '  let dir = path.dirname(entryPath);',
   '  for (let i = 0; i < 8; i += 1) {',
@@ -119,12 +115,12 @@ const NODE_BATCH_PROBE_SCRIPT = [
   "  return 'installed';",
   '}',
   'const results = {};',
-  'for (const pkg of PACKAGES) {',
+  'for (const [id, pkg] of PACKAGES) {',
   '  try {',
   '    await import(pkg);',
-  '    results[pkg] = { available: true, version: readPackageVersion(pkg) };',
+  '    results[id] = { available: true, version: readPackageVersion(pkg) };',
   '  } catch {',
-  "    results[pkg] = { available: false, version: '' };",
+  "    results[id] = { available: false, version: '' };",
   '  }',
   '}',
   'const payload = { nodeVersion: process.versions.node, packages: results };',
@@ -138,7 +134,7 @@ export class SandboxInspector {
    * @param {import('./package-cache.mjs').SkillPackageCache} options.packageCache
    * @param {import('./auth.mjs').SandboxRequestVerifier} options.verifier
    * @param {number} [options.cacheTtlMs=15000]
-   * @param {number} [options.probeTimeoutMs=3500]
+   * @param {number} [options.probeTimeoutMs=8000]
    * @param {number} [options.maxOutputBytes=32768]
    * @param {() => number} [options.clock]
    * @param {Record<string, string[]>} [options.systemBinaries]
@@ -437,6 +433,16 @@ export class SandboxInspector {
         message: missingFull.length === 0
           ? `全量预置组件（${expectedFullIds.length} 项）均已就绪`
           : `镜像标记为 full，但以下组件不可用：${missingFull.join(', ')}`,
+      });
+    }
+
+    if (this.runner.dynamicCodeRequested === true) {
+      checks.push({
+        name: '独立代码隔离 (bwrap)',
+        ok: this.runner.dynamicCode === true,
+        message: this.runner.dynamicCode === true
+          ? 'Linux 命名空间与 prlimit 进程隔离探测通过'
+          : '已配置开启独立代码执行，但当前容器或宿主环境不支持非特权 Linux 用户命名空间 / bubblewrap，已安全降级为关闭',
       });
     }
 

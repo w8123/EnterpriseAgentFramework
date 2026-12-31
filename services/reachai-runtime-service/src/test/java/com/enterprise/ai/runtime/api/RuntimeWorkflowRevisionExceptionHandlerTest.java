@@ -31,7 +31,7 @@ class RuntimeWorkflowRevisionExceptionHandlerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 workflowService,
                 mock(RuntimeWorkflowStudioService.class),
-                mock(RuntimeWorkflowDebugService.class));
+                mock(RuntimeWorkflowDebugService.class), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
 
         MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new RuntimeWorkflowRevisionExceptionHandler())
@@ -86,7 +86,7 @@ class RuntimeWorkflowRevisionExceptionHandlerTest {
         RuntimeWorkflowPublicController controller = new RuntimeWorkflowPublicController(
                 mock(RuntimeWorkflowManagementService.class),
                 studioService,
-                mock(RuntimeWorkflowDebugService.class));
+                mock(RuntimeWorkflowDebugService.class), new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry());
         return MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new RuntimeWorkflowRevisionExceptionHandler())
                 .build();

@@ -18,11 +18,37 @@ class McpPlatformBusinessIndexServiceTest {
     private final McpPlatformBusinessIndexService service = new McpPlatformBusinessIndexService(knowledge, approvals, new ObjectMapper());
     private final PlatformAiConnectionService.ConnectionIdentity actor = identity("GLOBAL", "*");
 
-    @Test void writesNeedGlobalKnowledgeWrite() {
+    @Test void projectWriteCannotChangeAGlobalOrForeignIndex() {
         var project = identity("PROJECT", "orders");
-        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.rebuild(project, "orders_idx"));
+        stub("global", 1);
+        assertEquals(403, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.rebuild(project, "orders_idx")).getStatusCode().value());
         assertEquals(403, service.request(project, McpPlatformBusinessIndexService.Change.DELETE, "orders_idx", null, "u").getStatusCode().value());
-        verifyNoInteractions(knowledge, approvals);
+        doReturn(ResponseEntity.ok(Map.of("code", 200, "data", Map.of("indexCode", "orders_idx", "projectCode", "finance"))))
+                .when(knowledge).getBusinessIndex(any(), eq("orders_idx"));
+        assertEquals(403, service.request(project, McpPlatformBusinessIndexService.Change.DELETE, "orders_idx", null, "u").getStatusCode().value());
+        verify(knowledge, times(3)).getBusinessIndex(project.session(), "orders_idx");
+        verifyNoMoreInteractions(knowledge);
+        verifyNoInteractions(approvals);
+    }
+
+    @Test void onlySuccessfulOwnerEnvelopesMaySupplyIndexScope() {
+        var index = Map.of("indexCode", "orders_idx", "projectCode", "orders");
+        for (var invalid : List.of(index, Map.of("data", index), Map.of("code", 0, "data", index),
+                Map.of("code", 200.5, "data", index))) {
+            doReturn(ResponseEntity.ok(invalid)).when(knowledge).getBusinessIndex(any(), eq("orders_idx"));
+            assertEquals(502, service.request(actor, McpPlatformBusinessIndexService.Change.DELETE,
+                    "orders_idx", null, "inv").getStatusCode().value());
+            assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> service.rebuild(actor, "orders_idx"));
+        }
+        verify(knowledge, never()).changeBusinessIndex(any(), any(), any(), any());
+        verifyNoInteractions(approvals);
+    }
+
+    @Test void missingOwnerResponseFailsClosedBeforeApproval() {
+        var project = identity("PROJECT", "orders");
+        assertEquals(503, service.request(project, McpPlatformBusinessIndexService.Change.DELETE, "orders_idx", null, "u").getStatusCode().value());
+        verifyNoInteractions(approvals);
     }
 
     @Test void createIsDirectAndAnUnconfirmedResultIsUnknown() {

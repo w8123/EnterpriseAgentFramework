@@ -110,6 +110,20 @@ class RuntimeWorkflowDefinitionServiceTest {
                 () -> service.create(workflow(null, "1111")));
     }
 
+    @Test
+    void cannotUpdateWithoutTheReadRevision() {
+        var mapper = mock(RuntimeWorkflowDefinitionMapper.class);
+        var current = workflow("wf", "orders");
+        current.setUpdatedAt(java.time.LocalDateTime.of(2026, 7, 9, 9, 30));
+        when(mapper.selectById("wf")).thenReturn(current);
+        var service = service(mapper);
+        for (String missing : new String[] {null, " "}) {
+            var failure = assertThrows(IllegalArgumentException.class, () -> service.update("wf", workflow("wf", "orders"), missing));
+            org.junit.jupiter.api.Assertions.assertTrue(failure.getMessage().contains("WORKFLOW_REVISION_REQUIRED"));
+        }
+        verify(mapper, never()).update(any(RuntimeWorkflowDefinitionEntity.class), any());
+    }
+
     private RuntimeWorkflowDefinitionService service(RuntimeWorkflowDefinitionMapper mapper) {
         return new RuntimeWorkflowDefinitionService(
                 mapper,

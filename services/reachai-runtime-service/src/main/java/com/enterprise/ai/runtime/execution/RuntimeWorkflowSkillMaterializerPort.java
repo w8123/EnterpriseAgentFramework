@@ -16,6 +16,14 @@ public interface RuntimeWorkflowSkillMaterializerPort {
      */
     MaterializedWorkflowSkill prepare(AttestedSkillSnapshot snapshot, String workflowProjectCode);
 
+    default MaterializedWorkflowSkill prepareForWorkflow(AttestedSkillSnapshot snapshot, String projectCode,
+                                                         String workflowId) {
+        if ("INDEPENDENT".equalsIgnoreCase(snapshot.visibility())) {
+            throw new IllegalStateException("Independent Skill authorization unavailable");
+        }
+        return prepare(snapshot, projectCode);
+    }
+
     record MaterializedWorkflowSkill(
             AttestedSkillSnapshot snapshot,
             Path skillRoot,

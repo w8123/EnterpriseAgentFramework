@@ -1,5 +1,7 @@
 <template>
-  <div class="node-specific-panel">
+  <BusinessReadPicker v-if="config.businessBinding || (!projectId && !projectCode)"
+    :key="nodeId" :workflow-id="!projectId && !projectCode ? workflowId : undefined" :config="config" @change="changeBusinessRead" />
+  <div v-else class="node-specific-panel">
     <ConfigSection title="调用配置" description="选择业务方法或 API，再绑定参数来源">
       <el-form-item label="引用能力">
         <div class="reference-row">
@@ -13,12 +15,6 @@
           <el-button v-if="data.kind === 'tool'" plain @click="openHttpApiPicker">选择 API</el-button>
         </div>
       </el-form-item>
-      <LiquidGlassNotice
-        v-if="selectedTool?.sourceAvailability === 'LEGACY_SCAN_TOOL_RETIRED'"
-        title="扫描人工调用投影已退场。请到所属项目 API 目录核对来源、接纳和连接，再点“选择 API”重新选择并显式发布。旧引用保持不变。"
-        type="warning"
-        source="backdrop"
-      />
       <section
         v-if="selectedBusinessMethod || businessMethodDetailError"
         class="business-method-summary"
@@ -246,7 +242,7 @@
               </div>
             </div>
             <div v-else class="business-method-zero-args">
-              此业务方法无需输入参数。保存时会写入 Runtime 已支持的 <code>args={}</code>，不会回退为通用 input。
+              此业务方法无需输入参数。保存后将按空参数调用。
             </div>
             <LiquidGlassNotice
               v-if="mappingReconciliationNotice"
@@ -261,8 +257,7 @@
           v-model="genericInputMappingText"
           type="textarea"
           :rows="6"
-          placeholder="customerId = params.customerId"
-          @blur="commitGenericInputMapping"
+          placeholder='例如 { "customerId": "params.customerId", "limit": 10 }'
           @change="commitGenericInputMapping"
         />
       </el-form-item>
@@ -310,17 +305,6 @@
         </p>
         <div class="business-method-output-candidates">
           <code v-for="candidate in businessMethodOutputCandidates" :key="candidate.value">{{ candidate.value }}</code>
-        </div>
-      </div>
-      <div v-else-if="selectedTool?.parameters?.length" class="tool-params">
-        <div class="field-table-head">
-          <strong>工具参数</strong>
-          <el-button size="small" text type="primary" @click="fillMissingMappings">补齐映射</el-button>
-        </div>
-        <div v-for="param in selectedTool.parameters" :key="param.name" class="tool-param-row">
-          <strong>{{ param.name }}</strong>
-          <span>{{ param.type }}</span>
-          <em>{{ param.required ? '必填' : '可选' }}</em>
         </div>
       </div>
     </ConfigSection>
@@ -519,6 +503,7 @@
 <script setup lang="ts">
 import AppDialog from '@/components/common/AppDialog.vue'
 import ConfigSection from './ConfigSection.vue'
+import BusinessReadPicker from './BusinessReadPicker.vue'
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Search } from '@element-plus/icons-vue'
@@ -541,7 +526,6 @@ import { useWorkflowBusinessMethodPicker } from '@/views/workflow/composables/us
 import { useWorkflowHttpApiPicker, type HttpApiCandidate } from '@/views/workflow/composables/useWorkflowHttpApiPicker'
 import { applyHttpApiSelection, httpApiInputTargets as buildHttpApiInputTargets,
   httpApiOutputFields as buildHttpApiOutputFields, httpApiOutputPorts } from '@/views/workflow/httpApiWorkflow'
-import { formatMap, parseMap } from './panelUtils'
 import CredentialSelect from './CredentialSelect.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 
@@ -549,6 +533,7 @@ const props = defineProps<{
   data: CanvasNodeData
   options: BusinessMethodInfo[]
   credentialOptions: WorkflowCredential[]
+  workflowId?: string
   projectId?: number | null
   projectCode?: string | null
   nodeId?: string
@@ -567,10 +552,23 @@ const config = computed<ToolNodeConfig>(() => {
     credentialRef: '',
     maxRequestTimeMs: 180000,
     inputMapping: {},
-    argumentSource: 'inputMapping',
   }
   return props.data.toolConfig
 })
+function changeBusinessRead(value: ToolNodeConfig) {
+  const before = props.data.toolConfig?.businessBinding
+  const after = value.businessBinding
+  if (!before || !after || before.projectId !== after.projectId || before.projectCode !== after.projectCode
+      || before.key !== after.key || before.version !== after.version) {
+    props.data.inputs = []
+    props.data.inputSchema = {}
+    props.data.inputMapping = {}
+    delete props.data.marketRef
+  }
+  props.data.toolConfig = value
+  props.data.needsConfiguration = !after
+  props.data.placeholderReason = after ? undefined : '请选择已授权的业务系统查询'
+}
 const selectedTool = computed(() => props.options.find((item) => item.qualifiedName === config.value.ref || item.name === config.value.ref) as BusinessMethodInfo | undefined)
 const isRequestTool = computed(() => {
   if (props.data.kind !== 'tool') return false
@@ -694,7 +692,7 @@ watch(
   () => [props.data, config.value.inputMapping],
   () => {
     if (!config.value.httpApiAssetId && !selectedBusinessMethod.value) {
-      genericInputMappingText.value = formatMap(config.value.inputMapping)
+      genericInputMappingText.value = JSON.stringify(config.value.inputMapping ?? {}, null, 2)
     }
   },
   { immediate: true },
@@ -703,6 +701,8 @@ watch(
   () => [
     config.value.ref || '',
     config.value.qualifiedName || '',
+    config.value.assetReference?.assetId,
+    config.value.assetReference?.assetType,
     config.value.httpApiAssetId || '',
     props.projectId || '',
     props.projectCode || '',
@@ -710,8 +710,8 @@ watch(
     props.requestScopeKey || '',
   ].join('\u0000'),
   () => {
-    if (config.value.httpApiAssetId) businessMethodPicker.invalidateDetailState(true)
-    else void businessMethodPicker.loadSelectedDetail(config.value.ref)
+    if (config.value.businessBinding || config.value.httpApiAssetId) businessMethodPicker.invalidateDetailState(true)
+    else retryBusinessMethodDetail()
   },
   { immediate: true },
 )
@@ -758,7 +758,8 @@ function retryBusinessMethodList() {
 }
 
 function retryBusinessMethodDetail() {
-  businessMethodPicker.retrySelectedDetail()
+  const { assetReference, ref } = config.value
+  void businessMethodPicker.loadSelectedDetail(ref, assetReference?.assetType === 'BUSINESS_METHOD' ? assetReference.assetId : undefined)
 }
 
 function isBusinessMethodSelectable(row: BusinessMethodInfo) {
@@ -775,6 +776,7 @@ function selectBusinessMethod(row: BusinessMethodInfo) {
     return
   }
   const { reconciliation: result } = applyBusinessMethodSelection(config.value, row, props.projectCode)
+  if (!['READ', 'READ_ONLY'].includes(row.sideEffect)) props.data.sopRequirement = 'FIXED'
   config.value.httpApiAssetId = null
   props.data.label = row.title || row.name
   props.data.description = row.description || props.data.description || ''
@@ -790,17 +792,10 @@ function fillMissingMappings() {
   if (selectedBusinessMethod.value) {
     const result = reconcileBusinessMethodInputMapping(config.value.inputMapping, businessMethodInputTargets.value)
     config.value.inputMapping = result.mapping
-    config.value.argumentSource = businessMethodInputTargets.value.length ? 'inputMapping' : 'args'
     if (!businessMethodInputTargets.value.length) config.value.inputMapping = {}
     syncBusinessMethodCanvasContract(selectedBusinessMethod.value)
     mappingReconciliationNotice.value = `已保留 ${result.preserved} 项现有映射，补齐 ${result.added} 项。`
-    return
   }
-  const mapping = { ...(config.value.inputMapping || {}) }
-  for (const param of selectedTool.value?.parameters || []) {
-    if (!mapping[param.name]) mapping[param.name] = param.name
-  }
-  config.value.inputMapping = mapping
 }
 
 
@@ -836,8 +831,15 @@ async function selectHttpApi(candidate: HttpApiCandidate) {
 }
 
 function commitGenericInputMapping() {
-  config.value.inputMapping = parseMap(genericInputMappingText.value)
-  config.value.argumentSource ||= 'inputMapping'
+  try {
+    const mapping = JSON.parse(genericInputMappingText.value.trim() || '{}')
+    if (mapping && typeof mapping === 'object' && !Array.isArray(mapping)) {
+      config.value.inputMapping = mapping
+      return
+    }
+  } catch { /* Keep the last valid mapping. */ }
+  genericInputMappingText.value = JSON.stringify(config.value.inputMapping ?? {}, null, 2)
+  ElMessage.warning('请输入 JSON 对象，已恢复原参数映射')
 }
 
 function updateBusinessMethodMapping(target: string, value: string) {
@@ -845,7 +847,6 @@ function updateBusinessMethodMapping(target: string, value: string) {
     ...(config.value.inputMapping || {}),
     [target]: value,
   }
-  config.value.argumentSource = 'inputMapping'
   syncBusinessMethodCanvasContract(selectedBusinessMethod.value)
 }
 
@@ -856,15 +857,14 @@ function updateHttpApiMapping(target: string, value: string) {
     return
   }
   config.value.inputMapping = { ...(config.value.inputMapping || {}), [target]: value }
-  config.value.argumentSource = 'inputMapping'
   if (selectedHttpApi.value) syncHttpApiCanvasContract(selectedHttpApi.value)
 }
 
 function httpApiMappingIssue(target: string, required: boolean) {
   const value = config.value.inputMapping?.[target]
-  if (required && (typeof value !== 'string' || !value.trim())) return '必填 API 参数尚未映射。'
+  if (required && (value == null || (typeof value === 'string' && !value.trim()))) return '必填 API 参数尚未映射。'
   if (value === 'lastOutput' || value === 'previousOutput') return 'API 参数须显式选择输入或前序节点字段。'
-  return getBusinessMethodMappingIssue(target, value, required,
+  return getBusinessMethodMappingIssue(value, required,
     httpApiVariableGroups.value.flatMap((group) => group.options.map((option) => option.value)))
 }
 
@@ -891,7 +891,6 @@ function businessMappingDisplay(target: string) {
 
 function businessMappingIssue(target: string, required: boolean) {
   return getBusinessMethodMappingIssue(
-    target,
     config.value.inputMapping?.[target],
     required,
     businessMethodVariableOptions.value.map((option) => option.value),
@@ -904,7 +903,6 @@ function syncBusinessMethodCanvasContract(method: BusinessMethodInfo | null | un
   if (!props.data.outputAlias) props.data.outputAlias = 'tool_output'
   if (!targets.length) {
     if (Object.keys(config.value.inputMapping || {}).length) config.value.inputMapping = {}
-    if (config.value.argumentSource !== 'args') config.value.argumentSource = 'args'
   }
   const nextInputs = targets.map((target) => ({
     id: target.name,

@@ -20,16 +20,18 @@ export interface ProjectEmbedPolicy {
   tokenTtlSeconds: number
   /** No agent list: every Agent may be embedded in this business system. */
   allAgents: boolean
+  invalidPolicy: boolean
   agentAllowed: boolean
 }
 
-export function parseJsonList(json?: string | null): string[] {
-  if (!json) return []
+/** An absent list is the default. A malformed one must never look unrestricted. */
+export function parseJsonList(json?: string | null): string[] | null {
+  if (json == null || (typeof json === 'string' && !json.trim())) return []
   try {
     const value = JSON.parse(json)
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && item.length > 0) : []
+    return Array.isArray(value) && value.every(item => typeof item === 'string' && item.trim()) ? value : null
   } catch {
-    return []
+    return null
   }
 }
 
@@ -38,16 +40,20 @@ export function agentMatches(agent: AgentIdentity, candidate: string): boolean {
 }
 
 export function toProjectEmbedPolicy(view: EmbedCredentialPolicyView, agent: AgentIdentity): ProjectEmbedPolicy {
-  const agentIds = parseJsonList(view.allowedAgentIdsJson)
+  const agents = parseJsonList(view.allowedAgentIdsJson)
+  const origins = parseJsonList(view.allowedOriginsJson)
+  const invalidPolicy = !agents || !origins
+  const agentIds = agents ?? []
   return {
     id: view.id,
     projectCode: view.projectCode,
     status: view.status,
-    origins: parseJsonList(view.allowedOriginsJson),
+    origins: origins ?? [],
+    invalidPolicy,
     agentIds,
     tokenTtlSeconds: view.tokenTtlSeconds || 600,
-    allAgents: agentIds.length === 0,
-    agentAllowed: agentIds.length === 0 || agentIds.some((candidate) => agentMatches(agent, candidate)),
+    allAgents: !invalidPolicy && agentIds.length === 0,
+    agentAllowed: !invalidPolicy && (agentIds.length === 0 || agentIds.some((candidate) => agentMatches(agent, candidate))),
   }
 }
 
@@ -96,22 +102,29 @@ export type AllowChange =
 /**
  * Computes the project's next allowed-agent list when this Agent is switched
  * on or off. An empty list means "all Agents", so removing the last listed
- * Agent, or narrowing an all-Agents project from here, would widen or hide
- * access unexpectedly and is refused.
+ * Agent would silently widen access to every Agent and is refused.
  */
-export function nextAllowedAgentIds(policy: ProjectEmbedPolicy, agent: AgentIdentity, allow: boolean): AllowChange {
+export function nextAllowedAgentIds(
+  policy: ProjectEmbedPolicy,
+  agent: AgentIdentity,
+  allow: boolean,
+  allAgents = policy.allAgents,
+): AllowChange {
+  if (allAgents) {
+    return allow
+      ? { ok: true, agentIds: [] }
+      : { ok: false, reason: '不限制 Agent 时当前业务系统对全部 Agent 开放；若只允许部分 Agent，请取消勾选“允许全部 Agent”。' }
+  }
+  const preferredId = agent.keySlug?.trim() || agent.id
+  const others = policy.agentIds.filter((candidate) => !agentMatches(agent, candidate))
   if (allow) {
-    if (policy.agentAllowed) return { ok: true, agentIds: policy.agentIds }
-    return { ok: true, agentIds: [...policy.agentIds, agent.id] }
+    if (!policy.allAgents && policy.agentAllowed) return { ok: true, agentIds: policy.agentIds }
+    return { ok: true, agentIds: [...others, preferredId] }
   }
-  if (policy.allAgents) {
-    return { ok: false, reason: '该业务系统目前允许嵌入所有 Agent，不能只关闭这一个；请先在项目的嵌入授权策略里列出允许的 Agent。' }
+  if (others.length === 0) {
+    return { ok: false, reason: '指定白名单模式下至少需保留一个允许嵌入的 Agent（清空会变成对全部 Agent 开放）。' }
   }
-  const remaining = policy.agentIds.filter((candidate) => !agentMatches(agent, candidate))
-  if (remaining.length === 0) {
-    return { ok: false, reason: '这是该业务系统唯一允许的 Agent；清空列表会变成允许所有 Agent。如需停止嵌入，请停用该业务系统的接入凭据。' }
-  }
-  return { ok: true, agentIds: remaining }
+  return { ok: true, agentIds: others }
 }
 
 export function frontendSnippet(options: { reachAiBase: string; agentId: string }): string {

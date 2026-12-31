@@ -42,18 +42,17 @@ final class RuntimeKnowledgeClientAdapters {
                         true);
             }
             int respCode = response.getCode();
-            if ((respCode != 200 && respCode != 0) || response.getData() == null) {
+            if (respCode != 200 || response.getData() == null) {
                 String msg = StringUtils.hasText(response.getMessage())
                         ? response.getMessage()
                         : "知识库文档解析服务返回异常";
-                if (respCode == 5031 || msg.contains("DOCLING_DISABLED")) {
+                if (respCode == 5031) {
                     throw new RuntimeDocumentExtractSupport.DocumentExtractException(
                             "RUNTIME_GRAPH_DOCUMENT_EXTRACT_PROVIDER_DISABLED",
                             "文档解析服务未启用：" + msg,
                             false);
                 }
-                if (respCode == 5032
-                        || msg.contains("DOCLING_TIMEOUT") || msg.contains("DOCLING_UNAVAILABLE")) {
+                if (respCode == 5032) {
                     throw new RuntimeDocumentExtractSupport.DocumentExtractException(
                             "RUNTIME_GRAPH_DOCUMENT_EXTRACT_UPSTREAM_FAILED",
                             "文档解析上游服务异常：" + msg,

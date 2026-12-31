@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, Connection } from '@element-plus/icons-vue'
 import { LiquidGlassButton, LiquidGlassEmptyState, LiquidGlassInput, LiquidGlassTable } from '@/components/common/liquid-glass'
-import { usePlatformCan } from '@/auth/usePlatformCan'
+import { canUseProjectPermission } from './usageAccess'
 import { PLATFORM_PERMISSION_SKILL_READ } from '@/auth/platformAccess'
 import { useMobileShell } from '@/utils/mobileShell'
 import type { AiUsageReport, AiUsageOperation, EvidenceKind, EvidenceSelection } from '@/types/mcp'
@@ -14,14 +14,10 @@ import { useUsagePagination } from './useUsagePagination'
 
 const props = defineProps<{ report: AiUsageReport; tab: string; loading: boolean }>()
 const router = useRouter()
-const { can } = usePlatformCan()
 const isMobile = useMobileShell()
 const catalog = useCatalogQuery('usage', ['operation', 'order'])
 const evidence = ref<EvidenceSelection | null>(null)
-const { currentPage, pageSize, pageRows, changePage } = useUsagePagination(() =>
-  props.tab === 'operations' ? props.report.operationsTotal : props.report.skills.length,
-)
-const skills = computed(() => pageRows(props.report.skills))
+const { currentPage, pageSize, changePage } = useUsagePagination(() => props.report.operationsTotal)
 const metrics = [
   { key: 'calls', title: '外部工具调用', kind: 'CALL', failures: 'failed' },
   { key: 'assistantCalls', title: '助手调用', kind: 'ASSISTANT', failures: 'assistantFailed' },
@@ -53,7 +49,7 @@ function submit(event?: KeyboardEvent | string) {
     </template>
     <template v-else>
       <p class="view-description">从运行生成 {{ formatCount(report.summary.capturedSkills) }} 个 Skill 版本，以下为最近 10 个。</p>
-      <LiquidGlassButton v-if="!isMobile && can(PLATFORM_PERMISSION_SKILL_READ)" link type="primary"
+      <LiquidGlassButton v-if="!isMobile && canUseProjectPermission(PLATFORM_PERMISSION_SKILL_READ, report.projectCode)" link type="primary"
         :icon="ArrowRight" @click="router.push('/skills')">查看 Skill 管理</LiquidGlassButton>
     </template>
   </div>
@@ -115,16 +111,10 @@ function submit(event?: KeyboardEvent | string) {
   </template>
   <div v-else class="skills-view">
     <LiquidGlassTable
-      :current-page="currentPage"
-      :page-size="pageSize"
-      @change="changePage"
-      :total="report.skills.length"
-      :show-pagination="report.skills.length > pageSize"
-      :page-sizes="[10, 20]"
+      :show-pagination="false"
       :loading="loading"
       :empty="!report.skills.length"
       body-layout="cards"
-      pagination-label="沉淀 Skill 分页"
       source="backdrop"
       presentation="collection"
       class="usage-data-table"
@@ -142,10 +132,10 @@ function submit(event?: KeyboardEvent | string) {
         </LiquidGlassEmptyState>
       </template>
       <div class="skill-list">
-        <article v-for="skill in skills" :key="`${skill.skillId}-${skill.version}`" class="skill-item">
+        <article v-for="skill in report.skills" :key="`${skill.skillId}-${skill.version}`" class="skill-item">
           <div class="cell-stack">
             <LiquidGlassButton
-              v-if="!isMobile && can(PLATFORM_PERMISSION_SKILL_READ)"
+              v-if="!isMobile && canUseProjectPermission(PLATFORM_PERMISSION_SKILL_READ, skill.projectCode)"
               link
               type="primary"
               @click="router.push('/skills/' + skill.skillId)"
@@ -241,31 +231,6 @@ function submit(event?: KeyboardEvent | string) {
   border: 1px solid var(--border-divider);
   border-radius: var(--radius-md);
 }
-.mobile-usage-card__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.mobile-usage-card__head strong {
-  min-width: 0;
-  color: var(--text-primary);
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-.mobile-usage-card__badge {
-  flex-shrink: 0;
-  color: var(--brand-primary);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.mobile-usage-card__stats {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
 .danger {
   color: var(--status-danger);
 }

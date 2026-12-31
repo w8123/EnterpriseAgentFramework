@@ -31,13 +31,13 @@ public class RuntimeModelUsageRecorder {
     public void record(String traceId, String source, String modelInstanceId, Integer inputTokens, Integer outputTokens) {
         int input = inputTokens == null ? 0 : Math.max(0, inputTokens);
         int output = outputTokens == null ? 0 : Math.max(0, outputTokens);
-        if (!StringUtils.hasText(modelInstanceId) || (input == 0 && output == 0)) {
+        if (!StringUtils.hasText(source) || !StringUtils.hasText(modelInstanceId) || (input == 0 && output == 0)) {
             return;
         }
         try {
             RuntimeModelUsageEntity row = new RuntimeModelUsageEntity();
             row.setTraceId(clip(traceId, 64));
-            row.setUsageSource(StringUtils.hasText(source) ? clip(source, 32) : SOURCE_AGENT);
+            row.setUsageSource(clip(source, 32));
             row.setModelInstanceId(clip(modelInstanceId, 64));
             row.setInputTokens(input);
             row.setOutputTokens(output);
@@ -46,6 +46,17 @@ public class RuntimeModelUsageRecorder {
         } catch (RuntimeException failure) {
             log.warn("[ModelUsage] not recorded modelInstanceId={} reason={}", modelInstanceId,
                     failure.getClass().getSimpleName());
+        }
+    }
+
+    public RuntimeModelUsageMapper.AgentTotals agentTotals(String traceId, String projectCode) {
+        if (!StringUtils.hasText(traceId) || !StringUtils.hasText(projectCode)) return null;
+        try {
+            var totals = mapper.selectAgentTotals(traceId, projectCode);
+            return totals != null && totals.requests() > 0 ? totals : null;
+        } catch (RuntimeException failure) {
+            log.warn("[ModelUsage] totals unavailable reason={}", failure.getClass().getSimpleName());
+            return null;
         }
     }
 

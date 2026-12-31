@@ -10,6 +10,10 @@ public interface RuntimeWorkflowEvalTargetQuery {
 
     Optional<RuntimeWorkflowExecutionView> findWorkflow(String workflowId);
 
+    java.util.Map<String,RuntimeWorkflowRehearsal.Contract> reviewContracts(String pinnedGraph);
+
+    String pinDraft(String workflowId, String expectedRevision);
+
     Optional<RuntimeWorkflowPublishedVersionView> findVersion(Long versionId);
 
     List<RuntimeWorkflowPublishedVersionView> listActiveVersions(String workflowId);

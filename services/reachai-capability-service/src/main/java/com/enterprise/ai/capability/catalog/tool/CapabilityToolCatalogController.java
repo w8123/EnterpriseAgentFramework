@@ -1,7 +1,6 @@
 package com.enterprise.ai.capability.catalog.tool;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionParameter;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -65,7 +64,6 @@ public class CapabilityToolCatalogController {
         List<ToolParameterDTO> params = toolCatalogService.parseParameters(entity.getParametersJson()).stream()
                 .map(ToolParameterDTO::from)
                 .toList();
-        CatalogLink link = resolveCatalogLink(entity);
         return new ToolInfoDTO(
                 entity.getAssetType(),
                 entity.getName(),
@@ -88,27 +86,8 @@ public class CapabilityToolCatalogController {
                 entity.getSideEffect(),
                 entity.getAiDescription(),
                 entity.getCapabilityMetadataJson(),
-                link.scanToolId(),
-                link.status(),
-                link.message(),
                 sourceContractGuard.availability(entity)
         );
-    }
-
-    private CatalogLink resolveCatalogLink(ToolDefinitionEntity entity) {
-        if (entity.getProjectId() == null) {
-            return CatalogLink.empty();
-        }
-        return toolCatalogService.findCatalogScanTool(entity)
-                .map(this::linkedCatalogTool)
-                .orElseGet(() -> toolCatalogService.isSdkBackedTool(entity)
-                        ? new CatalogLink(null, "NOT_IN_CATALOG",
-                        "Run API catalog reconciliation for this project to generate the catalog row.")
-                        : CatalogLink.empty());
-    }
-
-    private CatalogLink linkedCatalogTool(ScanProjectToolEntity row) {
-        return new CatalogLink(row.getId(), "LINKED", null);
     }
 
     public record ToolListPageResponse(
@@ -140,9 +119,6 @@ public class CapabilityToolCatalogController {
                        String sideEffect,
                        String aiDescription,
                        String capabilityMetadataJson,
-                       Long catalogScanToolId,
-                       String catalogLinkStatus,
-                       String catalogLinkMessage,
                        String sourceAvailability) {
     }
 
@@ -171,9 +147,4 @@ public class CapabilityToolCatalogController {
         }
     }
 
-    private record CatalogLink(Long scanToolId, String status, String message) {
-        static CatalogLink empty() {
-            return new CatalogLink(null, null, null);
-        }
-    }
 }

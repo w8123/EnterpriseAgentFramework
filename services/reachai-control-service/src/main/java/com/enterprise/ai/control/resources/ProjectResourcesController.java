@@ -39,7 +39,7 @@ import java.util.Set;
 @RequestMapping("/api/project-resources/{projectCode}")
 public class ProjectResourcesController {
 
-    private static final int LEGACY_BODY_LIMIT = 80_000;
+    private static final int DEFAULT_BODY_LIMIT = 80_000;
     private static final int CHAT_BODY_LIMIT = 262_144;
     private static final Set<String> ALLOWED_CHAT_FIELDS = Set.of(
             "alias", "fallbackAliases", "messages", "prompt", "systemPrompt", "temperature", "topP", "maxTokens",
@@ -97,9 +97,10 @@ public class ProjectResourcesController {
         var project=verify(request,projectCode,bytes);
         var body=parse(bytes,Set.of("alias"));
         String filter=body.has("alias") ? alias(body) : null;
-        var allowed=grants.require(project).getModels();
+        var allowed=grants.require(project).directModels();
         if (filter!=null && !allowed.containsKey(filter)) throw ProjectResourceGrants.denied();
         var result=json.createArrayNode();
+        if (allowed.isEmpty()) return success(result);
         var response=catalog.list(null,null,null);
         if (response==null || !response.getStatusCode().is2xxSuccessful() || response.getBody()==null || !(response.getBody().get("data") instanceof List<?> items)) throw upstream();
         for (Object item:items) {
@@ -110,6 +111,9 @@ public class ProjectResourcesController {
                     var row=result.addObject().put("alias",name).put("modelType",String.valueOf(model.get("modelType")));
                     row.set("capabilities",json.valueToTree(model.get("capabilities")));
                     row.set("tests",json.valueToTree(model.get("capabilityTests")));
+                    for (String field : List.of("capabilityMode","capabilitySources","capabilityLimits","capabilityTestTimes")) {
+                        if (model.get(field) != null) row.set(field, json.valueToTree(model.get(field)));
+                    }
                 }
             });
         }
@@ -122,7 +126,7 @@ public class ProjectResourcesController {
         var project=verify(request,projectCode,bytes);
         var input=parse(bytes,Set.of("alias","data","mimeType"));
         String alias=alias(input);
-        String id=grants.requireModel(project,alias);
+        String id=grants.requireDirectModel(project,alias);
         record(project,"MODEL_FILE",alias);
         String file=mediaFiles.store(project.projectId(),id,text(input,"mimeType",64),text(input,"data",11_184_812));
         return success(json.createObjectNode().put("fileRef",file).put("expiresIn",900));
@@ -152,7 +156,7 @@ public class ProjectResourcesController {
         var project=verify(request,projectCode,bytes);
         var input=(ObjectNode)parse(bytes,Set.of("alias","operation","fileRef","data","mimeType","text","language","voice","speed","format","fallbackAliases"));
         String alias=alias(input);
-        String id=grants.requireModel(project,alias);
+        String id=grants.requireDirectModel(project,alias);
         String operation=text(input,"operation",8);
         if (!Set.of("OCR","ASR","TTS").contains(operation)) throw invalid();
         var fallbacks=resolveFallbackInstances(project,input);
@@ -172,11 +176,11 @@ public class ProjectResourcesController {
     @PostMapping(value = "/model/generate", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> generate(HttpServletRequest request,
                                                        @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         var input = parse(body, Set.of("alias", "prompt", "format"));
         String alias = alias(input);
-        String instance = grants.requireModel(identity, alias);
+        String instance = grants.requireDirectModel(identity, alias);
         String prompt = text(input, "prompt", 16_000);
         String format = text(input, "format", 8);
         if (!Set.of("text", "json").contains(format)) throw invalid();
@@ -203,7 +207,7 @@ public class ProjectResourcesController {
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, ALLOWED_CHAT_FIELDS);
         String alias = alias(input);
-        String instance = grants.requireModel(identity, alias);
+        String instance = grants.requireDirectModel(identity, alias);
         List<String> fallbackInstances = resolveFallbackInstances(identity, input);
         expandImages(input,identity.projectId(),instance);
         ParsedChatSpec spec = parseChatSpec(projectCode, instance, fallbackInstances, input);
@@ -300,7 +304,7 @@ public class ProjectResourcesController {
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, ALLOWED_CHAT_FIELDS);
         String alias = alias(input);
-        String instance = grants.requireModel(identity, alias);
+        String instance = grants.requireDirectModel(identity, alias);
         List<String> fallbackInstances = resolveFallbackInstances(identity, input);
         expandImages(input,identity.projectId(),instance);
         ParsedChatSpec spec = parseChatSpec(projectCode, instance, fallbackInstances, input);
@@ -324,7 +328,7 @@ public class ProjectResourcesController {
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("alias", "fallbackAliases", "texts"));
         String alias = alias(input);
-        String instance = grants.requireModel(identity, alias);
+        String instance = grants.requireDirectModel(identity, alias);
         List<String> fallbackInstances = resolveFallbackInstances(identity, input);
         JsonNode textsNode = input.path("texts");
         if (!textsNode.isArray() || textsNode.isEmpty() || textsNode.size() > 64) {
@@ -359,7 +363,7 @@ public class ProjectResourcesController {
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("alias", "fallbackAliases", "query", "documents", "topN"));
         String alias = alias(input);
-        String instance = grants.requireModel(identity, alias);
+        String instance = grants.requireDirectModel(identity, alias);
         List<String> fallbackInstances = resolveFallbackInstances(identity, input);
         String query = text(input, "query", 4_000);
         JsonNode docsNode = input.path("documents");
@@ -394,12 +398,12 @@ public class ProjectResourcesController {
     @PostMapping(value = "/knowledge/search", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> search(HttpServletRequest request, @PathVariable String projectCode)
             throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         var input = parse(body, Set.of("alias", "query", "topK", "queries", "contextWindowChunks"));
         String alias = alias(input);
         var project = grants.require(identity);
-        Long baseId = project.getKnowledge().get(alias);
+        Long baseId = project.directKnowledge().get(alias);
         if (baseId == null || baseId <= 0) throw ProjectResourceGrants.denied();
         String query = text(input, "query", 2_000);
         JsonNode topK = input.path("topK");
@@ -442,7 +446,7 @@ public class ProjectResourcesController {
     @PostMapping(value = "/prompts/get", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> getPrompt(HttpServletRequest request,
                                                          @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("promptKey", "version", "label"));
         ControlPromptRegistryService registry = requirePromptRegistry();
@@ -484,7 +488,7 @@ public class ProjectResourcesController {
         byte[] body = readBody(request, CHAT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("namespace", "key", "value", "indexText", "embeddingAlias", "ttlSeconds"));
-        ControlProjectStoreService store = requireProjectStore();
+        ControlProjectStoreService store = requireProjectStore(identity, projectCode);
         Object rawNamespace = extractNamespaceValue(input, "namespace", true);
         String key = text(input, "key", 128);
         JsonNode valueNode = input.path("value");
@@ -499,7 +503,7 @@ public class ProjectResourcesController {
         String embeddingModel = null;
         if (input.hasNonNull("embeddingAlias")) {
             String embAlias = validateModelAliasField(input, "embeddingAlias");
-            String embInstance = grants.requireModel(identity, embAlias);
+            String embInstance = grants.requireDirectModel(identity, embAlias);
             String textToEmbed = (indexText != null && !indexText.isBlank())
                     ? indexText : valueNode.toString();
             if (textToEmbed.length() > 8_000) {
@@ -509,7 +513,7 @@ public class ProjectResourcesController {
                 String finalText = textToEmbed;
                 ApiResult<ControlModelChatClient.ProjectEmbeddingResponse> embRes = invokeOwner(() ->
                         models.embedForProject(new ControlModelChatClient.ProjectEmbeddingRequest(
-                                projectCode, embInstance, List.of(finalText), null)));
+                                projectCode, embInstance, List.of(finalText), null, embAlias, null)));
                 if (embRes == null || embRes.getCode() != 200 || embRes.getData() == null
                         || embRes.getData().embeddings() == null || embRes.getData().embeddings().isEmpty()) {
                     throw upstream();
@@ -521,7 +525,7 @@ public class ProjectResourcesController {
         record(identity, "STORE_PUT", key);
         var saved = store.putItem(new ControlProjectStoreService.PutStoreItemCommand(
                 identity.projectId(),
-                projectCode,
+                identity.projectCode(),
                 rawNamespace,
                 key,
                 valueMap == null ? Map.of() : valueMap,
@@ -536,36 +540,36 @@ public class ProjectResourcesController {
     @PostMapping(value = "/store/get", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> storeGet(HttpServletRequest request,
                                                         @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("namespace", "key"));
-        ControlProjectStoreService store = requireProjectStore();
+        ControlProjectStoreService store = requireProjectStore(identity, projectCode);
         Object rawNamespace = extractNamespaceValue(input, "namespace", true);
         String key = text(input, "key", 128);
         record(identity, "STORE_GET", key);
-        return success(json.valueToTree(store.getItem(projectCode, rawNamespace, key)));
+        return success(json.valueToTree(store.getItem(identity.projectId(), identity.projectCode(), rawNamespace, key)));
     }
 
     @PostMapping(value = "/store/delete", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> storeDelete(HttpServletRequest request,
                                                            @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("namespace", "key"));
-        ControlProjectStoreService store = requireProjectStore();
+        ControlProjectStoreService store = requireProjectStore(identity, projectCode);
         Object rawNamespace = extractNamespaceValue(input, "namespace", true);
         String key = text(input, "key", 128);
         record(identity, "STORE_DELETE", key);
-        return success(json.valueToTree(store.deleteItem(projectCode, rawNamespace, key)));
+        return success(json.valueToTree(store.deleteItem(identity.projectId(), identity.projectCode(), rawNamespace, key)));
     }
 
     @PostMapping(value = "/store/search", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> storeSearch(HttpServletRequest request,
                                                            @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("namespacePrefix", "query", "filter", "embeddingAlias", "limit"));
-        ControlProjectStoreService store = requireProjectStore();
+        ControlProjectStoreService store = requireProjectStore(identity, projectCode);
         Object rawPrefix = extractNamespaceValue(input, "namespacePrefix", false);
         String query = optionalText(input, "query", 2_000);
         Map<String, Object> filter = Map.of();
@@ -582,12 +586,13 @@ public class ProjectResourcesController {
         String embAlias = null;
         if (input.hasNonNull("embeddingAlias")) {
             embAlias = validateModelAliasField(input, "embeddingAlias");
-            String embInstance = grants.requireModel(identity, embAlias);
+            String embInstance = grants.requireDirectModel(identity, embAlias);
             if (query != null && !query.isBlank()) {
                 String q = query.trim();
+                String queryAlias = embAlias;
                 ApiResult<ControlModelChatClient.ProjectEmbeddingResponse> embRes = invokeOwner(() ->
                         models.embedForProject(new ControlModelChatClient.ProjectEmbeddingRequest(
-                                projectCode, embInstance, List.of(q), null)));
+                                projectCode, embInstance, List.of(q), null, queryAlias, null)));
                 if (embRes == null || embRes.getCode() != 200 || embRes.getData() == null
                         || embRes.getData().embeddings() == null || embRes.getData().embeddings().isEmpty()) {
                     throw upstream();
@@ -597,25 +602,30 @@ public class ProjectResourcesController {
         }
         record(identity, "STORE_SEARCH", embAlias != null ? embAlias : "lexical");
         var hits = store.searchItems(new ControlProjectStoreService.SearchStoreCommand(
-                projectCode, rawPrefix, query, queryEmbedding, filter, limit));
+                identity.projectId(), identity.projectCode(), rawPrefix, query, queryEmbedding, filter, limit));
         return success(json.valueToTree(hits));
     }
 
     @PostMapping(value = "/store/namespaces", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResult<JsonNode>> storeNamespaces(HttpServletRequest request,
                                                                @PathVariable String projectCode) throws IOException {
-        byte[] body = readBody(request, LEGACY_BODY_LIMIT);
+        byte[] body = readBody(request, DEFAULT_BODY_LIMIT);
         var identity = verify(request, projectCode, body);
         JsonNode input = parse(body, Set.of("prefix", "maxDepth", "limit"));
-        ControlProjectStoreService store = requireProjectStore();
+        ControlProjectStoreService store = requireProjectStore(identity, projectCode);
         Object rawPrefix = extractNamespaceValue(input, "prefix", false);
         Integer maxDepth = optionalPositiveInt(input, "maxDepth");
         Integer limit = optionalPositiveInt(input, "limit");
         record(identity, "STORE_NAMESPACES", "list");
-        return success(json.valueToTree(store.listNamespaces(projectCode, rawPrefix, maxDepth, limit)));
+        return success(json.valueToTree(store.listNamespaces(identity.projectId(), identity.projectCode(), rawPrefix, maxDepth, limit)));
     }
 
-    private ControlProjectStoreService requireProjectStore() {
+    private ControlProjectStoreService requireProjectStore(
+            CapabilityProjectRequestVerificationGateway.VerifiedProject identity, String projectCode) {
+        if (identity == null || identity.projectId() == null || identity.projectId() <= 0
+                || !projectCode.equals(identity.projectCode())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "verified store project is required");
+        }
         ControlProjectStoreService s = this.projectStore;
         if (s == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "project entity store is unavailable");
@@ -681,7 +691,7 @@ public class ProjectResourcesController {
             if (!item.isTextual() || !item.textValue().matches("[a-z][a-z0-9_-]{0,63}")) {
                 throw invalid();
             }
-            instances.add(grants.requireModel(identity, item.textValue()));
+            instances.add(grants.requireDirectModel(identity, item.textValue()));
         }
         return List.copyOf(instances);
     }
@@ -786,7 +796,7 @@ public class ProjectResourcesController {
         JsonNode toolChoice = input.hasNonNull("toolChoice") ? input.get("toolChoice") : null;
 
         String responseFormat = optionalText(input, "responseFormat", 24);
-        if (responseFormat != null && !Set.of("text", "json", "json_object", "json_schema").contains(responseFormat)) {
+        if (responseFormat != null && !Set.of("text", "json_object", "json_schema").contains(responseFormat)) {
             throw invalid();
         }
         JsonNode jsonSchema = input.hasNonNull("jsonSchema") ? input.get("jsonSchema") : null;
@@ -798,7 +808,6 @@ public class ProjectResourcesController {
         }
         boolean strictJsonSchema = !input.hasNonNull("strictJsonSchema") || input.get("strictJsonSchema").asBoolean(true);
         boolean expectsStructuredJson = jsonSchema != null
-                || "json".equals(responseFormat)
                 || "json_object".equals(responseFormat);
         Map<String, Object> rfOption = ProjectModelSchemaValidator.buildResponseFormatOption(
                 responseFormat, jsonSchema, strictJsonSchema, json);

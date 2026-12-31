@@ -1,9 +1,11 @@
 package com.enterprise.ai.control.aiassist;
 
+import com.enterprise.ai.common.agent.AgentCapabilityScope;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import com.enterprise.ai.common.internalauth.InternalServiceHmac;
 import com.enterprise.ai.control.client.runtime.RuntimeProxyClient;
 import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
+import com.enterprise.ai.control.runtime.AgentBusinessPublication;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -13,7 +15,9 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.server.ResponseStatusException;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -21,8 +25,9 @@ class ControlAiCodingAgentDraftGatewayTest {
     private static final String SECRET = "fixture-project-agent-internal-secret-32bytes";
     private final RuntimeProxyClient runtime = mock(RuntimeProxyClient.class);
     private final ObjectMapper json = new ObjectMapper();
+    private final AgentBusinessPublication publication = mock(AgentBusinessPublication.class);
     private final ControlAiCodingAgentDraftGateway gateway = new ControlAiCodingAgentDraftGateway(runtime,
-            new InternalServiceAuthSigner(SECRET), json);
+            new InternalServiceAuthSigner(SECRET), json, publication);
 
     @AfterEach void clearRequest() { RequestContextHolder.resetRequestAttributes(); }
 
@@ -81,11 +86,42 @@ class ControlAiCodingAgentDraftGatewayTest {
         verify(runtime, times(1)).saveProjectAgentDraft(anyMap(), any());
         verifyNoMoreInteractions(runtime);
         reset(runtime);
+        when(runtime.projectAgentDraftContext(anyMap(), any())).thenReturn(ResponseEntity.ok(view("DRAFT", 11L, "orders")));
         when(runtime.publishProjectAgentDraft(anyMap(), any())).thenReturn(ResponseEntity.ok(view("ACTIVE", 12L, "orders")));
         assertEquals(502, assertThrows(ResponseStatusException.class,
                 () -> gateway.publish(7L, "orders", "agent-1", "a".repeat(64), 11L)).getStatusCode().value());
         verify(runtime, times(1)).publishProjectAgentDraft(anyMap(), any());
+        verify(runtime, times(1)).projectAgentDraftContext(anyMap(), any());
         verifyNoMoreInteractions(runtime);
+    }
+
+    @Test void projectCredentialsCannotActivateWritesEvenWithAnExplicitDraftSelection() throws Exception {
+        bind(7L);
+        String revision = "b".repeat(64), write = "CAPABILITY:orders:close", token = "c".repeat(64);
+        var context = view("DRAFT", 11L, "orders");
+        when(runtime.projectAgentDraftContext(anyMap(), any())).thenReturn(ResponseEntity.ok(context));
+        var scope = new AgentCapabilityScope("orders", "CUSTOM", "ALL", Map.of(), Set.of(write), Set.of(),
+                Map.of(write, token), Map.of(write, List.of(token)));
+        var writes = new AgentBusinessPublication.Review("a".repeat(64), List.of(), List.of(write), List.of());
+        var read = new AgentBusinessPublication.Review("d".repeat(64), List.of("查询订单"), List.of(), List.of());
+        var safe = new AgentCapabilityScope("orders", "ALL", "READ", Map.of(), Set.of(), Set.of())
+                .withPins(Map.of("CAPABILITY:orders:list", List.of(token)));
+        when(publication.resolve(eq(7L), eq("orders"), eq("agent-1"), eq(11L), eq(revision), any()))
+                .thenReturn(new AgentBusinessPublication.Selection(scope, writes),
+                        new AgentBusinessPublication.Selection(scope.withPins(Map.of()), read),
+                        new AgentBusinessPublication.Selection(safe, read));
+        for (int i = 0; i < 2; i++) {
+            var denied = assertThrows(ControlAiCodingAgentException.class,
+                    () -> gateway.publish(7L, "orders", "agent-1", revision, 11L));
+            assertEquals(403, denied.status().value());
+            assertEquals("AGENT_BUSINESS_WRITE_REQUIRES_CONSOLE", denied.toBody().get("code"));
+        }
+        verify(runtime, never()).publishProjectAgentDraft(anyMap(), any());
+        when(runtime.publishProjectAgentDraft(anyMap(), any())).thenReturn(ResponseEntity.ok(view("ACTIVE", 11L, "orders")));
+        gateway.publish(7L, "orders", "agent-1", revision, 11L);
+        var dispatched = ArgumentCaptor.forClass(byte[].class);
+        verify(runtime).publishProjectAgentDraft(anyMap(), dispatched.capture());
+        assertEquals(json.valueToTree(safe), json.readTree(dispatched.getValue()).path("businessScope"));
     }
 
     @Test void contextMustMatchExactOwnerAndPublishMustConfirmExactVersion() {
@@ -93,6 +129,7 @@ class ControlAiCodingAgentDraftGatewayTest {
         when(runtime.projectAgentDraftContext(anyMap(), any())).thenReturn(ResponseEntity.ok(view("DRAFT", 11L, "billing")));
         assertEquals(502, assertThrows(ResponseStatusException.class,
                 () -> gateway.context(7L, "orders", "agent-1")).getStatusCode().value());
+        when(runtime.projectAgentDraftContext(anyMap(), any())).thenReturn(ResponseEntity.ok(view("DRAFT", 11L, "orders")));
         when(runtime.publishProjectAgentDraft(anyMap(), any())).thenReturn(ResponseEntity.ok(view("ACTIVE", 11L, "orders")));
         assertEquals("b".repeat(64), gateway.publish(7L, "orders", "agent-1", "a".repeat(64), 11L).get("revision"));
     }

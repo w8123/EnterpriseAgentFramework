@@ -26,20 +26,18 @@ public final class ReachWorkflow<I, O> extends ReachAgentGraph {
     private final String inputName;
     private final Class<O> outputType;
     private final Map<String, Object> outputSchema;
-    private final Long sourceRevision;
     private final List<MethodStep> methodSteps;
     private final String methodGraph;
 
     private ReachWorkflow(ReachAgentGraph graph, Class<I> inputType, String inputName, Class<O> outputType, Long sourceRevision,
                           List<MethodStep> steps, boolean directMethodChain) {
         super(graph.getCode(), graph.getName(), graph.getDescription(), graph.getExecutionEngine(),
-                graph.getModelInstanceId(), graph.getSystemPrompt(), graph.getVisibility(),
+                graph.getModelInstanceId(), sourceRevision,
                 graph.getGraphSpec(), graph.getMetadata());
         this.inputType = inputType;
         this.inputName = inputName;
         this.outputType = outputType;
         this.outputSchema = WorkflowSchemas.describe(outputType, false);
-        this.sourceRevision = sourceRevision;
         this.methodSteps = Collections.unmodifiableList(new ArrayList<MethodStep>(steps));
         this.methodGraph = directMethodChain ? ReachGraphSerializer.toJson(graph.getGraphSpec()) : null;
     }
@@ -57,7 +55,6 @@ public final class ReachWorkflow<I, O> extends ReachAgentGraph {
     @JsonIgnore public String getInputName() { return inputName; }
     @JsonIgnore public Class<O> getOutputType() { return outputType; }
     public Map<String, Object> getOutputSchema() { return outputSchema; }
-    public Long getSourceRevision() { return sourceRevision; }
 
     /** Host-only callbacks for the JDK 17 embedded runner. They never enter the registration payload. */
     @JsonIgnore
@@ -170,7 +167,7 @@ public final class ReachWorkflow<I, O> extends ReachAgentGraph {
         public Builder<I, O> capability(String id, String qualifiedName) {
             requireLinearGraph();
             directMethodChain = false;
-            graph.capability(id).qualifiedName(qualifiedName);
+            graph.tool(id).qualifiedName(qualifiedName);
             link(id);
             previousType = null;
             return this;
@@ -189,15 +186,6 @@ public final class ReachWorkflow<I, O> extends ReachAgentGraph {
             link(id);
             directMethodChain = false;
             previousType = String.class;
-            return this;
-        }
-
-        public Builder<I, O> retrieve(String id, String knowledgeBaseCode, String queryExpression) {
-            requireLinearGraph();
-            graph.retrieve(id, knowledgeBaseCode, queryExpression);
-            link(id);
-            directMethodChain = false;
-            previousType = null;
             return this;
         }
 

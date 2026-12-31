@@ -33,14 +33,14 @@ final class RuntimeDbSchedulerAutomationEngine implements RuntimeAutomationEngin
             return;
         }
         if ("CRON".equals(version.getTriggerType())) {
-            cancelQuietly(RuntimeAutomationDbSchedulerConfiguration.ONCE_TASK, instanceId);
+            cancelIfPresent(RuntimeAutomationDbSchedulerConfiguration.ONCE_TASK, instanceId);
             RuntimeAutomationCronTaskData data = new RuntimeAutomationCronTaskData(
                     Schedules.cron(version.getCronExpression(), ZoneId.of(version.getTimeZone())),
                     automation.getId(), version.getId());
             scheduler.schedule(cronTask.schedulableInstance(instanceId, data),
                     ScheduleOptions.WHEN_EXISTS_RESCHEDULE);
         } else {
-            cancelQuietly(RuntimeAutomationDbSchedulerConfiguration.CRON_TASK, instanceId);
+            cancelIfPresent(RuntimeAutomationDbSchedulerConfiguration.CRON_TASK, instanceId);
             scheduler.schedule(
                     oneTimeTask.instance(instanceId,
                             new RuntimeAutomationOneTimeTaskData(automation.getId(), version.getId())),
@@ -51,8 +51,8 @@ final class RuntimeDbSchedulerAutomationEngine implements RuntimeAutomationEngin
 
     @Override
     public void cancel(String automationKey) {
-        cancelQuietly(RuntimeAutomationDbSchedulerConfiguration.CRON_TASK, automationKey);
-        cancelQuietly(RuntimeAutomationDbSchedulerConfiguration.ONCE_TASK, automationKey);
+        cancelIfPresent(RuntimeAutomationDbSchedulerConfiguration.CRON_TASK, automationKey);
+        cancelIfPresent(RuntimeAutomationDbSchedulerConfiguration.ONCE_TASK, automationKey);
     }
 
     @Override
@@ -60,10 +60,10 @@ final class RuntimeDbSchedulerAutomationEngine implements RuntimeAutomationEngin
         return "db-scheduler";
     }
 
-    private void cancelQuietly(String taskName, String instanceId) {
+    private void cancelIfPresent(String taskName, String instanceId) {
         try {
             scheduler.cancel(TaskInstanceId.of(taskName, instanceId));
-        } catch (RuntimeException missingOrRacing) {
+        } catch (com.github.kagkarlsson.scheduler.exceptions.TaskInstanceNotFoundException missing) {
             // Cancel is idempotent at the Automation command boundary; a missing engine row is already cancelled.
         }
     }

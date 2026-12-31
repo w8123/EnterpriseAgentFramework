@@ -1,10 +1,13 @@
 package com.enterprise.ai.capability.internal;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory;
+import com.enterprise.ai.common.capability.CapabilityInvocationRequest;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.enterprise.ai.agent.registry.ProjectInstanceEntity;
 import com.enterprise.ai.agent.registry.ProjectInstanceMapper;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodCatalogService;
+import com.enterprise.ai.capability.registry.ServicePartitionSupport;
 import com.enterprise.ai.capability.catalog.scan.CapabilityProjectInstanceOnlineSupport;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodInvocationProjection;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodDefinition;
@@ -30,14 +33,12 @@ import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 
 @Service
 public class CapabilityToolExecutionService {
 
-    private static final String SIGNED_EVAL_POLICY_FIELD = "evaluationPolicy";
     private static final String CONSOLE_INVOCATION_FIELD = "consoleCapabilityInvocation";
     private static final ObjectMapper METADATA_MAPPER = new ObjectMapper();
 
@@ -63,17 +64,16 @@ public class CapabilityToolExecutionService {
         this.projectInstanceMapper = projectInstanceMapper;
     }
 
-    public Map<String, Object> execute(String qualifiedName, Map<String, Object> request) {
-        var definition = businessMethods.find(qualifiedName == null ? "" : qualifiedName.trim())
-                .orElseThrow(() -> new IllegalArgumentException("Business method not found: " + qualifiedName));
+    public Map<String, Object> execute(CapabilityInvocationRequest request) {
+        String qualifiedName = request.qualifiedName();
+        var definition = businessMethods.find(qualifiedName)
+                .orElseThrow(() -> new CapabilityInvocationPolicyException("CAPABILITY_TOOL_NOT_FOUND",
+                        CapabilityInvocationFailureCategory.NOT_FOUND, "Business method not found: " + qualifiedName));
+        // The accepted owner can change after routing. Recheck the current facts before signing.
+        CapabilityInvocationPolicyChain.validateOwner(request, CapabilityInvocationAssetResolver.businessMethod(definition));
         ToolDefinitionEntity tool = BusinessMethodInvocationProjection.from(definition);
-        if (!Boolean.TRUE.equals(tool.getEnabled())) {
-            throw new IllegalStateException("Tool definition is disabled: " + qualifiedName);
-        }
-        validateEvaluationPolicy(tool, request);
-        validateExecutionConstraints(tool, request);
-        Map<String, Object> constraints = mapValue(request == null ? null : request.get("constraints"));
-        if (constraints != null && (Boolean.TRUE.equals(constraints.get(CONSOLE_INVOCATION_FIELD))
+        Map<String, Object> constraints = request.constraints();
+        if ((Boolean.TRUE.equals(constraints.get(CONSOLE_INVOCATION_FIELD))
                 || Boolean.TRUE.equals(constraints.get(WorkflowReadOnlyTrialPolicy.STUDIO_CONSTRAINT))
                 || constraints.containsKey("expectedAssetId"))
                 && !(constraints.get("expectedExecutionRevision") instanceof String revision && revision.matches("[0-9a-f]{64}"))) {
@@ -83,13 +83,13 @@ public class CapabilityToolExecutionService {
         validateAssetReference(definition, constraints);
         validateStudioInvocation(tool, request, constraints);
         validateConsoleInvocation(tool, request, constraints);
-        Map<String, Object> input = mapValue(request == null ? null : request.get("input"));
-        input = input == null ? Map.of() : input;
+        Map<String, Object> input = request.input();
         ConsoleBusinessMethodInputValidator.ValidationResult inputValidation = validateConsoleInput(tool, input, constraints);
         String method = StringUtils.hasText(tool.getHttpMethod()) ? tool.getHttpMethod().trim().toUpperCase() : "POST";
         String url = buildUrl(definition, tool);
         if (!StringUtils.hasText(url)) {
-            throw new IllegalStateException("Tool definition endpoint is missing: " + qualifiedName);
+            throw new CapabilityInvocationPolicyException("CAPABILITY_ENDPOINT_MISSING",
+                    CapabilityInvocationFailureCategory.CONFIGURATION_INVALID, "Business method endpoint is missing");
         }
         if ("GET".equals(method) && !input.isEmpty()) {
             url = appendQuery(url, input);
@@ -126,17 +126,17 @@ public class CapabilityToolExecutionService {
         return response;
     }
 
-    private void validateDeclaredBusinessIdentity(ToolDefinitionEntity tool, Map<String, Object> request,
+    private void validateDeclaredBusinessIdentity(ToolDefinitionEntity tool, CapabilityInvocationRequest request,
                                                   Map<String, Object> metadata) {
         if (!ConsoleBusinessMethodDeclaration.explicitlyRequiresBusinessIdentity(tool.getCapabilityMetadataJson(), METADATA_MAPPER)) return;
-        Map<String, Object> context = mapValue(request == null ? null : request.get("context"));
-        String externalUserId = text(context == null ? null : context.get("externalUserId"));
-        String globalUserId = text(context == null ? null : context.get("globalUserId"));
+        Map<String, Object> context = request.context();
+        String externalUserId = text(context.get("externalUserId"));
+        String globalUserId = text(context.get("globalUserId"));
         Object headers = metadata.get("headers");
         if ((!StringUtils.hasText(externalUserId) && !StringUtils.hasText(globalUserId))
                 || !(headers instanceof Map<?, ?> signed) || !signed.containsKey(ReachAiInvocationToken.HEADER_NAME)) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_BUSINESS_IDENTITY_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
+                    CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
                     "该业务方法要求经过验证的业务用户身份和签名调用");
         }
     }
@@ -146,7 +146,7 @@ public class CapabilityToolExecutionService {
         if (failure.getStatusCode().value() != 422 || !"READ_ONLY".equals(tool.getSideEffect())
                 || !(invocationMetadata.get("headers") instanceof Map<?, ?> headers)
                 || !headers.containsKey(ReachAiInvocationToken.HEADER_NAME)) return null;
-        String name = invocationCapabilityName(tool);
+        String name = definition.asset().getMethodCode();
         String revision = (String) definition.declaration().metadata().get("implementationRevision");
         if (!("sdk:" + tool.getProjectCode() + ":" + name).equals(tool.getSourceLocation())
                 || !ReachCapabilityRevision.endpoint(name, revision).equals(tool.getEndpointPath())) return null;
@@ -163,34 +163,7 @@ public class CapabilityToolExecutionService {
         }
     }
 
-
-    /**
-     * Runtime business-index resolution uses these constraints to turn a mutable
-     * catalog lookup into a fail-closed project/exact-tool boundary. Constraints
-     * can only reduce what an invocation may do; they never grant access.
-     */
-    private void validateEvaluationPolicy(ToolDefinitionEntity tool,
-                                          Map<String, Object> request) {
-        Map<String, Object> evaluation = mapValue(
-                request == null ? null : request.get(SIGNED_EVAL_POLICY_FIELD));
-        if (evaluation == null || evaluation.isEmpty()) {
-            return;
-        }
-        String mode = text(evaluation.get("mode"));
-        if (!StringUtils.hasText(mode) || "NONE".equalsIgnoreCase(mode)) {
-            return;
-        }
-        String sideEffect = text(tool == null ? null : tool.getSideEffect());
-        String normalized = StringUtils.hasText(sideEffect)
-                ? sideEffect.toUpperCase(Locale.ROOT) : "";
-        if (!"READ".equals(normalized) && !"READ_ONLY".equals(normalized)) {
-            throw new IllegalStateException(
-                    "EVAL_SIDE_EFFECT_BLOCKED: Capability must explicitly declare sideEffect=READ_ONLY");
-        }
-    }
-
     private void validateAssetReference(BusinessMethodDefinition definition, Map<String, Object> constraints) {
-        if (constraints == null) return;
         Map<String, Object> facts = Map.of("expectedAssetId", definition.asset().getId(),
                 "expectedAcceptedRevisionId", definition.revision().getId(),
                 "expectedBusinessContractHash", definition.revision().getContractHash(),
@@ -209,39 +182,14 @@ public class CapabilityToolExecutionService {
 
     private CapabilityInvocationPolicyException bindingChanged() {
         return new CapabilityInvocationPolicyException("BUSINESS_METHOD_EXECUTION_BINDING_CHANGED",
-                com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                CapabilityInvocationFailureCategory.POLICY_REJECTED,
                 "业务方法的连接或凭据修订已变化，请重新核对并验证");
     }
 
     private CapabilityInvocationPolicyException assetChanged() {
         return new CapabilityInvocationPolicyException("BUSINESS_METHOD_PUBLISHED_ASSET_CHANGED",
-                com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                CapabilityInvocationFailureCategory.POLICY_REJECTED,
                 "业务方法接纳修订已变化，请重新校验并发布 Workflow");
-    }
-
-    private void validateExecutionConstraints(ToolDefinitionEntity tool,
-                                              Map<String, Object> request) {
-        Map<String, Object> constraints = mapValue(request == null ? null : request.get("constraints"));
-        if (constraints == null || constraints.isEmpty()) return;
-        String expectedQualifiedName = text(constraints.get("expectedQualifiedName"));
-        if (StringUtils.hasText(expectedQualifiedName)
-                && !expectedQualifiedName.equals(tool.getQualifiedName())) {
-            throw new IllegalStateException("Tool does not match the required qualified name");
-        }
-        String expectedProjectCode = text(constraints.get("expectedProjectCode"));
-        if (StringUtils.hasText(expectedProjectCode)
-                && (!StringUtils.hasText(tool.getProjectCode())
-                || !expectedProjectCode.equalsIgnoreCase(tool.getProjectCode().trim()))) {
-            throw new IllegalStateException("Tool does not belong to the required project");
-        }
-        if (Boolean.TRUE.equals(booleanValue(constraints.get("requireUserIdentity")))) {
-            Map<String, Object> context = mapValue(request == null ? null : request.get("context"));
-            String externalUserId = text(context == null ? null : context.get("externalUserId"));
-            String globalUserId = text(context == null ? null : context.get("globalUserId"));
-            if (!StringUtils.hasText(externalUserId) && !StringUtils.hasText(globalUserId)) {
-                throw new IllegalStateException("Tool invocation requires a current user identity");
-            }
-        }
     }
 
     /**
@@ -250,22 +198,22 @@ public class CapabilityToolExecutionService {
      * SDK invocation therefore has project credentials and no user/role claims.
      */
     private void validateConsoleInvocation(ToolDefinitionEntity tool,
-                                           Map<String, Object> request,
+                                           CapabilityInvocationRequest request,
                                            Map<String, Object> constraints) {
-        if (constraints == null || !Boolean.TRUE.equals(booleanValue(constraints.get(CONSOLE_INVOCATION_FIELD)))) {
+        if (!Boolean.TRUE.equals(booleanValue(constraints.get(CONSOLE_INVOCATION_FIELD)))) {
             return;
         }
         sourceContractGuard.validateConsoleAcceptedBusinessMethod(tool, constraints);
         if (Boolean.TRUE.equals(booleanValue(constraints.get("requireUserIdentity")))
                 || ConsoleBusinessMethodDeclaration.requiresBusinessIdentity(tool, METADATA_MAPPER)) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_BUSINESS_IDENTITY_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
+                    CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
                     "该业务方法要求真实业务用户身份。请发布并绑定助手，再从业务系统以员工身份打开嵌入对话进行验证");
         }
-        Map<String, Object> context = mapValue(request == null ? null : request.get("context"));
-        if (context != null && !context.isEmpty()) {
+        Map<String, Object> context = request.context();
+        if (!context.isEmpty()) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_CONSOLE_IDENTITY_FORBIDDEN",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                    CapabilityInvocationFailureCategory.POLICY_REJECTED,
                     "控制台试调用不允许携带业务身份或上下文");
         }
         if (registrySecurityService == null || !StringUtils.hasText(tool.getProjectCode())
@@ -274,7 +222,7 @@ public class CapabilityToolExecutionService {
                         && StringUtils.hasText(credential.getAppSecret()))
                 .isEmpty()) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_PROJECT_CREDENTIAL_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
+                    CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
                     "项目签名凭证不可用");
         }
     }
@@ -282,7 +230,7 @@ public class CapabilityToolExecutionService {
     private ConsoleBusinessMethodInputValidator.ValidationResult validateConsoleInput(ToolDefinitionEntity tool,
                                                                                        Map<String, Object> input,
                                                                                        Map<String, Object> constraints) {
-        if (constraints == null || !Boolean.TRUE.equals(booleanValue(constraints.get(CONSOLE_INVOCATION_FIELD)))
+        if (!Boolean.TRUE.equals(booleanValue(constraints.get(CONSOLE_INVOCATION_FIELD)))
                 && !Boolean.TRUE.equals(booleanValue(constraints.get(WorkflowReadOnlyTrialPolicy.STUDIO_CONSTRAINT)))) {
             return ConsoleBusinessMethodInputValidator.ValidationResult.empty();
         }
@@ -290,59 +238,59 @@ public class CapabilityToolExecutionService {
             return ConsoleBusinessMethodInputValidator.validate(tool, input);
         } catch (ConsoleBusinessMethodInputValidator.InvalidInputException invalid) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_INPUT_INVALID",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                    CapabilityInvocationFailureCategory.POLICY_REJECTED,
                     invalid.getMessage(), invalid.safeMetadata());
         } catch (IllegalArgumentException invalidDeclaration) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_INPUT_CONTRACT_INVALID",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
+                    CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
                     "业务方法参数声明不可用于控制台试调用",
                     Map.of("inputDiagnostics", List.of(Map.of("path", "input", "reason", "DECLARATION_INVALID"))));
         }
     }
 
-    private void validateStudioInvocation(ToolDefinitionEntity tool, Map<String, Object> request,
+    private void validateStudioInvocation(ToolDefinitionEntity tool, CapabilityInvocationRequest request,
                                           Map<String, Object> constraints) {
-        if (constraints == null || !Boolean.TRUE.equals(booleanValue(constraints.get(WorkflowReadOnlyTrialPolicy.STUDIO_CONSTRAINT)))) return;
+        if (!Boolean.TRUE.equals(booleanValue(constraints.get(WorkflowReadOnlyTrialPolicy.STUDIO_CONSTRAINT)))) return;
         sourceContractGuard.validateConsoleAcceptedBusinessMethod(tool, constraints);
-        Map<String, Object> context = mapValue(request == null ? null : request.get("context"));
-        if (context == null || !context.keySet().equals(java.util.Set.of("tenantId"))
+        Map<String, Object> context = request.context();
+        if (!context.keySet().equals(java.util.Set.of("tenantId"))
                 || !Objects.equals(tool.getProjectCode(), context.get("tenantId"))
                 || !Objects.equals(tool.getQualifiedName(), constraints.get("expectedQualifiedName"))
                 || !Objects.equals(tool.getProjectCode(), constraints.get("expectedProjectCode"))
                 || !Boolean.TRUE.equals(booleanValue(constraints.get("requireSignedInvocation")))) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_STUDIO_PROJECT_IDENTITY_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
+                    CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
                     "Studio 只读试运行要求与业务方法一致的签名项目范围，不接受业务用户身份");
         }
         if (!"READ_ONLY".equals(tool.getSideEffect())) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_STUDIO_READ_ONLY_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.POLICY_REJECTED,
+                    CapabilityInvocationFailureCategory.POLICY_REJECTED,
                     "Studio 只读试运行只允许明确 READ_ONLY 的业务方法");
         }
         if (ConsoleBusinessMethodDeclaration.requiresBusinessIdentity(tool, METADATA_MAPPER)) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_BUSINESS_IDENTITY_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
+                    CapabilityInvocationFailureCategory.IDENTITY_REQUIRED,
                     "业务方法要求真实业务用户身份。请发布并绑定助手，再从业务系统以员工身份打开嵌入对话进行验证");
         }
         if (registrySecurityService == null || registrySecurityService.findPrimaryActiveCredential(tool.getProjectCode())
                 .filter(credential -> StringUtils.hasText(credential.getAppKey()) && StringUtils.hasText(credential.getAppSecret())).isEmpty()) {
             throw new CapabilityInvocationPolicyException("CAPABILITY_PROJECT_CREDENTIAL_REQUIRED",
-                    com.enterprise.ai.common.capability.CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
+                    CapabilityInvocationFailureCategory.CONFIGURATION_INVALID,
                     "项目签名凭证不可用");
         }
     }
 
-    private void validateInvocationConstraints(Map<String, Object> request,
+    private void validateInvocationConstraints(CapabilityInvocationRequest request,
                                                Map<String, Object> invocationMetadata) {
-        Map<String, Object> constraints = mapValue(request == null ? null : request.get("constraints"));
-        if (constraints == null
-                || !Boolean.TRUE.equals(booleanValue(constraints.get("requireSignedInvocation")))) {
+        Map<String, Object> constraints = request.constraints();
+        if (!Boolean.TRUE.equals(booleanValue(constraints.get("requireSignedInvocation")))) {
             return;
         }
-        Object rawHeaders = invocationMetadata == null ? null : invocationMetadata.get("headers");
+        Object rawHeaders = invocationMetadata.get("headers");
         if (!(rawHeaders instanceof Map<?, ?> headers)
                 || !headers.containsKey(ReachAiInvocationToken.HEADER_NAME)) {
-            throw new IllegalStateException("Tool invocation requires a signed business identity");
+            throw new CapabilityInvocationPolicyException("CAPABILITY_SIGNED_IDENTITY_REQUIRED",
+                    CapabilityInvocationFailureCategory.IDENTITY_REQUIRED, "Tool invocation requires a signed business identity");
         }
     }
 
@@ -372,53 +320,41 @@ public class CapabilityToolExecutionService {
     }
 
     private String resolveRevisionAwareBaseUrl(BusinessMethodDefinition definition, ToolDefinitionEntity tool) {
-        String fallbackBaseUrl = tool.getBaseUrl();
-        ProjectInstanceMapper instances = this.projectInstanceMapper;
-        if (instances == null || definition == null || !StringUtils.hasText(tool.getProjectCode())) {
-            return fallbackBaseUrl;
-        }
-        Object rawRevision = definition.declaration() == null || definition.declaration().metadata() == null
-                ? null : definition.declaration().metadata().get("implementationRevision");
+        String owner = definition.serviceCode();
+        Object rawRevision = definition.declaration().metadata().get("implementationRevision");
         String revision = rawRevision == null ? null : String.valueOf(rawRevision).trim();
-        if (!StringUtils.hasText(revision)) {
-            return fallbackBaseUrl;
-        }
-        String methodName = invocationCapabilityName(tool);
-        if (!StringUtils.hasText(methodName)) {
-            return fallbackBaseUrl;
-        }
-        try {
+        if (owner == null && !StringUtils.hasText(revision)) return tool.getBaseUrl();
+
+        ProjectInstanceMapper instances = this.projectInstanceMapper;
+        if (instances != null) {
+            String methodName = definition.asset().getMethodCode();
             LocalDateTime now = LocalDateTime.now();
             var query = Wrappers.<ProjectInstanceEntity>lambdaQuery()
-                    .eq(ProjectInstanceEntity::getProjectCode, tool.getProjectCode().trim())
+                    .eq(ProjectInstanceEntity::getProjectCode, tool.getProjectCode())
+                    .eq(ProjectInstanceEntity::getProjectId, tool.getProjectId())
                     .eq(ProjectInstanceEntity::getStatus, "ONLINE")
                     .gt(ProjectInstanceEntity::getLastHeartbeatAt,
-                            now.minusMinutes(CapabilityProjectInstanceOnlineSupport.HEARTBEAT_ONLINE_MINUTES));
-            if (tool.getProjectId() != null) {
-                query.eq(ProjectInstanceEntity::getProjectId, tool.getProjectId());
-            }
-            List<ProjectInstanceEntity> online = instances.selectList(query
+                            now.minusMinutes(CapabilityProjectInstanceOnlineSupport.HEARTBEAT_ONLINE_MINUTES))
                     .orderByDesc(ProjectInstanceEntity::getLastHeartbeatAt)
-                    .orderByDesc(ProjectInstanceEntity::getId));
-            if (online == null || online.isEmpty()) {
-                return fallbackBaseUrl;
-            }
-            for (ProjectInstanceEntity instance : online) {
-                if (instance == null || !StringUtils.hasText(instance.getBaseUrl())
-                        || !StringUtils.hasText(instance.getMetadataJson())) {
+                    .orderByDesc(ProjectInstanceEntity::getId);
+            for (ProjectInstanceEntity instance : instances.selectList(query)) {
+                if (!CapabilityProjectInstanceOnlineSupport.isOnline(instance, now)
+                        || !StringUtils.hasText(instance.getBaseUrl())) continue;
+                String metadata = instance.getMetadataJson();
+                try {
+                    if (!java.util.Objects.equals(owner, ServicePartitionSupport.instanceServiceCode(metadata))) continue;
+                } catch (IllegalArgumentException invalidMetadata) {
                     continue;
                 }
-                if (!"ONLINE".equals(CapabilityProjectInstanceOnlineSupport.statusOrNull(instance, now))) {
-                    continue;
-                }
-                if (matchesMethodRevision(instance.getMetadataJson(), methodName, revision)) {
+                if (!StringUtils.hasText(revision) || matchesMethodRevision(metadata, methodName, revision)) {
                     return instance.getBaseUrl().trim();
                 }
             }
-        } catch (Exception ignored) {
-            // Fall back smoothly to the accepted tool base URL when instance lookup fails.
         }
-        return fallbackBaseUrl;
+        if (owner == null) return tool.getBaseUrl();
+        throw new CapabilityInvocationPolicyException("BUSINESS_METHOD_INSTANCE_OFFLINE",
+                CapabilityInvocationFailureCategory.CONNECTIVITY,
+                "业务方法所属微服务没有匹配的在线实例: " + owner);
     }
 
     private static boolean matchesMethodRevision(String metadataJson, String methodName, String expectedRevision) {
@@ -436,44 +372,40 @@ public class CapabilityToolExecutionService {
     }
 
     private Map<String, Object> invocationMetadata(BusinessMethodDefinition definition, ToolDefinitionEntity tool,
-                                                   Map<String, Object> request) {
+                                                   CapabilityInvocationRequest request) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("qualifiedName", tool.getQualifiedName());
         metadata.put("toolName", tool.getName());
         metadata.put("toolTitle", titleOrName(tool.getTitle(), tool.getName()));
         metadata.put("requestBodyType", nullToEmpty(tool.getRequestBodyType()));
         metadata.put("responseType", nullToEmpty(tool.getResponseType()));
-        copyInvocationControl(metadata, request, "invocationId");
-        copyInvocationControl(metadata, request, "deadlineEpochMs");
-        copyInvocationControl(metadata, request, "idempotencyKey");
-        Map<String, Object> traceContext = mapValue(request == null ? null : request.get("traceContext"));
-        if (traceContext != null && !traceContext.isEmpty()) {
+        metadata.put("invocationId", request.invocationId());
+        if (request.deadlineEpochMs() != null) metadata.put("deadlineEpochMs", request.deadlineEpochMs());
+        if (request.idempotencyKey() != null) metadata.put("idempotencyKey", request.idempotencyKey());
+        Map<String, Object> traceContext = request.traceContext();
+        if (!traceContext.isEmpty()) {
             metadata.put("traceContext", new LinkedHashMap<>(traceContext));
         }
         String revision = (String) definition.declaration().metadata().get("implementationRevision");
-        String name = invocationCapabilityName(tool);
+        String name = definition.asset().getMethodCode();
         if (revision != null && !ReachCapabilityRevision.endpoint(name, revision).equals(tool.getEndpointPath())) {
             throw bindingChanged();
         }
-        if (registrySecurityService == null || !StringUtils.hasText(tool.getProjectCode())) {
-            if (revision != null) throw bindingChanged();
-            return metadata;
+        RegistryCredentialEntity credential = registrySecurityService != null && StringUtils.hasText(tool.getProjectCode())
+                ? registrySecurityService.findPrimaryActiveCredential(tool.getProjectCode()).orElse(null) : null;
+        // A workflow can pin the execution binding even on an unversioned SDK endpoint.
+        Map<String, Object> constraints = request.constraints();
+        if (constraints.containsKey("expectedExecutionRevision")) {
+            String current = BusinessMethodExecutionRevision.of(definition, credential);
+            if (current == null || !current.equals(constraints.get("expectedExecutionRevision"))) {
+                throw bindingChanged();
+            }
         }
-        RegistryCredentialEntity credential = registrySecurityService
-                .findPrimaryActiveCredential(tool.getProjectCode())
-                .orElse(null);
         if (credential == null || !StringUtils.hasText(credential.getAppSecret())) {
             if (revision != null) throw bindingChanged();
             return metadata;
         }
-        Map<String, Object> constraints = mapValue(request == null ? null : request.get("constraints"));
-        if (constraints != null && constraints.containsKey("expectedExecutionRevision")
-                && (constraints.get("expectedExecutionRevision") == null
-                || !Objects.equals(constraints.get("expectedExecutionRevision"), BusinessMethodExecutionRevision.of(definition, credential)))) {
-            throw bindingChanged();
-        }
-        Map<String, Object> context = mapValue(request == null ? null : request.get("context"));
-        context = context == null ? Map.of() : context;
+        Map<String, Object> context = request.context();
         Map<String, Object> attributes = mapValue(context.get("attributes"));
         ReachAiInvocationClaims claims = ReachAiInvocationClaims.builder()
                 .projectCode(tool.getProjectCode())
@@ -498,27 +430,6 @@ public class CapabilityToolExecutionService {
                 System.currentTimeMillis(), 60);
         metadata.put("headers", Map.of(ReachAiInvocationToken.HEADER_NAME, token));
         return metadata;
-    }
-
-    private void copyInvocationControl(Map<String, Object> metadata,
-                                       Map<String, Object> request,
-                                       String key) {
-        Object value = request == null ? null : request.get(key);
-        if (value != null) {
-            metadata.put(key, value);
-        }
-    }
-
-    private String invocationCapabilityName(ToolDefinitionEntity tool) {
-        if (tool != null && StringUtils.hasText(tool.getProjectCode())
-                && StringUtils.hasText(tool.getSourceLocation())) {
-            String prefix = "sdk:" + tool.getProjectCode().trim() + ":";
-            String sourceLocation = tool.getSourceLocation().trim();
-            if (sourceLocation.startsWith(prefix) && sourceLocation.length() > prefix.length()) {
-                return sourceLocation.substring(prefix.length()).trim();
-            }
-        }
-        return tool == null ? null : tool.getName();
     }
 
     private String titleOrName(String title, String name) {

@@ -18,11 +18,11 @@ Not allowed for AI tools:
 - `POST /api/workflows/{workflowId}/versions/publish`
 - any rollback or production rollout action
 
-When `/versions` reports `releaseValidation.valid=true`, call the AI Coding publish endpoint once to create the active workflow version. If validation fails or the requested version already exists, stop and report the exact reason.
+When `/versions` reports `releaseValidation.valid=true`, pass the reviewed `workflow.updatedAt` as `baseRevision` and call the AI Coding publish endpoint once to create the active workflow version. If validation fails or the requested version already exists, stop and report the exact reason.
 
 ## Optimistic Locking
 
-Always include current `workflow.updatedAt` as `baseRevision` when saving patches.
+Always include current `workflow.updatedAt` as `baseRevision` when saving patches and publishing. Read the updated revision after a successful save.
 
 If save fails with revision mismatch:
 
@@ -68,7 +68,8 @@ Include a short `reason` when making material changes.
 
 ## Error Handling
 
-- `400`: invalid request, validation failure, revision mismatch
+- `400`: invalid request, validation failure or invalid revision format
+- `409`: stale revision. Read the current draft, review the changes and obtain approval before publishing.
 - `403`: project permission denied
 - `404`: workflow or trace not found
 

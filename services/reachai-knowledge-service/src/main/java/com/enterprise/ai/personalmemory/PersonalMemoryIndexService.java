@@ -12,11 +12,10 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -62,7 +61,7 @@ public class PersonalMemoryIndexService {
         JsonNode payload = parsePayload(request.payloadJson());
         long memoryId = requiredLong(payload, "memoryId");
         String tenantId = requiredText(payload, "tenantId").toLowerCase(Locale.ROOT);
-        String userHash = identity.hash(tenantId, requiredText(payload, "runtimeUserId"), optionalText(payload, "ownerDomain"));
+        String userHash = identity.hash(tenantId, requiredText(payload, "runtimeUserId"), requiredText(payload, "ownerDomain"));
         long sourceVersion = requiredLong(payload, "sourceVersion");
         KnowledgePersonalMemoryIndexEntity projection = "PERSONAL_MEMORY_DELETE".equals(request.eventType())
                 ? deleteProjection(memoryId, tenantId, userHash, sourceVersion)
@@ -75,11 +74,18 @@ public class PersonalMemoryIndexService {
 
     public QueryResult query(QueryRequest request) {
         if (request == null || !StringUtils.hasText(request.tenantId())
-                || !StringUtils.hasText(request.runtimeUserId())) {
-            throw new IllegalArgumentException("tenantId and runtimeUserId are required");
+                || !StringUtils.hasText(request.runtimeUserId()) || !StringUtils.hasText(request.ownerDomain())) {
+            throw new IllegalArgumentException("tenantId, runtimeUserId and ownerDomain are required");
+        }
+        // Control signs the intersection of canonical scope, live revision and latest
+        // acknowledged outbox version. Never rank or embed an unscoped request.
+        Map<Long, Long> versions = request.sourceVersions();
+        if (versions == null || versions.isEmpty() || versions.size() > 1000 ||
+                versions.entrySet().stream().anyMatch(e -> e.getKey() == null || e.getKey() <= 0
+                        || e.getValue() == null || e.getValue() <= 0)) {
+            return new QueryResult(List.of(), false, false);
         }
         int topK = Math.max(1, Math.min(request.topK() == null ? 8 : request.topK(), 20));
-        int maxChars = Math.max(256, Math.min(request.maxChars() == null ? 6_000 : request.maxChars(), 32_000));
         String tenant = request.tenantId().trim().toLowerCase(Locale.ROOT);
         String userHash = identity.hash(tenant, request.runtimeUserId().trim(), request.ownerDomain());
         LocalDateTime now = LocalDateTime.now();
@@ -93,10 +99,14 @@ public class PersonalMemoryIndexService {
                         .eq(KnowledgePersonalMemoryIndexEntity::getTenantId, tenant)
                         .eq(KnowledgePersonalMemoryIndexEntity::getRuntimeUserHash, userHash)
                         .eq(KnowledgePersonalMemoryIndexEntity::getStatus, "ACTIVE")
+                        .in(KnowledgePersonalMemoryIndexEntity::getMemoryId, versions.keySet())
+                        .in(KnowledgePersonalMemoryIndexEntity::getSourceVersion, versions.values())
                         .and(q -> q.isNull(KnowledgePersonalMemoryIndexEntity::getExpiresAt)
                                 .or().gt(KnowledgePersonalMemoryIndexEntity::getExpiresAt, now))
                         .orderByDesc(KnowledgePersonalMemoryIndexEntity::getUpdatedAt)
-                        .last("LIMIT " + embeddingProperties.getCandidateLimit()));
+                        .last("LIMIT " + embeddingProperties.getCandidateLimit()))
+                .stream().filter(row -> row.getSourceVersion() != null
+                        && row.getSourceVersion().equals(versions.get(row.getMemoryId()))).toList();
         List<Float> queryVector = null;
         if (StringUtils.hasText(normalizedQuery) && embeddingProperties.semanticEnabled()
                 && candidates.stream().anyMatch(this::hasCurrentEmbeddingMetadata)) {
@@ -115,38 +125,15 @@ public class PersonalMemoryIndexService {
                         .thenComparing(value -> value.item().getUpdatedAt(),
                                 Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
-        List<QueryHit> hits = new ArrayList<>();
-        int usedChars = 0;
-        boolean truncated = false;
-        for (Scored value : ranked) {
-            if (hits.size() >= topK) {
-                truncated = true;
-                break;
-            }
-            String content = value.item().getContent() == null ? "" : value.item().getContent();
-            int remaining = maxChars - usedChars;
-            if (remaining <= 0) {
-                truncated = true;
-                break;
-            }
-            if (content.length() > remaining) {
-                if (!hits.isEmpty()) {
-                    truncated = true;
-                    continue;
-                }
-                content = content.substring(0, remaining);
-                truncated = true;
-            }
-            hits.add(new QueryHit(value.item().getMemoryId()));
-            usedChars += content.length();
-        }
-        return new QueryResult(hits, truncated);
+        List<QueryHit> hits = ranked.stream().limit(topK)
+                .map(value -> new QueryHit(value.item().getMemoryId())).toList();
+        return new QueryResult(hits, ranked.size() > topK, true);
     }
 
     public OwnerStatus ownerStatus(OwnerStatusRequest request) {
         if (request == null || !StringUtils.hasText(request.tenantId())
-                || !StringUtils.hasText(request.runtimeUserId())) {
-            throw new IllegalArgumentException("tenantId and runtimeUserId are required");
+                || !StringUtils.hasText(request.runtimeUserId()) || !StringUtils.hasText(request.ownerDomain())) {
+            throw new IllegalArgumentException("tenantId, runtimeUserId and ownerDomain are required");
         }
         String tenant = request.tenantId().trim().toLowerCase(Locale.ROOT);
         String runtimeUserId = request.runtimeUserId().trim();
@@ -308,8 +295,7 @@ public class PersonalMemoryIndexService {
     private static LocalDateTime optionalDate(JsonNode node, String key) {
         String value = optionalText(node, key);
         if (!StringUtils.hasText(value)) return null;
-        try { return OffsetDateTime.parse(value).toLocalDateTime(); }
-        catch (Exception ignored) { return LocalDateTime.parse(value); }
+        return LocalDateTime.parse(value);
     }
 
     private double rankScore(KnowledgePersonalMemoryIndexEntity item,
@@ -405,18 +391,12 @@ public class PersonalMemoryIndexService {
 
     public record IndexEvent(String eventId, String eventType, String payloadJson) {}
     public record ApplyResult(String eventId, String status, boolean idempotentReplay) {}
-    public record QueryRequest(String tenantId, String runtimeUserId, String query, Integer topK, Integer maxChars,
-                               String ownerDomain) {
-        public QueryRequest(String tenantId, String runtimeUserId, String query, Integer topK, Integer maxChars) {
-            this(tenantId, runtimeUserId, query, topK, maxChars, null);
-        }
-    }
+    public record QueryRequest(String tenantId, String runtimeUserId, String query, Integer topK,
+                               String ownerDomain, Map<Long, Long> sourceVersions) {}
     /** Candidate identity only; canonical content is re-read and authorized by Control. */
     public record QueryHit(Long memoryId) {}
-    public record QueryResult(List<QueryHit> hits, boolean truncated) {}
-    public record OwnerStatusRequest(String tenantId, String runtimeUserId, String ownerDomain) {
-        public OwnerStatusRequest(String tenantId, String runtimeUserId) { this(tenantId, runtimeUserId, null); }
-    }
+    public record QueryResult(List<QueryHit> hits, boolean truncated, boolean scoped) {}
+    public record OwnerStatusRequest(String tenantId, String runtimeUserId, String ownerDomain) {}
     public record OwnerStatus(String runtimeUserHash,
                               long totalCount,
                               long activeCount,

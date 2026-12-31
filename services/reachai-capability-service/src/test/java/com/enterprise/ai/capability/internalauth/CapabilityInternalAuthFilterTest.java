@@ -44,13 +44,94 @@ class CapabilityInternalAuthFilterTest {
         var denied = new MockHttpServletResponse(); var chain = mock(FilterChain.class);
         filter().doFilter(wrongPath, denied, chain);
         assertEquals(401, denied.getStatus()); verifyNoInteractions(chain);
+
+        // POST /batch-accept and POST /mcp-contract require signed Control headers; POST /execution-context requires signed Runtime tenant headers.
+        for (String controlPostPath : List.of("/internal/capability/http-apis/batch-accept", "/internal/capability/http-apis/mcp-contract")) {
+            byte[] postBody = "{\"projectId\":7,\"qualifiedName\":\"http-api:orders:default:abc\"}".getBytes(StandardCharsets.UTF_8);
+            var unsignedPost = new MockHttpServletRequest("POST", controlPostPath);
+            unsignedPost.setContent(postBody);
+            var deniedPost = new MockHttpServletResponse();
+            filter().doFilter(unsignedPost, deniedPost, mock(FilterChain.class));
+            assertEquals(401, deniedPost.getStatus(), controlPostPath);
+
+            var signedPost = new MockHttpServletRequest("POST", controlPostPath);
+            signedPost.setContent(postBody);
+            signedControlHeaders("POST", controlPostPath, postBody).forEach(signedPost::addHeader);
+            var acceptedPost = new MockHttpServletResponse();
+            var acceptedPostChain = mock(FilterChain.class);
+            filter().doFilter(signedPost, acceptedPost, acceptedPostChain);
+            assertEquals(200, acceptedPost.getStatus(), controlPostPath);
+            verify(acceptedPostChain).doFilter(any(), same(acceptedPost));
+        }
+
+        String runtimeExecPath = "/internal/capability/http-apis/execution-context";
+        byte[] runtimeBody = "{\"qualifiedName\":\"http-api:orders:default:abc\",\"context\":{\"tenantId\":\"orders\"}}".getBytes(StandardCharsets.UTF_8);
+        var controlAttemptOnRuntimeExec = new MockHttpServletRequest("POST", runtimeExecPath);
+        controlAttemptOnRuntimeExec.setContent(runtimeBody);
+        signedControlHeaders("POST", runtimeExecPath, runtimeBody).forEach(controlAttemptOnRuntimeExec::addHeader);
+        var deniedControlOnExec = new MockHttpServletResponse();
+        filter().doFilter(controlAttemptOnRuntimeExec, deniedControlOnExec, mock(FilterChain.class));
+        assertEquals(401, deniedControlOnExec.getStatus());
+
+        var runtimeSignedExec = new MockHttpServletRequest("POST", runtimeExecPath);
+        runtimeSignedExec.setContent(runtimeBody);
+        String ts = String.valueOf(System.currentTimeMillis());
+        String nonce = UUID.randomUUID().toString();
+        String digest = InternalServiceHmac.bodySha256Hex(runtimeBody);
+        String canonicalSig = InternalServiceHmac.canonical("POST", runtimeExecPath,
+                InternalServiceAuthHeaders.CALLER_RUNTIME,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED,
+                "orders", "", ts, nonce, digest);
+        Map.of(
+                InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_RUNTIME,
+                InternalServiceAuthHeaders.IDENTITY_SOURCE, InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED,
+                InternalServiceAuthHeaders.IDENTITY_TENANT_ID, "orders",
+                InternalServiceAuthHeaders.IDENTITY_USER_ID, "",
+                InternalServiceAuthHeaders.TIMESTAMP, ts,
+                InternalServiceAuthHeaders.NONCE, nonce,
+                InternalServiceAuthHeaders.BODY_SHA256, digest,
+                InternalServiceAuthHeaders.SIGNATURE, InternalServiceHmac.sign(SECRET, canonicalSig)
+        ).forEach(runtimeSignedExec::addHeader);
+        var acceptedRuntimeExec = new MockHttpServletResponse();
+        var acceptedRuntimeChain = mock(FilterChain.class);
+        filter().doFilter(runtimeSignedExec, acceptedRuntimeExec, acceptedRuntimeChain);
+        assertEquals(200, acceptedRuntimeExec.getStatus());
+        verify(acceptedRuntimeChain).doFilter(any(), same(acceptedRuntimeExec));
     }
 
-    @Test void typedCatalogClassificationRequiresControlSignatureEvenForNormalizedPaths() throws Exception {
+    @Test void moduleReadsAndMutationsAreRestrictedToSignedControlRequests() throws Exception {
+        String base = "/internal/capability/projects/by-id/7/modules";
+        for (String suffix : List.of("", "/scope", "/create", "/m_key/update", "/assign")) {
+            String method = suffix.isEmpty() || "/scope".equals(suffix) ? "GET" : "POST";
+            String path = base + suffix;
+            byte[] body = "GET".equals(method) ? new byte[0] : "{}".getBytes(StandardCharsets.UTF_8);
+            var unsigned = new MockHttpServletRequest(method, path);
+            unsigned.setContent(body);
+            var denied = new MockHttpServletResponse();
+            filter().doFilter(unsigned, denied, (request, response) -> { throw new AssertionError(); });
+            assertEquals(401, denied.getStatus());
+            var signed = new MockHttpServletRequest(method, path);
+            signed.setContent(body);
+            signedControlHeaders(method, path, body).forEach(signed::addHeader);
+            var accepted = new MockHttpServletResponse();
+            filter().doFilter(signed, accepted, (request, response) -> {
+                var actor = (CapabilityVerifiedInternalServiceAuth) request.getAttribute(CapabilityVerifiedInternalServiceAuth.REQUEST_ATTR);
+                assertEquals("42", actor.identityUserId());
+                ((jakarta.servlet.http.HttpServletResponse) response).setStatus(204);
+            });
+            assertEquals(204, accepted.getStatus());
+        }
+        var runtime = new MockHttpServletRequest("GET", base);
+        signedRuntimeLookupHeaders("GET", base).forEach(runtime::addHeader);
+        var denied = new MockHttpServletResponse();
+        filter().doFilter(runtime, denied, (request, response) -> { throw new AssertionError(); });
+        assertEquals(401, denied.getStatus());
+    }
+
+    @Test void toolsAndModulesRequireControlSignatureEvenForNormalizedPaths() throws Exception {
         for (var route : List.of(
-                new RequestCase("GET", "/internal/capability/business-capabilities/projects/7/classification/HTTP_API", "/internal/capability/business-capabilities/projects/7/classification/HTTP_API"),
-                new RequestCase("PUT", "/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD", "/internal/capability/business-capabilities/projects/7/classification/BUSINESS_METHOD"),
-                new RequestCase("POST", "/internal/capability//business-capabilities/projects/7/./groups;ignored=x", "/internal/capability/business-capabilities/projects/7/groups"))) {
+                new RequestCase("GET", "/internal/capability/projects/by-id/7/tools", "/internal/capability/projects/by-id/7/tools"),
+                new RequestCase("POST", "/internal/capability//projects/by-id/7/./modules/assign;ignored=x", "/internal/capability/projects/by-id/7/modules/assign"))) {
             byte[] body = "GET".equals(route.method()) ? new byte[0] : "{}".getBytes(StandardCharsets.UTF_8);
             var unsigned = new MockHttpServletRequest(route.method(), route.uri()); unsigned.setContent(body);
             var rejected = new MockHttpServletResponse(); var rejectedChain = mock(FilterChain.class); filter().doFilter(unsigned, rejected, rejectedChain);
@@ -63,7 +144,7 @@ class CapabilityInternalAuthFilterTest {
     }
 
     @Test
-    void toolExecutionRouteIncludingEncodedQualifiedNameIsProtected() {
+    void internalRoutesIncludingRetiredAndEncodedPathsAreProtected() {
         CapabilityInternalAuthFilter filter = filter();
 
         MockHttpServletRequest plain = new MockHttpServletRequest(
@@ -129,10 +210,10 @@ class CapabilityInternalAuthFilterTest {
     }
 
     @Test
-    void unsignedToolExecutionIsRejectedBeforeController() throws Exception {
+    void unsignedInvocationIsRejectedBeforeController() throws Exception {
         CapabilityInternalAuthFilter filter = filter();
         MockHttpServletRequest request = new MockHttpServletRequest(
-                "POST", "/internal/capability/tools/bzjs20:team.memory.resolve/execute");
+                "POST", "/internal/capability/invocations");
         request.setContentType("application/json");
         request.setContent("{\"input\":{}}".getBytes(StandardCharsets.UTF_8));
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -295,13 +376,11 @@ class CapabilityInternalAuthFilterTest {
     }
 
     @Test
-    void marketPublicAliasesAndOwnerRoutesRequireSignedControlRequests() throws Exception {
-        var cases = List.of(new RequestCase("GET", "/api/api-market/entries", "/api/api-market/entries"),
-                new RequestCase("POST", "/api/api-market/entries/orders/integrations", "/api/api-market/entries/orders/integrations"),
-                new RequestCase("GET", "/internal/capability/api-market/integrations/1", "/internal/capability/api-market/integrations/1"),
-                new RequestCase("PUT", "/internal/capability/api-market/integrations/1/status", "/internal/capability/api-market/integrations/1/status"));
-        for (var route : cases) {
-            byte[] body = "GET".equals(route.method()) ? new byte[0] : "{\"projectId\":41}".getBytes(StandardCharsets.UTF_8);
+    void marketCatalogRoutesRequireSignedControlRequests() throws Exception {
+        for (String suffix : List.of("/entries", "/entries/orders", "/categories", "/stats", "/sources")) {
+            String path = "/internal/capability/api-market" + suffix;
+            var route = new RequestCase("GET", path, path);
+            byte[] body = new byte[0];
             var unsigned = new MockHttpServletRequest(route.method(), route.uri()); unsigned.setContent(body);
             var refused = new MockHttpServletResponse(); var refusedChain = mock(FilterChain.class);
             filter().doFilter(unsigned, refused, refusedChain);
@@ -418,7 +497,7 @@ class CapabilityInternalAuthFilterTest {
 
     private CapabilityInternalAuthFilter filter() {
         CapabilityInternalAuthProperties properties = new CapabilityInternalAuthProperties(
-                SECRET, 300, 600, 10_000, 1_048_576);
+                SECRET, "", 300, 600, 10_000, 1_048_576, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         CapabilityInternalAuthNonceStore nonceStore =
                 (caller, nonce, nowMillis, ttlSeconds, maxEntries) -> true;

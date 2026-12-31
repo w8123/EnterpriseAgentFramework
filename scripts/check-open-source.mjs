@@ -9,11 +9,26 @@ export function git(root, args, options = {}) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024, ...options })
 }
 
+export function isExcludedPath(name) {
+  const value = name.toLowerCase()
+  return policy.excludedPaths.some(path => {
+    const excluded = path.toLowerCase()
+    return value === excluded || value.startsWith(excluded + '/')
+  })
+}
+
+// A previous public revision already contained this file. Check the outgoing
+// snapshot, while the website exclusion applies to all ancestors as well.
+export function isLocalConfig(name) {
+  return name.toLowerCase() === '.codex/config.toml'
+}
+
+function checkLocalConfig(names) {
+  if (names.some(isLocalConfig)) throw new Error('公开快照禁止包含个人配置 .codex/config.toml')
+}
+
 export function checkPaths(names, context) {
-  const blocked = names.filter(name => policy.excludedPaths.some(excluded => {
-    const value = name.toLowerCase()
-    return value === excluded.toLowerCase() || value.startsWith(`${excluded.toLowerCase()}/`)
-  }))
+  const blocked = names.filter(isExcludedPath)
   if (blocked.length) throw new Error(`${context}包含禁止开源的路径：\n${blocked.slice(0, 10).join('\n')}`)
 }
 
@@ -44,9 +59,14 @@ function main() {
       return /^0+$/.test(fields[1]) ? [] : [fields[1]]
     })
     checkHistory(root, refs)
+    for (const ref of new Set(refs)) {
+      checkLocalConfig(git(root, ['ls-tree', '-r', '--name-only', '-z', ref]).split('\0'))
+    }
   } else {
     if (args.length && (args.length !== 2 || args[0] !== '--ref')) throw new Error('用法：node scripts/check-open-source.mjs [--ref HEAD]')
-    checkPaths(git(root, ['ls-files', '-z']).split('\0').filter(Boolean), '暂存区 ')
+    const staged = git(root, ['ls-files', '-z']).split('\0').filter(Boolean)
+    checkLocalConfig(staged)
+    checkPaths(staged, '暂存区 ')
     checkHistory(root, [args[1] || 'HEAD'])
   }
   console.log('开源检查通过：文件树与提交历史均不包含排除目录。')

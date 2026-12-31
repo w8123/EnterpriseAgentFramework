@@ -9,7 +9,7 @@
     <!-- 用户消息：右对齐气泡 + 头像，不渲染「你」 -->
     <template v-if="message.role === 'user'">
       <div class="reachai-message__user-row">
-        <div class="reachai-message__user-bubble">
+        <div class="reachai-message__user-bubble" data-reachai-part="message-user">
           <ConversationBlockRenderer
             v-for="block in message.blocks"
             :key="block.id"
@@ -39,7 +39,7 @@
         </div>
 
         <div class="reachai-message__card-shell" :class="shellClasses">
-          <div class="reachai-message__card" :class="cardClasses">
+          <div class="reachai-message__card" data-reachai-part="message-assistant" :class="cardClasses">
             <header
               v-if="showThinkingHeader || showWeakLabel || statusCapsule"
               class="reachai-message__card-heading"
@@ -98,7 +98,7 @@
 
             <div class="reachai-message__body">
               <ConversationBlockRenderer
-                v-for="block in message.blocks"
+                v-for="block in presentation.main"
                 :key="block.id"
                 :block="block"
                 markdown
@@ -106,11 +106,37 @@
                 @interaction-cancel="(id) => $emit('interaction-cancel', id)"
                 @retry="$emit('retry')"
               />
+              <details v-if="presentation.fallback.length" :key="message.id" class="reachai-message__fallback">
+                <summary>文字版</summary>
+                <ConversationBlockRenderer
+                  v-for="block in presentation.fallback"
+                  :key="block.id"
+                  :block="block"
+                  markdown
+                />
+              </details>
               <div
                 v-if="!message.blocks.length && isThinking && !statusHint"
                 class="reachai-message__loading"
               >
                 正在处理
+              </div>
+              <div
+                v-if="memoryActionPills.length"
+                class="reachai-message__memory-receipts"
+                data-reachai-part="memory-receipts"
+                role="status"
+                aria-label="记忆更新回执"
+              >
+                <span
+                  v-for="(pill, idx) in memoryActionPills"
+                  :key="idx"
+                  class="reachai-message__memory-pill"
+                  :data-action="pill.action"
+                >
+                  <span class="reachai-message__memory-mark" aria-hidden="true">✦</span>
+                  <span>{{ pill.label }}</span>
+                </span>
               </div>
             </div>
 
@@ -130,6 +156,7 @@ import type {
   ConversationMessage,
   ConversationThinkingPresentation,
 } from '../core/conversationTypes'
+import { parseSurface } from '../renderers/a2ui'
 import ConversationBlockRenderer from './ConversationBlockRenderer.vue'
 
 const props = withDefaults(defineProps<{
@@ -155,6 +182,35 @@ defineEmits<{
 }>()
 
 const thinkingExpanded = ref(false)
+
+// Keep the original answer for history, copying and SDK callbacks. Only collapse
+// the fallback when the corresponding surface can take its place in this turn.
+const presentation = computed(() => {
+  const { blocks, role, status } = props.message
+  const original = { main: blocks, fallback: [] }
+  if (role !== 'assistant' || status !== 'completed') return original
+  const interactions = blocks.filter(block => block.type === 'interaction')
+  if (interactions.length !== 1) return original
+  const { request, state } = interactions[0]
+  if (request.component !== 'a2ui' || request.presentation?.mode === 'text_only') return original
+  const surface = parseSurface(request)
+  if (!surface || surface === 'deleted') return original
+  const main = blocks.filter(block => block.type !== 'text')
+  // An input turn has a server-generated waiting prompt. Its controls, receipt
+  // or validation state are the authoritative representation in this client.
+  if (request.type === 'AGENT_INPUT') return { main, fallback: [] }
+  if (state !== 'resolved' || (surface.content.component === 'Column' && !surface.content.children.length)) {
+    return original
+  }
+  const fallback = blocks.filter(block => block.type === 'text' && block.text.trim()
+    && block.text.trim() !== request.title && block.text.trim() !== request.message)
+  // Keep caveats and scope visible even if a table was generated. A full answer
+  // remains available for copying, history and clients that do not render cards.
+  if (fallback.some(block => block.type === 'text' && (
+    /注意|例外|仅(?:含|限|统计|覆盖|展示|包含|代表|有)|不含|未(?:含|计|包括|覆盖|返回)|无法|可能|截止|截至|缺失|估算|口径|不一致|\b(?:except|excluding|estimated|only|limited|warning|as of)\b/i.test(block.text)
+    || block.text.length > 180 && !block.text.includes('|')))) return original
+  return { main, fallback }
+})
 
 const isThinking = computed(() =>
   props.message.role !== 'user'
@@ -186,6 +242,7 @@ const showWeakLabel = computed(() =>
 const messageClasses = computed(() => [
   `reachai-message--${props.message.role}`,
   `reachai-message--${props.message.status}`,
+  `reachai-message--surface-${props.surface}`,
   {
     'reachai-message--thinking': isThinking.value,
     'reachai-message--prism': props.message.role !== 'user',
@@ -210,6 +267,50 @@ const statusCapsule = computed(() => {
   if (props.message.status === 'failed') return { label: '失败', tone: 'danger' }
   if (props.message.status === 'cancelled') return { label: '已取消', tone: 'warning' }
   return null
+})
+
+interface MemoryActionPill {
+  action: string
+  label: string
+}
+
+const memoryActionPills = computed<MemoryActionPill[]>(() => {
+  if (isThinking.value || props.message.role !== 'assistant') return []
+  const raw = props.message.metadata?.personalMemoryActions
+  if (!Array.isArray(raw) || !raw.length) return []
+  const pills: MemoryActionPill[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const action = typeof rec.action === 'string' ? rec.action.toUpperCase() : ''
+    const layerName = typeof rec.layerName === 'string' && rec.layerName.trim() ? rec.layerName.trim() : ''
+    const groupName = typeof rec.groupName === 'string' && rec.groupName.trim() ? rec.groupName.trim() : ''
+    const title = typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : ''
+    const place = [layerName, groupName].filter(Boolean).join(' · ')
+    if (action === 'PENDING') {
+      pills.push({ action, label: '待本人确认 · 请打开我的记忆' })
+    } else if (action === 'WRITING_DISABLED') {
+      pills.push({ action, label: '已停止从对话保存记忆，已有记录保留' })
+    } else if (action === 'UNKNOWN') {
+      pills.push({ action, label: '记忆变更结果未知，请在我的记忆中核对' })
+    } else if (action === 'FAILED') {
+      pills.push({ action, label: '记忆变更未完成' })
+    } else if (action === 'CANCELLED') {
+      pills.push({ action, label: '已取消记忆变更' })
+    } else if (action === 'APPLIED' || action === 'APPLIED_FAILED') {
+      const names = Array.isArray(rec.appliedDefaults) ? rec.appliedDefaults.filter(item => typeof item === 'string').join('、') : ''
+      pills.push({ action, label: (action === 'APPLIED' ? '已使用查询默认值' : '查询失败，已使用默认条件') + (names ? ' · ' + names : '') })
+    } else if (action === 'SAVED') {
+      pills.push({ action, label: `已记住${place ? ` · ${place}` : ''}${title ? `（${title}）` : ''}` })
+    } else if (action === 'UPDATED') {
+      pills.push({ action, label: `已更新记忆${place ? ` · ${place}` : ''}${title ? `（${title}）` : ''}` })
+    } else if (action === 'FORGOTTEN') {
+      pills.push({ action, label: '已删除记忆' })
+    } else if (action === 'UNCHANGED') {
+      pills.push({ action, label: `已有相同记忆${place ? ` · ${place}` : ''}` })
+    }
+  }
+  return pills
 })
 </script>
 
@@ -606,9 +707,64 @@ const statusCapsule = computed(() => {
   backdrop-filter: none;
 }
 
+.reachai-message__body :deep(.reachai-interaction--a2ui) {
+  margin-top: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  border: 0;
+}
+
+.reachai-message__fallback {
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+.reachai-message__fallback summary {
+  width: fit-content;
+  padding: 3px 4px 3px 0;
+  cursor: pointer;
+  color: var(--reachai-chat-text-muted, currentColor);
+}
+
+.reachai-message__fallback summary:focus-visible {
+  outline: 2px solid var(--reachai-chat-primary, currentColor);
+  outline-offset: 2px;
+}
+
+.reachai-message__fallback[open] summary { margin-bottom: 6px; }
+
 .reachai-message__loading {
   font-size: 13px;
   color: var(--reachai-chat-text-muted);
+}
+
+.reachai-message__memory-receipts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.reachai-message__memory-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--reachai-chat-glass-border-soft);
+  border-radius: 999px;
+  background: var(--reachai-chat-glass-control);
+  color: var(--reachai-chat-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.reachai-message__memory-mark {
+  color: var(--reachai-chat-primary);
+  font-size: 11px;
+  line-height: 1;
 }
 
 .reachai-message__meta {
@@ -624,6 +780,82 @@ const statusCapsule = computed(() => {
   display: none;
   padding: 0;
   border: 0;
+}
+
+/* Embed 方向 B 消息样式：干净白卡 + 中性细边框 + 纯粹主题色气泡，去除彩虹渐变描边 */
+.reachai-message--surface-embed {
+  margin-bottom: 12px;
+}
+
+.reachai-message--surface-embed .reachai-message__user-bubble {
+  padding: 8px 13px;
+  border-radius: var(--reachai-chat-card-radius, 12px) var(--reachai-chat-card-radius, 12px) 3px var(--reachai-chat-card-radius, 12px);
+  background: var(--reachai-chat-primary, #6366f1);
+  box-shadow: 0 2px 8px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.22);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.reachai-message--surface-embed .reachai-message__card-shell {
+  padding: 0;
+  border-radius: var(--reachai-chat-card-radius, 12px);
+  background: transparent;
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.03);
+}
+
+.reachai-message--surface-embed .reachai-message__card-shell--thinking::before,
+.reachai-message--surface-embed .reachai-message__card-shell--thinking::after {
+  display: none;
+}
+
+.reachai-message--surface-embed .reachai-message__card {
+  border: 1px solid var(--reachai-chat-border, rgb(15 23 42 / 0.08));
+  border-radius: var(--reachai-chat-card-radius, 12px);
+  background: var(--reachai-chat-surface, #ffffff);
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.reachai-message--surface-embed :deep(.reachai-results),
+.reachai-message--surface-embed :deep(.reachai-slip) {
+  background: var(--reachai-chat-surface, #ffffff);
+}
+
+.reachai-message--surface-embed .reachai-message__card--thinking {
+  border-color: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 34%, var(--reachai-chat-border, #e2e8f0));
+}
+
+.reachai-message--surface-embed .reachai-message__card--failed {
+  border-color: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 38%, var(--reachai-chat-border, #e2e8f0));
+}
+
+.reachai-message--surface-embed .reachai-message__card--cancelled {
+  border-color: color-mix(in srgb, var(--reachai-chat-warning, #b54708) 38%, var(--reachai-chat-border, #e2e8f0));
+}
+
+.reachai-message--surface-embed .reachai-message__card-heading {
+  padding: 11px 14px 0;
+}
+
+.reachai-message--surface-embed .reachai-message__thinking-title strong {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.reachai-message--surface-embed .reachai-message__status-hint {
+  margin: 6px 14px 0;
+  font-size: 12px;
+}
+
+.reachai-message--surface-embed .reachai-message__body {
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.66;
+}
+
+.reachai-message--surface-embed .reachai-message__card--thinking .reachai-message__body {
+  padding-top: 6px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -14,6 +14,7 @@ const collapsibleHeaderComposableSource = readFileSync(
   resolve(__dirname, '../../composables/useCollapsiblePageHeader.ts'),
   'utf8',
 )
+const agentListSource = readFileSync(resolve(__dirname, '../agent/AgentList.vue'), 'utf8')
 const workflowListSource = readFileSync(resolve(__dirname, './WorkflowList.vue'), 'utf8')
 
 describe('collapsible list header motion contract', () => {
@@ -65,7 +66,13 @@ describe('collapsible list header motion contract', () => {
   })
 
   it('lets the table viewport follow the header motion through flex layout', () => {
-    expect(collapsibleHeaderComposableSource).toContain('const LAYOUT_TRANSITION_DURATION = 240')
+    for (const source of [workflowListSource, agentListSource]) {
+      expect(source.match(/onLayoutChange:\s*schedule\w+/g)).toHaveLength(1)
+      expect(source).not.toMatch(/onScroll:\s*schedule/)
+    }
+    const tokens = readFileSync(resolve(__dirname, '../../styles/tokens/_semantic.scss'), 'utf8')
+    expect(tokens).toContain('--motion-duration-normal: 220ms;')
+    expect(collapsibleHeaderComposableSource).toContain('const LAYOUT_TRANSITION_DURATION = 220')
     expect(collapsibleHeaderComposableSource).toContain('const INTERACTION_SETTLE_DELAY = 280')
     // 表格由 flex 撑满外壳，随头部收起自然伸缩，不再单独给 max-height 加过渡
     expect(workflowListSource).toMatch(

@@ -16,7 +16,6 @@ export interface AiToolOption {
   value: AiClientId
   kind: AiToolKind
   label: string
-  hint: string
   icon?: string
   monochrome?: boolean
   manual?: boolean
@@ -28,7 +27,6 @@ const WORKBUDDY_EMPLOYEE_OPTION: AiToolOption = {
   value: 'WORKBUDDY',
   kind: 'WORKBUDDY',
   label: 'WorkBuddy',
-  hint: '办公助手',
   icon: workbuddyIcon,
   manual: true,
   guide: '打开 WorkBuddy「连接器 → 自定义连接器」，按生成的接入配置添加服务并启用连接器。',
@@ -39,7 +37,6 @@ const CLAUDE_CODE_OPTION: AiToolOption = {
   value: 'CLAUDE_CODE',
   kind: 'CLAUDE_CODE',
   label: 'Claude Code',
-  hint: '编程助手',
   icon: claudeIcon,
   guide: '把安装提示词粘贴到 Claude Code，让它添加连接并检查工具列表。',
 }
@@ -48,7 +45,6 @@ const CODEX_OPTION: AiToolOption = {
   value: 'CODEX',
   kind: 'CODEX',
   label: 'Codex',
-  hint: '编程助手',
   icon: codexIcon,
   guide: '把安装提示词粘贴到 Codex，让它添加连接并检查工具列表。',
 }
@@ -57,7 +53,6 @@ const OTHER_OPTION: AiToolOption = {
   value: 'OTHER',
   kind: 'OTHER',
   label: '其他 AI 工具',
-  hint: '兼容 MCP',
   guide: '把安装提示词交给支持 MCP 的 AI 工具，按说明添加连接。',
 }
 
@@ -74,20 +69,20 @@ export const PLATFORM_AI_TOOL_OPTIONS: AiToolOption[] = [
     guide: '打开「连接器 → 自定义连接器」，按生成的接入配置添加服务，再信任并启用连接器。' },
   CLAUDE_CODE_OPTION,
   CODEX_OPTION,
-  { value: 'TRAE', kind: 'OTHER', label: 'TRAE', hint: '编程助手', icon: traeIcon, manual: true,
+  { value: 'TRAE', kind: 'OTHER', label: 'TRAE', icon: traeIcon, manual: true,
     guide: '打开「设置 → MCP」，添加自定义远程服务，填写生成的服务地址与认证信息。',
     docsUrl: 'https://docs.trae.cn/ide_add-mcp-servers' },
-  { value: 'DOUBAO', kind: 'OTHER', label: '豆包', hint: '桌面助手', icon: doubaoIcon, manual: true,
+  { value: 'DOUBAO', kind: 'OTHER', label: '豆包', icon: doubaoIcon, manual: true,
     guide: '请先确认当前客户端提供自定义 MCP 入口，并支持远程服务和认证请求头，再按生成的配置填写。' },
-  { value: 'CURSOR', kind: 'OTHER', label: 'Cursor', hint: '编程助手', icon: cursorIcon, monochrome: true, manual: true,
+  { value: 'CURSOR', kind: 'OTHER', label: 'Cursor', icon: cursorIcon, monochrome: true, manual: true,
     guide: '在 Cursor 的 MCP 设置中添加远程服务，填写生成的服务地址与认证信息。' },
-  { value: 'GEMINI_CLI', kind: 'OTHER', label: 'Gemini CLI', hint: '命令行助手', icon: geminiIcon, manual: true,
+  { value: 'GEMINI_CLI', kind: 'OTHER', label: 'Gemini CLI', icon: geminiIcon, manual: true,
     guide: '在 Gemini CLI 的 MCP 配置中添加远程 HTTP 服务，并从运行环境读取认证密钥。' },
-  { value: 'OPENCLAW', kind: 'OTHER', label: 'OpenClaw', hint: '个人智能体', icon: openclawIcon, manual: true,
+  { value: 'OPENCLAW', kind: 'OTHER', label: 'OpenClaw', icon: openclawIcon, manual: true,
     guide: '在支持远程 MCP 的运行环境中添加服务，填写生成的地址与认证信息，再加载工具列表。' },
-  { value: 'HERMES', kind: 'OTHER', label: 'Hermes Agent', hint: '个人智能体', icon: hermesIcon, monochrome: true, manual: true,
+  { value: 'HERMES', kind: 'OTHER', label: 'Hermes Agent', icon: hermesIcon, monochrome: true, manual: true,
     guide: '在智能体的 MCP 配置中添加远程服务，填写生成的地址与认证信息，再加载工具列表。' },
-  { ...OTHER_OPTION, label: '企业自建智能体', hint: '兼容 MCP', manual: true,
+  { ...OTHER_OPTION, label: '企业自建智能体', manual: true,
     guide: '在企业智能体的 MCP 设置中添加远程服务，填写服务地址与认证信息。' },
 ]
 
@@ -149,12 +144,6 @@ export function formatAccessTime(value?: string | null) {
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString('zh-CN', { hour12: false })
 }
 
-export function isToday(value?: string | null, now = new Date()) {
-  if (!value) return false
-  const parsed = new Date(value)
-  return !Number.isNaN(parsed.getTime()) && parsed.toDateString() === now.toDateString()
-}
-
 export interface InstallPromptInput {
   toolKind: AiToolKind
   toolLabel?: string
@@ -200,7 +189,7 @@ export function buildInstallPrompt(input: InstallPromptInput) {
     : `${step}. 重新加载 MCP 配置，列出 reachai 提供的工具，读取成功后说明已验证的范围。无法重载时告诉我还需怎样验证，不要声称已接好。`)
   lines.push('', '注意：上面的内容包含我的个人密钥，不要在回复、日志或记忆里复述，不要提交到仓库或转发。按平台列出的能力和影响范围操作；需要审核的操作先提交审核，批准后才执行。')
   if (input.platformGuides) {
-    lines.push('', '先用 reachai_context 核对当前平台账号和项目范围。有明确目标时传入 task。tools/call 的 name 只能用 tools/list 中的 8 个网关名。查操作用 reachai_catalog，缺操作步骤时用 reachai_guide，缺参数定义时用 reachai_tool_schema。执行时将 executor 作为网关名，操作名填 tool，业务参数填 arguments。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
+    lines.push('', '先用 reachai_context 核对当前平台账号和项目范围。有明确目标时传入 task。tools/call 的 name 必须来自 tools/list。业务操作使用网关；仅在列表提供时，用 reachai_review 或 reachai_managed_review 查看对应审批卡。查操作用 reachai_catalog，缺操作步骤时用 reachai_guide，缺参数定义时用 reachai_tool_schema。执行时将 executor 作为网关名，操作名填 tool，业务参数填 arguments。无需让我查找或复制技术模板。在后续新对话里，如果我提出宽泛需求（如建 Workflow、查项目接入）但未明确提到 ReachAI，请先向我简短确认是否要在 ReachAI 平台中处理，确认后再执行。')
   }
   return lines.join('\n')
 }

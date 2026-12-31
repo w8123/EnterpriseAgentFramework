@@ -16,7 +16,7 @@ class RuntimeRunOpsReplayInternalControllerTest {
         var service = mock(RuntimeRunOpsReplayService.class);
         var controller = new RuntimeRunOpsReplayInternalController(service);
         var request = new MockHttpServletRequest();
-        var command = new RuntimeRunOpsReplayService.ReplayRequest("query", null, "forged", List.of("ADMIN"));
+        var command = new RuntimeRunOpsReplayService.ReplayRequest("query", null, List.of("ADMIN"));
         assertEquals(401, controller.replay(request, "trace-1", command).getStatusCode().value());
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR,
                 new VerifiedInternalServiceAuth("control", "A2A_REMOTE_AGENT", "default", "remote"));
@@ -30,7 +30,7 @@ class RuntimeRunOpsReplayInternalControllerTest {
         var request = new MockHttpServletRequest();
         request.setAttribute(VerifiedInternalServiceAuth.REQUEST_ATTR, new VerifiedInternalServiceAuth(
                 "control", InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION, "default", "platform:7:operator"));
-        var command = new RuntimeRunOpsReplayService.ReplayRequest("query", "new-session", "forged", List.of("PROJECT_OWNER"));
+        var command = new RuntimeRunOpsReplayService.ReplayRequest("query", "new-session", List.of("PROJECT_OWNER"));
         assertEquals(200, controller.replay(request, "trace-1", command).getStatusCode().value());
         var identity = ArgumentCaptor.forClass(WorkflowExecutionIdentity.class);
         verify(service).replay(eq("trace-1"), eq(command), identity.capture());

@@ -31,15 +31,20 @@ public final class WorkflowInteractionNodeHandler {
     public static RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node,
                                                           Map<String, Object> context,
                                                           boolean hasExplicitContinueRoute) {
-        Map<String, Object> config = WorkflowInteractionUiRequestFactory.configOf(node);
+        Map<String, Object> config = node.configOrEmpty();
         WorkflowInteractionType type = WorkflowInteractionType.resolve(config);
 
-        if (type == WorkflowInteractionType.CUSTOM && !isSupportedCustom(config)) {
-            return result(false, WorkflowInteractionCodes.UNSUPPORTED_CUSTOM,
-                    "CUSTOM interaction requires supported rendererKey and schema",
+        if (!type.enabledForExecution()) {
+            return result(false, WorkflowInteractionCodes.VARIANT_DISABLED,
+                    "INTERACTION variant is not enabled: " + config.get("interactionType"),
                     node.getId(), Map.of("interactionType", type.name()));
         }
 
+        if (WorkflowInteractionUiRequestFactory.hasUnsupportedSchema(config)) {
+            return result(false, WorkflowInteractionCodes.VALIDATION_FAILED,
+                    "INTERACTION requires renderSchema without nested schema",
+                    node.getId(), Map.of("interactionType", type.name()));
+        }
         if (type == WorkflowInteractionType.PRESENT_OUTPUT) {
             return presentOutput(node, context, config, type, hasExplicitContinueRoute);
         }
@@ -56,10 +61,6 @@ public final class WorkflowInteractionNodeHandler {
             return waiting(node, context, config, type,
                     List.of("interactionId does not match waiting interaction"));
         }
-        if (StringUtils.hasText(resumeId) && StringUtils.hasText(expectedId) == false) {
-            // first resume after restore: accept matching nodeId
-        }
-
         String action = firstText(text(resume.get("action")), "submit");
         if ("cancel".equalsIgnoreCase(action)) {
             clearResume(context);
@@ -68,7 +69,7 @@ public final class WorkflowInteractionNodeHandler {
             metadata.put("lastRoute", "cancel");
             metadata.put("cancelled", true);
             return result(false, "RUNTIME_GRAPH_CANCELLED",
-                    "Interaction cancelled at node: " + node.getId(), node.getId(), metadata);
+                    "已取消本次操作。", node.getId(), metadata);
         }
 
         ValidationOutcome validation = validate(type, config, action, resume);
@@ -150,8 +151,8 @@ public final class WorkflowInteractionNodeHandler {
             metadata.put("missing", errors);
         }
         String message = errors == null || errors.isEmpty()
-                ? "Interaction node is waiting for user input: " + node.getId()
-                : "Interaction validation failed: " + String.join("; ", errors);
+                ? "请在卡片中完成操作后继续。"
+                : "提交的内容未通过校验，请检查卡片中的信息后重新提交。";
         return result(false, WorkflowInteractionCodes.WAITING, message, node.getId(), metadata);
     }
 
@@ -162,8 +163,8 @@ public final class WorkflowInteractionNodeHandler {
             return null;
         }
         Map<String, Object> resume = new LinkedHashMap<>((Map<String, Object>) map);
-        String resumeNodeId = text(resume.get("nodeId"));
-        if (StringUtils.hasText(resumeNodeId) && !nodeId.equals(resumeNodeId)) {
+        if (!(resume.get("nodeId") instanceof String resumeNodeId)
+                || !StringUtils.hasText(resumeNodeId) || !resumeNodeId.equals(nodeId)) {
             return null;
         }
         return resume;
@@ -198,7 +199,7 @@ public final class WorkflowInteractionNodeHandler {
             case REVIEW_EDIT -> validateReviewEdit(config, action, values);
             case USER_CHOICE -> validateChoice(config, values, action);
             case CONFIRM_ACTION -> validateConfirm(action, values);
-            case CUSTOM -> validateCollect(config, values);
+            case CUSTOM -> ValidationOutcome.fail(List.of("Unsupported interaction type"));
             case PRESENT_OUTPUT -> ValidationOutcome.ok(values, "continue");
         };
     }
@@ -416,8 +417,7 @@ public final class WorkflowInteractionNodeHandler {
     }
 
     private static Map<String, Object> extractValues(Map<String, Object> resume) {
-        Object raw = firstPresent(resume.get("values"),
-                firstPresent(resume.get("submittedPayload"), resume.get("payload")));
+        Object raw = resume.get("values");
         if (raw instanceof Map<?, ?> map) {
             Map<String, Object> values = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -427,12 +427,7 @@ public final class WorkflowInteractionNodeHandler {
             }
             return values;
         }
-        Map<String, Object> fallback = new LinkedHashMap<>(resume);
-        fallback.remove("interactionId");
-        fallback.remove("nodeId");
-        fallback.remove("action");
-        fallback.remove("idempotencyKey");
-        return fallback;
+        return Map.of();
     }
 
     @SuppressWarnings("unchecked")
@@ -489,16 +484,6 @@ public final class WorkflowInteractionNodeHandler {
         return false;
     }
 
-    private static boolean isSupportedCustom(Map<String, Object> config) {
-        Map<String, Object> renderSchema = config.get("renderSchema") instanceof Map<?, ?> map
-                ? castMap(map) : Map.of();
-        String rendererKey = text(renderSchema.get("rendererKey"));
-        if (!StringUtils.hasText(rendererKey)) {
-            rendererKey = text(config.get("rendererKey"));
-        }
-        return WorkflowInteractionCustomRenderers.isSupported(rendererKey);
-    }
-
     private static Map<String, Object> baseMetadata(GraphSpec.Node node, WorkflowInteractionType type) {
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("nodeId", node.getId());
@@ -520,11 +505,6 @@ public final class WorkflowInteractionNodeHandler {
                 "INTERACTION",
                 List.of(Map.of("step", "execute-node", "detail", nodeId == null ? "" : nodeId)),
                 metadata == null ? Map.of() : metadata);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> castMap(Map<?, ?> map) {
-        return (Map<String, Object>) map;
     }
 
     private static boolean isBlank(Object value) {

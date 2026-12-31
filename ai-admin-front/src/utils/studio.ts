@@ -1,4 +1,5 @@
-import type { WorkflowCanvasSource, AgentForm, WorkflowGraphNode, WorkflowGraphSpec } from '@/types/agent'
+import { graphNodeKindToCanvas } from './studio/graphConfig'
+import type { WorkflowCanvasSource, WorkflowGraphNode, WorkflowGraphSpec } from '@/types/agent'
 import { studioNodeColor } from '@/utils/studioNodeRegistry'
 import type {
   CanvasEdge,
@@ -31,20 +32,7 @@ export {
 } from './studio/ports'
 export { createDefaultNodeData } from './studio/defaultNode'
 
-export function canvasToDefinition(base: AgentForm, snapshot: CanvasSnapshot): AgentForm {
-  const tools: string[] = []
-  const knowledgeCodes: string[] = []
-
-  for (const node of snapshot.nodes) {
-    if (canvasKindValue(node.data.kind) === 'tool' && node.data.toolConfig?.ref && !tools.includes(node.data.toolConfig.ref)) {
-      tools.push(node.data.toolConfig.ref)
-    }
-    if (node.data.kind === 'knowledge') {
-      for (const code of node.data.knowledgeConfig?.knowledgeBaseCodes || []) {
-        if (code && !knowledgeCodes.includes(code)) knowledgeCodes.push(code)
-      }
-    }
-  }
+export function canvasToDefinition(base: WorkflowCanvasSource, snapshot: CanvasSnapshot): WorkflowCanvasSource {
 
   const normalized: CanvasSnapshot = normalizeCanvasSnapshot({
     version: 2,
@@ -55,14 +43,12 @@ export function canvasToDefinition(base: AgentForm, snapshot: CanvasSnapshot): A
 
   return {
     ...base,
-    tools,
-    knowledgeBaseGroupId: knowledgeCodes[0] || '',
     canvasJson: JSON.stringify(canvasLayoutFromSnapshot(normalized)),
     graphSpec: canvasToGraphSpec(base, normalized),
   }
 }
 
-function canvasToGraphSpec(base: AgentForm, snapshot: CanvasSnapshot): WorkflowGraphSpec {
+function canvasToGraphSpec(base: WorkflowCanvasSource, snapshot: CanvasSnapshot): WorkflowGraphSpec {
   const graphNodes: WorkflowGraphNode[] = snapshot.nodes
     .filter((node) => node.data.kind !== 'start' && node.data.kind !== 'end')
     .map((node) => canvasNodeToGraphNode(node, base))
@@ -105,7 +91,7 @@ function canvasToGraphSpec(base: AgentForm, snapshot: CanvasSnapshot): WorkflowG
     && edge.to !== 'START'
     && edge.to !== 'END'
   ))
-  const userInputSchema = userInputSchemaFromCanvas(snapshot.nodes)
+  const userInputSchema = userInputSchemaFromCanvas(snapshot.nodes, base.graphSpec?.inputSchema)
 
   return {
     schemaVersion: 2,
@@ -125,21 +111,25 @@ function canvasToGraphSpec(base: AgentForm, snapshot: CanvasSnapshot): WorkflowG
   }
 }
 
-function userInputSchemaFromCanvas(nodes: CanvasNode[]): WorkflowGraphSpec['inputSchema'] | undefined {
+function userInputSchemaFromCanvas(nodes: CanvasNode[], source?: WorkflowGraphSpec['inputSchema']): WorkflowGraphSpec['inputSchema'] | undefined {
   const inputs = nodes.filter((node) => node.data.kind === 'userInput')
   if (inputs.length !== 1) return undefined
   const config = inputs[0].data.userInputConfig || defaultUserInputConfig()
   const fields = (config.fields || []).filter((field) => !!field.name?.trim())
-  if (!fields.length) return undefined
+  const previous = objectRecordValue(source?.properties)
   const properties: Record<string, Record<string, unknown>> = {}
   const required: string[] = []
   for (const field of fields) {
     const name = field.name!.trim()
-    const property: Record<string, unknown> = {
-      type: jsonSchemaFieldType(field.type),
-    }
+    const type = jsonSchemaFieldType(field.type)
+    const old = objectRecordValue(previous[name])
+    // Studio owns the editable field values. Keep numeric bounds, nested schemas and other constraints.
+    const property: Record<string, unknown> = { ...(old.type === type ? old : {}), type }
+    delete property.description
+    delete property.default
+    if (field.options != null) delete property.enum
     if (field.description?.trim()) property.description = field.description.trim()
-    if (field.defaultValue != null && String(field.defaultValue).trim()) {
+    if (field.defaultValue != null && (typeof field.defaultValue !== 'string' || field.defaultValue.trim())) {
       property.default = field.defaultValue
     }
     const choices = (field.options || []).map((option) => option.value).filter((value) => value !== '' && value != null)
@@ -149,12 +139,10 @@ function userInputSchemaFromCanvas(nodes: CanvasNode[]): WorkflowGraphSpec['inpu
     properties[name] = property
     if (field.required === true) required.push(name)
   }
-  return {
-    type: 'object',
-    properties,
-    ...(required.length ? { required } : {}),
-    additionalProperties: false,
-  }
+  const schema: Record<string, unknown> = { additionalProperties: false, ...source, type: 'object', properties }
+  if (required.length) schema.required = required
+  else delete schema.required
+  return schema
 }
 
 function jsonSchemaFieldType(type: StudioFieldSchema['type'] | undefined): string {
@@ -271,7 +259,14 @@ function graphSpecToCanvas(graphSpec: WorkflowGraphSpec, def: WorkflowCanvasSour
       }
     }
     data.description = node.description || data.description
-    data.inputs = portValue(node.inputs) || data.inputs
+    const ports = portValue(node.inputs)
+    if (ports && data.toolConfig?.businessBinding) {
+      // Display all executable mappings even when a draft's port metadata is incomplete.
+      const declared = new Set(ports.map(port => port.id))
+      data.inputs = [...ports, ...(data.inputs || []).filter(port => !declared.has(port.id))]
+    } else {
+      data.inputs = ports || data.inputs
+    }
     data.outputs = portValue(node.outputs) || data.outputs
     data.inputSchema = node.inputSchema || data.inputSchema
     data.outputSchema = node.outputSchema || data.outputSchema
@@ -323,7 +318,7 @@ function jsonSchemaInputFields(schema: WorkflowGraphSpec['inputSchema']): Studio
       type: fieldTypeValue(property.type),
       required: required.has(name),
       description: stringValue(property.description || property.title),
-      defaultValue: property.default == null ? '' : String(property.default),
+      defaultValue: property.default,
       ...(Array.isArray(property.enum) && property.enum.length
         ? { options: property.enum.map((value) => ({ label: String(value), value: value as string | number | boolean })) }
         : {}),
@@ -332,10 +327,11 @@ function jsonSchemaInputFields(schema: WorkflowGraphSpec['inputSchema']): Studio
   })
 }
 
-function normalizeCanvasNodeData(node: CanvasNode, base: AgentForm): CanvasNode {
+function normalizeCanvasNodeData(node: CanvasNode, base: WorkflowCanvasSource): CanvasNode {
   const kind = canvasKindValue(node.data?.kind ?? node.type)
   const label = node.data?.label ?? kind
   const defaults = createDefaultNodeData(kind, label, base)
+  if (kind === 'variable') delete defaults.assignments
   const data = node.data ?? {}
   const mergedData = {
     ...defaults,
@@ -343,7 +339,8 @@ function normalizeCanvasNodeData(node: CanvasNode, base: AgentForm): CanvasNode 
     configVersion: 2 as const,
     kind,
     label: data.label ?? defaults.label,
-    inputs: data.inputs?.length ? data.inputs : defaults.inputs,
+    // A freshly changed read operation must stay unmapped through normalization and reload.
+    inputs: data.toolConfig?.businessBinding ? data.inputs ?? [] : data.inputs?.length ? data.inputs : defaults.inputs,
     outputs: data.outputs?.length ? data.outputs : defaults.outputs,
     retry: data.retry || defaults.retry,
     errorPolicy: data.errorPolicy || defaults.errorPolicy,
@@ -366,36 +363,6 @@ function canvasEndpoint(endpoint: string) {
   if (endpoint === 'START') return 'start'
   if (endpoint === 'END') return 'end'
   return endpoint
-}
-
-function graphNodeKindToCanvas(type: string): CanvasNodeKind {
-  if (type === 'USER_INPUT') return 'userInput'
-  if (type === 'INTERACTION') return 'interaction'
-  if (type === 'PAGE_ACTION') return 'pageAction'
-  if (type === 'LLM') return 'llm'
-  if (type === 'TOOL') return 'tool'
-  if (type === 'IF_ELSE') return 'condition'
-  if (type === 'VARIABLE_ASSIGN') return 'variable'
-  if (type === 'TEMPLATE') return 'template'
-  if (type === 'ANSWER') return 'answer'
-  if (type === 'CODE') return 'code'
-  if (type === 'INTENT_CLASSIFIER') return 'classifier'
-  if (type === 'VARIABLE_AGGREGATOR') return 'aggregate'
-  if (type === 'HUMAN_APPROVAL') return 'approval'
-  if (type === 'LOOP') return 'loop'
-  if (type === 'PARALLEL') return 'parallel'
-  if (type === 'LIST_OPERATOR') return 'listOperator'
-  if (type === 'SUB_WORKFLOW') return 'subWorkflow'
-  if (type === 'KNOWLEDGE_WRITE') return 'knowledgeWrite'
-  if (type === 'FILE_INPUT') return 'fileInput'
-  if (type === 'FILE_OUTPUT') return 'fileOutput'
-  if (type === 'DOCUMENT_EXTRACT') return 'documentExtract'
-  if (type === 'MCP_CALL') return 'mcp'
-  if (type === 'SKILL') return 'skill'
-  if (type === 'PARAMETER_EXTRACT') return 'parameter'
-  if (type === 'HTTP_REQUEST') return 'http'
-  if (type === 'KNOWLEDGE_RETRIEVAL') return 'knowledge'
-  throw new Error(`GraphSpec node.type must use a canonical value: ${type}`)
 }
 
 function emptyCanvas(): CanvasSnapshot {
@@ -483,7 +450,7 @@ function isValidBranchSourceHandle(node: CanvasNode, handle: string): boolean {
     return ['approved', 'rejected', 'timeout'].includes(handle)
   }
   if (node.data.kind === 'knowledge') {
-    return node.data.knowledgeConfig?.evidencePolicy === 'REQUIRED'
+    return node.data.knowledgeConfig?.evidencePolicy !== 'OPTIONAL'
       && ['evidence', 'no_evidence'].includes(handle)
   }
   if (node.data.kind === 'interaction') {
@@ -494,10 +461,6 @@ function isValidBranchSourceHandle(node: CanvasNode, handle: string): boolean {
     if (config?.interactionType === 'USER_CHOICE' && !isMultiSelectUserChoice(config)) {
       return interactionChoiceRouteItems(config).some((item) => item.routeId === handle)
     }
-    return false
-  }
-  if (node.data.kind === 'loop') {
-    // FOREACH v1 is linear: one success outgoing edge (always), no continue/done routes.
     return false
   }
   return false

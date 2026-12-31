@@ -17,10 +17,4 @@ public record RuntimeWorkflowWorkingCopySaveRequest(
         String definitionAuthority,
         String creationChannel) {
 
-    public RuntimeWorkflowWorkingCopySaveRequest(String graphSpecJson,
-                                                 String canvasJson,
-                                                 String extraJson) {
-        this(graphSpecJson, canvasJson, extraJson, null, null, null, null, null, null,
-                null, null, null, null, null, null);
-    }
 }

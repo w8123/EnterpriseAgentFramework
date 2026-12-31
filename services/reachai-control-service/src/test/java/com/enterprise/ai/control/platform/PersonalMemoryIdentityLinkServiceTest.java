@@ -5,6 +5,8 @@ import com.enterprise.ai.control.identity.PlatformPermissionGrant;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityLinkLookup;
+import com.enterprise.ai.control.memory.PersonalMemoryIdentityLinkLookupTest;
+import com.enterprise.ai.control.memory.PersonalMemorySettingsService;
 import com.enterprise.ai.control.memory.PersonalMemoryIdentityResolver.PersonalMemoryPrincipal;
 import com.enterprise.ai.control.mcp.application.employee.AiToolConnectionService.EmployeeOwner;
 import com.enterprise.ai.control.platform.EmployeePortalSessionService;
@@ -62,7 +64,9 @@ class PersonalMemoryIdentityLinkServiceTest {
         jdbc.update("INSERT INTO control_business_user VALUES (1,'tenant','ACTIVE'),(2,'tenant','ACTIVE'),(3,'other','ACTIVE')");
         jdbc.update("INSERT INTO control_external_user_binding VALUES (11,'tenant',1,'erp','Alice','ACTIVE'),(12,'tenant',2,'crm','bob','ACTIVE'),(13,'other',3,'erp','other','ACTIVE')");
         service = new PersonalMemoryIdentityLinkService(jdbc);
-        lookup = new PersonalMemoryIdentityLinkLookup(jdbc);
+        PersonalMemoryIdentityLinkLookupTest.installDirectory(jdbc);
+        PersonalMemoryIdentityLinkLookupTest.installSettings(jdbc);
+        lookup = new PersonalMemoryIdentityLinkLookup(jdbc, new PersonalMemorySettingsService(jdbc, null), "default");
     }
 
     @Test void administratorCanLinkRevokeAndRelinkWithoutOverwritingHistory() {

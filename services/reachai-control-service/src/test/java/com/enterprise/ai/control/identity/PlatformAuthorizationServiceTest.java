@@ -18,6 +18,30 @@ import static org.mockito.Mockito.when;
 class PlatformAuthorizationServiceTest {
 
     @Test
+    void approvalOptionsRequireAnExplicitlyActiveUser() {
+        var authorization = mock(PlatformRequestAuthorization.class);
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        var users = mock(PlatformUserMapper.class);
+        var editor = new PlatformAuthenticatedSession(PlatformPrincipal.fromUser(user(7L)), "pls_7",
+                LocalDateTime.now().plusHours(1), List.of(), List.of(PlatformPermissions.WORKFLOW_WRITE),
+                List.of(new PlatformPermissionGrant(PlatformPermissions.WORKFLOW_WRITE, "PROJECT", "orders")));
+        when(authorization.requireAuthenticated(request)).thenReturn(editor);
+        var active = user(7L);
+        active.setStatus("ACTIVE");
+        active.setUsername("editor");
+        var inactive = user(8L);
+        inactive.setStatus("INACTIVE");
+        var unknown = user(9L);
+        unknown.setStatus(null);
+        when(users.selectList(any())).thenReturn(List.of(unknown, inactive, active));
+
+        var response = new WorkflowApproverOptionsController(authorization, users).approverOptions(request);
+        var options = (List<?>) response.getBody().get("users");
+        assertEquals(1, options.size());
+        assertEquals("editor", ((java.util.Map<?, ?>) options.get(0)).get("username"));
+    }
+
+    @Test
     void businessUserReadPermissionDoesNotGrantManagement() {
         PlatformAuthorizationService service = new PlatformAuthorizationService(
                 mock(PlatformUserRoleMapper.class),
@@ -40,6 +64,23 @@ class PlatformAuthorizationServiceTest {
                         authenticated, PlatformPermissions.BUSINESS_USER_MANAGE));
 
         assertEquals(HttpStatus.FORBIDDEN, error.getStatusCode());
+    }
+
+    @Test
+    void incompleteOrUnknownGrantsCannotAcquireGlobalOrScopedAccess() {
+        var users = mock(PlatformUserRoleMapper.class);
+        var roles = mock(PlatformRoleMapper.class);
+        var service = new PlatformAuthorizationService(users, roles,
+                mock(PlatformRolePermissionMapper.class), mock(PlatformPermissionMapper.class));
+        when(users.selectList(any())).thenReturn(List.of(grant(7L, 3L, null, "*"),
+                grant(7L, 3L, "GLOBAL", null), grant(7L, 3L, "GLOBAL", "orders"),
+                grant(7L, 3L, "UNKNOWN", "orders"), grant(7L, 3L, "PROJECT", "*"),
+                grant(7L, 3L, "WORKSPACE", " "), grant(7L, 3L, "PROJECT", "orders")));
+        when(roles.selectBatchIds(any())).thenReturn(List.of(role(3L, "DEVELOPER", "ACTIVE")));
+        var grants = service.resolveRoleGrants(7L);
+        assertEquals(1, grants.size());
+        assertEquals("PROJECT", grants.get(0).scopeType());
+        assertEquals("orders", grants.get(0).scopeValue());
     }
 
     @Test
@@ -73,6 +114,35 @@ class PlatformAuthorizationServiceTest {
         assertEquals(List.of("PLATFORM_ADMIN"), authenticated.roles());
         assertEquals(List.of("platform:admin"), authenticated.permissions());
         assertTrue(authenticated.hasGlobalPermission("platform:admin"));
+    }
+
+    @Test
+    void independentRoleIsCappedAtSupportedActionsEvenWithStalePermissionBindings() {
+        var users = mock(PlatformUserRoleMapper.class);
+        var roles = mock(PlatformRoleMapper.class);
+        var bindings = mock(PlatformRolePermissionMapper.class);
+        var permissions = mock(PlatformPermissionMapper.class);
+        var service = new PlatformAuthorizationService(users,roles,bindings,permissions);
+        var role = role(3L,"AUTHOR","ACTIVE");
+        role.setRoleKind("CUSTOM");
+        when(users.selectList(any())).thenReturn(List.of(grant(7L,3L,"INDEPENDENT","*")));
+        when(roles.selectBatchIds(any())).thenReturn(List.of(role));
+        var supported = new PlatformRolePermissionEntity();
+        supported.setRoleId(3L); supported.setPermissionId(1L);
+        var unsupported = new PlatformRolePermissionEntity();
+        unsupported.setRoleId(3L); unsupported.setPermissionId(2L);
+        when(bindings.selectList(any())).thenReturn(List.of(supported,unsupported));
+        var scoped = new PlatformPermissionEntity();
+        scoped.setId(1L); scoped.setPermissionCode(PlatformPermissions.AGENT_WRITE);
+        var admin = new PlatformPermissionEntity();
+        admin.setId(2L); admin.setPermissionCode("*");
+        when(permissions.selectBatchIds(any())).thenReturn(List.of(scoped,admin));
+        var author = service.authenticatedSession(user(7L),session("pls",7L));
+        assertEquals(List.of(PlatformPermissions.AGENT_WRITE),author.permissions());
+        assertFalse(author.hasGlobalPermission(PlatformPermissions.AGENT_WRITE));
+        assertFalse(author.hasResourcePermission(PlatformPermissions.AGENT_WRITE,"PROJECT",null,"erp"));
+        role.setRoleKind("SYSTEM");
+        assertTrue(service.authenticatedSession(user(7L),session("pls",7L)).permissions().isEmpty());
     }
 
     @Test

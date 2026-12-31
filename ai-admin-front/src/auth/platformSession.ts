@@ -27,13 +27,6 @@ export interface PlatformSessionView {
   principal: PlatformUserProfile
 }
 
-interface PlatformAuthMeResponse {
-  data?: PlatformSessionView
-  sessionId?: string
-  expiresAt?: string
-  principal?: PlatformUserProfile
-}
-
 export const PLATFORM_SESSION_BOOTSTRAP_TIMEOUT_MS = 8_000
 export const PLATFORM_SESSION_INVALID_HEADER = 'X-ReachAI-Auth-Failure'
 export const PLATFORM_SESSION_INVALID_VALUE = 'PLATFORM_SESSION_INVALID'
@@ -73,20 +66,15 @@ export const requiresPlatformExplorationAcknowledgement = computed(
   () => isPlatformAuthenticated.value && !explorationAcknowledged.value,
 )
 
-function isPlatformSessionView(value: PlatformAuthMeResponse): value is PlatformSessionView {
+function isPlatformSessionView(value: Partial<PlatformSessionView> | null): value is PlatformSessionView {
   return Boolean(
-    typeof value.sessionId === 'string'
+    typeof value?.sessionId === 'string'
       && value.sessionId.length > 0
       && typeof value.expiresAt === 'string'
       && value.principal
       && typeof value.principal.userId === 'number'
       && typeof value.principal.username === 'string',
   )
-}
-
-function platformSessionView(value: PlatformAuthMeResponse): PlatformSessionView | null {
-  if (isPlatformSessionView(value)) return value
-  return value.data && isPlatformSessionView(value.data) ? value.data : null
 }
 
 function replaceSession(nextSession: PlatformSessionView) {
@@ -144,10 +132,8 @@ export function bootstrapPlatformSession(): Promise<PlatformSessionState> {
         state.value = 'UNAVAILABLE'
         return state.value
       }
-      const nextSession = platformSessionView(
-        await response.json() as PlatformAuthMeResponse,
-      )
-      if (!nextSession) {
+      const nextSession = await response.json()
+      if (!isPlatformSessionView(nextSession)) {
         state.value = 'UNAVAILABLE'
         return state.value
       }

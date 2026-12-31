@@ -41,7 +41,8 @@ function mountSkillSection(
     handleSkillRequiredChange,
     moveSkillBinding,
     removeSkillBinding,
-    skillSourceLabel: vi.fn((source?: string | null) => source || '未知'),
+    sandboxExecutionActive: ref(true),
+    sandboxEvaluation: ref({ blocking: false }),
   } as unknown as AgentEditorContext
 
   const Host = defineComponent({
@@ -126,26 +127,38 @@ describe('AgentSkillSection', () => {
       },
     ])
 
-    const cards = wrapper.findAll('.skill-binding-card')
-    expect(cards).toHaveLength(3)
+    const choices = wrapper.findAll('.bindings button')
+    expect(choices).toHaveLength(3)
+    async function select(title: string) {
+      await choices.find(button => button.text().includes(title))!.trigger('click')
+      const visible = wrapper.findAll('.skill-binding-card').filter(card => (card.element as HTMLElement).style.display !== 'none')
+      expect(visible).toHaveLength(1)
+      expect(visible[0].text()).toContain(title)
+      return visible[0]
+    }
+    const office = await select('办公汇总验收')
 
-    expect(cards[0].text()).toContain('办公汇总验收')
-    expect(cards[0].text()).toContain('office-check-0b71e43/office-summary')
-    expect(cards[0].text()).toContain('发布者未验证')
-    expect(cards[0].text()).toContain('v1.0.0')
-    expect(cards[0].text()).toContain('含脚本 · 暂不执行')
-    expect(cards[0].text()).toContain('必须')
-    expect(cards[0].classes()).not.toContain('is-disabled')
+    expect(office.text()).toContain('办公汇总验收')
+    expect(office.text()).toContain('office-check-0b71e43/office-summary')
+    expect(office.text()).toContain('发布者未验证')
+    expect(office.text()).toContain('v1.0.0')
+    expect(office.text()).toContain('含脚本 · 暂不执行')
+    expect(office.text()).toContain('必须')
+    expect(office.classes()).not.toContain('is-disabled')
 
-    expect(cards[1].text()).toContain('内置可信')
-    expect(cards[1].text()).toContain('沙箱可执行')
-    expect(cards[1].text()).toContain('已停用')
-    expect(cards[1].classes()).toContain('is-disabled')
+    const official = await select('官方助手规范')
+    expect(official.text()).toContain('内置可信')
+    expect(official.text()).toContain('已授权 · 绑定已停用')
+    expect(official.text()).not.toContain('沙箱可执行')
+    expect(official.text()).toContain('已停用')
+    expect(official.classes()).toContain('is-disabled')
 
-    expect(cards[2].text()).toContain('不含脚本')
-    expect(cards[2].text()).toContain('可选')
+    const plain = await select('纯说明指南')
+    expect(plain.text()).toContain('不含脚本')
+    expect(plain.text()).toContain('可选')
 
-    await cards[0].find('.skill-version-replace').trigger('click')
+    await select('办公汇总验收')
+    await office.find('.skill-version-replace').trigger('click')
     expect(openSkillPicker).toHaveBeenCalledWith(0)
   })
 

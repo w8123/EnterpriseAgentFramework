@@ -103,6 +103,7 @@ final class RuntimeConcurrentNodeRunner {
         int childDepth = parentDepth + 1;
         List<Object> captured = captureAll();
         Semaphore permits = new Semaphore(concurrency);
+        var failed = new java.util.concurrent.atomic.AtomicReference<Throwable>();
         List<CompletableFuture<T>> futures = new ArrayList<>(tasks.size());
         List<Future<?>> workerTasks = new ArrayList<>(tasks.size());
         try {
@@ -113,10 +114,13 @@ final class RuntimeConcurrentNodeRunner {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException("RUNTIME_GRAPH_CANCELLED", ex);
                 }
+                Throwable priorFailure = failed.get();
+                if (priorFailure instanceof RuntimeException runtime) throw runtime;
+                if (priorFailure != null) throw new IllegalStateException(priorFailure);
                 CompletableFuture<T> future = new CompletableFuture<>();
                 futures.add(future);
                 try {
-                    workerTasks.add(submitTracked(captured, task, childDepth, future, permits));
+                    workerTasks.add(submitTracked(captured, task, childDepth, future, permits, failed));
                 } catch (RuntimeException submitEx) {
                     permits.release();
                     future.cancel(true);
@@ -155,7 +159,7 @@ final class RuntimeConcurrentNodeRunner {
                                         Callable<T> task,
                                         int childDepth,
                                         CompletableFuture<T> future,
-                                        Semaphore permits) {
+                                        Semaphore permits, java.util.concurrent.atomic.AtomicReference<Throwable> failed) {
         return POOL.submit(() -> {
             try {
                 if (future.isCancelled()) {
@@ -164,6 +168,7 @@ final class RuntimeConcurrentNodeRunner {
                 T value = runWithBranchDepth(childDepth, () -> withScopes(captured, task));
                 future.complete(value);
             } catch (Throwable error) {
+                failed.compareAndSet(null, error);
                 future.completeExceptionally(error);
             } finally {
                 permits.release();
@@ -182,7 +187,7 @@ final class RuntimeConcurrentNodeRunner {
         try {
             future = TIMEOUT_POOL.submit(() -> runWithBranchDepth(childDepth, () -> withScopes(captured, task)));
         } catch (java.util.concurrent.RejectedExecutionException saturated) {
-            return callUnchecked(() -> runWithBranchDepth(childDepth, task));
+            return onTimeout.get();
         }
         try {
             return future.get(timeoutMs, TimeUnit.MILLISECONDS);

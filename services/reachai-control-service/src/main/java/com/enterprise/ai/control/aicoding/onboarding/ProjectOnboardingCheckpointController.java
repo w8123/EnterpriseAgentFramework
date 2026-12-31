@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -36,8 +37,15 @@ public class ProjectOnboardingCheckpointController {
     @GetMapping
     public ResponseEntity<Map<String, Object>> getCheckpoint(
             @PathVariable String projectCode,
+            @RequestParam(defaultValue = "full") String view,
+            @RequestParam(required = false) Integer knownRevision,
             HttpServletRequest request) {
-        Map<String, Object> body = checkpointService.getForConsole(requireSession(request), projectCode);
+        var actor = requireSession(request);
+        Map<String, Object> body = switch (view) {
+            case "full" -> checkpointService.getForConsole(actor, projectCode);
+            case "workbench" -> checkpointService.getForWorkbench(actor, projectCode, knownRevision);
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不支持的接入检查点视图");
+        };
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 
@@ -48,6 +56,15 @@ public class ProjectOnboardingCheckpointController {
             HttpServletRequest request) {
         Map<String, Object> body = checkpointService.updateModuleSelection(requireSession(request), projectCode, command);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
+    }
+
+    @PostMapping("/take-over")
+    public ResponseEntity<Map<String, Object>> takeOver(
+            @PathVariable String projectCode,
+            @RequestBody ProjectOnboardingCheckpointService.TakeOverCommand command,
+            HttpServletRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                checkpointService.takeOver(requireSession(request), projectCode, command));
     }
 
     @PostMapping("/risk-decisions")

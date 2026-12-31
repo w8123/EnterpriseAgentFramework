@@ -32,13 +32,9 @@ public class ReachAiActivityResponseAdvice implements ResponseBodyAdvice<Object>
     private final List<Integer> successCodes;
     private final ReachAiActivityRecorder recorder;
 
-    public ReachAiActivityResponseAdvice(ReachAiRegistryProperties properties) {
-        this(properties, null);
-    }
-
     public ReachAiActivityResponseAdvice(ReachAiRegistryProperties properties, ReachAiActivityRecorder recorder) {
         this.successCodes = properties.getActivity().getSuccessCodes();
-        this.recorder = recorder;
+        this.recorder = java.util.Objects.requireNonNull(recorder, "recorder");
     }
 
     @Override
@@ -49,7 +45,7 @@ public class ReachAiActivityResponseAdvice implements ResponseBodyAdvice<Object>
     @Override
     public Object beforeBodyWrite(Object body, MethodParameter returnType, MediaType selectedContentType,
                                   Class selectedConverterType, ServerHttpRequest request, ServerHttpResponse response) {
-        if (recorder != null && recorder.isPaused()) {
+        if (recorder.isPaused()) {
             return body;
         }
         try {

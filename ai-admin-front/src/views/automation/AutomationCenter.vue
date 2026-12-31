@@ -55,7 +55,7 @@
         source="wallpaper"
         type="warning"
         title="自动运行暂未开启"
-        description="现在只能保存草稿，不会按计划执行。完成数据库升级并开启自动化后即可使用。"
+        description="现在只能保存草稿，不会按计划执行。请联系管理员确认自动化调度是否开启。"
       />
 
       <LiquidGlassNotice v-if="actionError" type="error" :title="actionError" source="wallpaper" />
@@ -157,7 +157,7 @@
             <el-table-column label="执行授权" min-width="130">
               <template #default="{ row }">
                 {{ authorization(row.authorizedBy) }}
-                <div class="cell-meta">{{ row.requireEmployee ? '仅员工账号' : '可用服务账号' }}</div>
+                <div class="cell-meta">{{ row.reauthorizationRequired ? '请编辑并重新授权' : row.requireEmployee ? '员工委托' : '仅服务账号' }}</div>
               </template>
             </el-table-column>
             <el-table-column label="操作" width="150" fixed="right">
@@ -188,7 +188,7 @@
                         <el-dropdown-item
                           v-if="
                             canOperateAutomation(row.projectCode) &&
-                            row.triggerType !== 'WEBHOOK' &&
+                            !row.reauthorizationRequired && row.triggerType !== 'WEBHOOK' &&
                             ['ACTIVE', 'COMPLETED'].includes(row.status)
                           "
                           command="run"
@@ -198,7 +198,7 @@
                         <template v-if="canWriteAutomation(row.projectCode)">
                           <el-dropdown-item v-if="row.status === 'ACTIVE'" command="pause">暂停</el-dropdown-item>
                           <el-dropdown-item
-                            v-if="row.status === 'PAUSED'"
+                            v-if="row.status === 'PAUSED' && !row.reauthorizationRequired"
                             command="resume"
                             :disabled="!readiness?.enabled"
                             >恢复</el-dropdown-item
@@ -264,14 +264,15 @@
       </LiquidGlassTable>
       <AutomationHistory
         v-if="history"
-        :key="history.row.automationKey"
+        :key="history.row.automationKey + (history.occurrence || '')"
+        :occurrence="history.occurrence"
         :row="history.row"
         :issued="history.issued"
         :writable="canWriteAutomation(history.row.projectCode)"
         :operable="canOperateAutomation(history.row.projectCode)"
         :can-trace="hasAutomationProjectPermission(PLATFORM_PERMISSION_RUNOPS_READ, history.row.projectCode)"
         :enabled="!!readiness?.enabled"
-        @close="history = undefined"
+        @close="closeHistory"
         @changed="loadAutomations"
       />
     </template>
@@ -392,7 +393,7 @@ interface TargetSeed {
   id: string
   versionId?: number
 }
-const history = ref<{ row: AutomationSummary; issued?: AutomationDetail }>()
+const history = ref<{ row: AutomationSummary; issued?: AutomationDetail; occurrence?: string }>()
 const editor = ref<{ id: number; project: string; detail?: AutomationDetail; seed?: TargetSeed }>()
 const opening = ref('')
 const busy = ref(false)
@@ -460,6 +461,26 @@ async function initialize() {
     ''
   page.value = 1
   await refreshAll()
+  const { workAutomation, workOccurrence } = route.query
+  if (id === generation && workAutomation && !create) {
+    if (projectCode !== filters.projectCode || typeof workAutomation !== 'string' ||
+        typeof workOccurrence !== 'string' || !/^[1-9]\d*$/.test(workOccurrence)) {
+      actionError.value = '无法定位原运行记录，请核对项目权限。'
+      return
+    }
+    try {
+      const { data } = await getAutomation(workAutomation)
+      if (id !== generation || editor.value || history.value) return
+      if (data.automation.automationKey !== workAutomation || data.automation.projectCode !== projectCode) {
+        actionError.value = '计划与项目不匹配，请刷新后重试。'
+        return
+      }
+      history.value = { row: data.automation, issued: data, occurrence: workOccurrence }
+    } catch (err) {
+      if (id === generation) actionError.value = messageOf(err, '读取原运行记录失败，请核对访问权限。')
+    }
+    return
+  }
   if (
     generation === id &&
     create === '1' &&
@@ -601,6 +622,10 @@ function saved(data: AutomationDetail) {
   search()
   if (data.issuedWebhookSecret) history.value = { row: data.automation, issued: data }
 }
+function closeHistory() {
+  history.value = undefined
+  if (route.query.workAutomation) syncListRoute()
+}
 function openHistory(row: AutomationSummary) {
   generation++
   opening.value = ''
@@ -625,7 +650,7 @@ async function operate(action: string, row: AutomationSummary) {
         row.targetVersionId +
         '，授权人 ' +
         authorization(row.authorizedBy) +
-        (row.requireEmployee ? '。员工账号无效时停止。' : '。无法核实员工身份时使用服务账号。'),
+        (row.requireEmployee ? '。员工账号无效时停止。' : '。只使用服务账号，授权失效时停止。'),
     ],
     pause: ['暂停计划', impact],
     resume: ['恢复计划', '按生效版本恢复，未发布的草稿不会启用。授权人 ' + authorization(row.authorizedBy)],
@@ -732,8 +757,7 @@ async function operate(action: string, row: AutomationSummary) {
   line-height: 1.65;
 }
 
-.automation-name,
-.trace-link {
+.automation-name {
   appearance: none;
   border: 0;
   padding: 0;
@@ -748,8 +772,7 @@ async function operate(action: string, row: AutomationSummary) {
   color: var(--text-primary);
   font-weight: 700;
 }
-.automation-name:hover,
-.trace-link:hover {
+.automation-name:hover {
   color: var(--brand-primary);
   text-decoration: underline;
 }

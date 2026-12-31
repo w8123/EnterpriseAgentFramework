@@ -44,7 +44,7 @@ class A2aTrustProfileTest {
         A2aDomainException error = assertThrows(A2aDomainException.class, () -> profile(
                 A2aEnvironment.PRODUCTION,
                 A2aTrustLevel.TRUSTED,
-                Set.of(A2aAuthenticationMethod.MTLS),
+                Set.of(A2aAuthenticationMethod.API_KEY),
                 false,
                 A2aDelegatedIdentityPolicy.DENY,
                 A2aPersonalMemoryPolicy.ATTESTED_USER_ONLY));
@@ -53,17 +53,17 @@ class A2aTrustProfileTest {
     }
 
     @Test
-    void acceptsAProductionProfileWithStrongAuthenticationAndSafeDefaults() {
+    void acceptsAPublishableProductionApiKeyProfileWithSafeDefaults() {
         A2aTrustProfile profile = profile(
                 A2aEnvironment.PRODUCTION,
                 A2aTrustLevel.TRUSTED,
-                Set.of(A2aAuthenticationMethod.MTLS, A2aAuthenticationMethod.HMAC),
+                Set.of(A2aAuthenticationMethod.API_KEY),
                 false,
                 A2aDelegatedIdentityPolicy.DENY,
                 A2aPersonalMemoryPolicy.DISABLED);
 
         assertEquals(A2aTrustProfileStatus.ACTIVE, profile.status());
-        assertEquals(2, profile.authenticationMethods().size());
+        assertEquals(Set.of(A2aAuthenticationMethod.API_KEY), profile.authenticationMethods());
     }
 
     private A2aTrustProfile profile(

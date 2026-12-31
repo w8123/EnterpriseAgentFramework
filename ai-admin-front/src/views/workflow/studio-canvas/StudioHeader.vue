@@ -18,8 +18,8 @@
           <span v-if="viewOnly" class="studio-meta-badge is-warning studio-view-only-tag">只读查看</span>
         </div>
         <div class="studio-meta-row">
-          <span v-if="projectCode" class="studio-meta-chip is-project">{{ projectCode }}</span>
-          <span v-else class="studio-meta-chip">全局</span>
+          <span v-if="projectCode || independent" class="studio-meta-chip is-project">{{ projectCode || '独立应用' }}</span>
+          <ApplicationUsageHint v-if="independent" kind="WORKFLOW" :id="workflowId" />
           <el-tooltip
             v-if="keySlug"
             :content="`标识：${keySlug}`"
@@ -56,7 +56,6 @@
           </template>
         </AiHandoffButton>
         <span
-          v-if="!hideRun || !viewOnly || canPublish"
           class="header-action-divider"
           aria-hidden="true"
         ></span>
@@ -155,12 +154,12 @@
         </button>
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item command="external-api" :icon="Connection">对外 API</el-dropdown-item>
-            <el-dropdown-item command="eval" :icon="Finished">到运行中心评测</el-dropdown-item>
+            <el-dropdown-item v-if="!independent" command="external-api" :icon="Connection">对外 API</el-dropdown-item>
+            <el-dropdown-item v-if="!independent" command="eval" :icon="Finished">到运行中心评测</el-dropdown-item>
             <el-dropdown-item command="json" :icon="DocumentChecked" divided>Workflow 源码</el-dropdown-item>
             <el-dropdown-item command="versions" :icon="Tickets">版本记录</el-dropdown-item>
             <el-dropdown-item command="export" :icon="Download">导出工作流文件</el-dropdown-item>
-            <el-dropdown-item v-if="!readOnly" command="reviewed-page-draft" :icon="CircleCheck">从已审核页面动作构建草稿</el-dropdown-item>
+            <el-dropdown-item v-if="!readOnly && !independent" command="reviewed-page-draft" :icon="CircleCheck">从已审核页面动作构建草稿</el-dropdown-item>
             <el-dropdown-item v-if="!viewOnly && trustedPageDraft" command="exit-reviewed-page-draft">退出受限页面草稿</el-dropdown-item>
             <el-dropdown-item
               v-if="!viewOnly"
@@ -181,6 +180,7 @@
 </template>
 
 <script setup lang="ts">
+import ApplicationUsageHint from '@/components/common/ApplicationUsageHint.vue'
 import { computed, ref } from 'vue'
 import AiHandoffButton from '@/components/ai-access/AiHandoffButton.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
@@ -203,10 +203,10 @@ import {
 const props = defineProps<{
   displayName: string
   visibilityLabel: string
-  validationLabel: string
-  validationTagType: 'danger' | 'warning' | 'success' | 'info'
   keySlug: string
   projectCode: string
+  independent?: boolean
+  workflowId?: string
   saveStateClass: Record<string, boolean>
   saveBadgeText: string
   readOnly: boolean

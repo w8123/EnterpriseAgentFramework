@@ -108,7 +108,7 @@ public class ModelCatalogHttpFetcher {
                     "MODEL_CATALOG_SOURCE_INTERRUPTED", "Official source fetch was interrupted", true, ex);
         } catch (Exception ex) {
             throw new ModelCatalogSyncException(
-                    "MODEL_CATALOG_SOURCE_FETCH_FAILED", safeMessage(ex), true, ex);
+                    "MODEL_CATALOG_SOURCE_FETCH_FAILED", ModelCatalogSyncException.safeMessage(ex, 1_000), true, ex);
         }
     }
 
@@ -246,13 +246,6 @@ public class ModelCatalogHttpFetcher {
             input.close();
         } catch (Exception ignored) {
         }
-    }
-
-    private String safeMessage(Exception error) {
-        String value = error.getMessage();
-        if (!StringUtils.hasText(value)) value = error.getClass().getSimpleName();
-        value = value.replaceAll("(?i)(api[_-]?key|authorization|bearer)\\s*[:=]?\\s*[^\\s,;]+", "$1=[REDACTED]");
-        return value.length() <= 1_000 ? value : value.substring(0, 1_000);
     }
 
     public record FetchResult(

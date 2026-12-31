@@ -19,6 +19,8 @@ import com.enterprise.ai.agent.registry.RegistryContracts.InstanceHeartbeatRespo
 import com.enterprise.ai.agent.registry.RegistryContracts.ProjectRegisterRequest;
 import com.enterprise.ai.agent.registry.RegistryContracts.RegistryProjectResponse;
 import com.enterprise.ai.agent.registry.RegistrySecurityService;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -53,19 +55,22 @@ public class CapabilityRegistryService {
     private final CapabilitySourceIntakeService sourceIntake;
     private final CapabilityReviewEvidenceStore reviewEvidence;
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public RegistryProjectResponse registerProject(ProjectRegisterRequest request,
                                                    String enrollmentToken,
                                                    RegistrySecurityService.RegistrySignatureHeaders signatureHeaders) {
         return projectRegistration.registerProject(request, enrollmentToken, signatureHeaders);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public InstanceHeartbeatResponse heartbeat(String projectCode, InstanceHeartbeatRequest request,
                                                RegistrySecurityService.RegistrySignatureHeaders signatureHeaders) {
         // The heartbeat sets the instance base URL that business-method calls are routed to.
         registrySecurityService.verifyRequired(projectCode, signatureHeaders);
-        return instanceLifecycle.heartbeat(getProject(projectCode), request);
+        ScanProjectEntity project = getProject(projectCode, true);
+        String serviceCode = ServicePartitionSupport.fromMetadataMap(request == null ? null : request.metadata());
+        ServicePartitionSupport.bindProjectMode(scanProjectMapper, project, serviceCode);
+        return instanceLifecycle.heartbeat(project, request);
     }
 
     public List<ProjectInstanceEntity> listInstances(String projectCode, boolean onlineOnly) {
@@ -89,16 +94,9 @@ public class CapabilityRegistryService {
         return instanceLifecycle.purgeOfflineInstances(getProject(projectCode), minIdleMinutes);
     }
 
-    @Transactional
-    public CapabilitySyncResponse diff(String projectCode, CapabilitySyncRequest request) {
-        return sourceIntake.diagnose(getProject(projectCode), request);
-    }
-
-    /** Source observation shares this atomic sync with business methods under the HTTP current-read isolation. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public CapabilitySyncResponse sync(String projectCode, CapabilitySyncRequest request) {
-        // The server owns automatic admission. The caller's apply flag is ignored.
-        return sourceIntake.receiveSource(getProject(projectCode), request);
+    public CapabilitySyncResponse diff(String projectCode, CapabilitySyncRequest request) {
+        return sourceIntake.diagnose(getProject(projectCode, true), request);
     }
 
     /** Signed Starter entry begins HTTP source observation at the required current-read isolation. */
@@ -108,24 +106,40 @@ public class CapabilityRegistryService {
             CapabilitySyncRequest request,
             RegistrySecurityService.RegistrySignatureHeaders signatureHeaders) {
         registrySecurityService.verifyRequired(projectCode, signatureHeaders);
-        return sourceIntake.receiveSource(getProject(projectCode), request);
-    }
-
-    /** Compatibility entry retains the same one-transaction, READ_COMMITTED source observation boundary. */
-    @Transactional(isolation = Isolation.READ_COMMITTED)
-    public CapabilitySyncResponse apply(String projectCode, CapabilitySyncRequest request) {
-        // No separate bypass: legacy in-process callers enter the same policy.
-        return sourceIntake.receiveSource(getProject(projectCode), request);
+        ScanProjectEntity project = getProject(projectCode, true);
+        String serviceCode = ServicePartitionSupport.normalizeServiceCode(request == null ? null : request.serviceCode());
+        ServicePartitionSupport.bindProjectMode(scanProjectMapper, project, serviceCode);
+        return sourceIntake.receiveSource(project, request);
     }
 
     public List<CapabilitySnapshotDTO> listSnapshots(String projectCode) {
         ScanProjectEntity project = getProject(projectCode);
-        return snapshotMapper.selectList(Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
-                        .eq(CapabilitySnapshotEntity::getProjectId, project.getId())
-                        .orderByDesc(CapabilitySnapshotEntity::getId).last("limit 100"))
-                .stream()
-                .map(this::toSnapshotDto)
-                .toList();
+        // Even a WHERE expression on payload_json can put multi-MB rows into a MySQL filesort.
+        // Page by ID, then check only empty method receipts for independent HTTP declarations.
+        var result = new ArrayList<CapabilitySnapshotDTO>(100);
+        Long before = null;
+        while (result.size() < 100) {
+            var page = snapshotMapper.selectList(Wrappers.<CapabilitySnapshotEntity>query()
+                    .select("id", "project_id", "project_code", "sync_id", "source", "status", "received",
+                            "added", "changed", "unchanged", "deleted", "created_at", "updated_at")
+                    .eq("project_id", project.getId()).eq("project_code", project.getProjectCode())
+                    .lt(before != null, "id", before).orderByDesc("id").last("limit 100"));
+            var empty = page.stream().filter(s -> s.getReceived() == 0 && s.getDeleted() == 0)
+                    .map(CapabilitySnapshotEntity::getId).collect(java.util.stream.Collectors.toSet());
+            if (!empty.isEmpty()) {
+                var http = snapshotMapper.selectList(Wrappers.<CapabilitySnapshotEntity>query().select("id")
+                        .eq("project_id", project.getId()).eq("project_code", project.getProjectCode())
+                        .in("id", empty).apply("payload_json LIKE '%\"httpApis\"%[{%'"));
+                http.forEach(s -> empty.remove(s.getId()));
+            }
+            for (var snapshot : page) {
+                if (!empty.contains(snapshot.getId())) result.add(toSnapshotDto(snapshot));
+                if (result.size() == 100) break;
+            }
+            if (page.size() < 100) break;
+            before = page.get(page.size() - 1).getId();
+        }
+        return List.copyOf(result);
     }
 
     public List<CapabilityDiffItemDTO> listDiffItems(String projectCode, Long snapshotId) {
@@ -143,42 +157,101 @@ public class CapabilityRegistryService {
                 .toList();
     }
 
-    public CapabilityChangePage listChanges(String projectCode, String state, String keyword, int current, int size) {
+    public CapabilityChangePage listChanges(String projectCode, String state, String keyword, int current, int size,
+                                             String qualifiedName, boolean includePending) {
         ScanProjectEntity project = getProject(projectCode);
         if (!Set.of("PENDING", "PROCESSED", "ALL").contains(state)) {
             throw new IllegalArgumentException("变化筛选状态无效");
         }
         var query = Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                 .eq(CapabilityDiffItemEntity::getProjectId, project.getId())
-                .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE");
+                .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
+                .eq(qualifiedName != null, CapabilityDiffItemEntity::getQualifiedName, qualifiedName);
         if ("PENDING".equals(state)) query.eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING");
-        if ("PROCESSED".equals(state)) query.ne(CapabilityDiffItemEntity::getReviewStatus, "PENDING");
+        // Unchanged declarations belong to the source snapshot, not the method's decision history.
+        if ("PROCESSED".equals(state)) query.notIn(CapabilityDiffItemEntity::getReviewStatus, "PENDING", "UNCHANGED");
         if (StringUtils.hasText(keyword)) query.and(filter -> filter.like(CapabilityDiffItemEntity::getName, keyword.trim())
                 .or().like(CapabilityDiffItemEntity::getQualifiedName, keyword.trim())
                 .or().like(CapabilityDiffItemEntity::getImpactJson, keyword.trim()));
-        query.orderByDesc(CapabilityDiffItemEntity::getId);
-        var page = diffItemMapper.selectPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(
-                Math.max(1, current), Math.min(50, Math.max(1, size))), query);
-        long pending = diffItemMapper.selectCount(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+        // Pending badges cover the whole project, independent of the history filters and page.
+        var pendingQuery = Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                 .eq(CapabilityDiffItemEntity::getProjectId, project.getId())
                 .eq(CapabilityDiffItemEntity::getIntakeMode, "SOURCE")
-                .eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING"));
+                .eq(CapabilityDiffItemEntity::getReviewStatus, "PENDING");
+        List<PendingMethod> pendingMethods = includePending ? diffItemMapper.selectList(pendingQuery
+                .select(CapabilityDiffItemEntity::getId, CapabilityDiffItemEntity::getQualifiedName,
+                        CapabilityDiffItemEntity::getName, CapabilityDiffItemEntity::getChangeType,
+                        CapabilityDiffItemEntity::getFieldDiffJson, CapabilityDiffItemEntity::getImpactJson)
+                .orderByDesc(CapabilityDiffItemEntity::getId)).stream().map(this::pendingMethod).toList() : null;
+        long pending = includePending ? pendingMethods.size() : diffItemMapper.selectCount(pendingQuery);
         long automated = diffItemMapper.selectCount(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                 .eq(CapabilityDiffItemEntity::getProjectId, project.getId())
                 .eq(CapabilityDiffItemEntity::getReviewStatus, "AUTO_APPLIED"));
-        return new CapabilityChangePage(page.getRecords().stream().map(this::toDiffItemDto).toList(),
-                page.getTotal(), page.getCurrent(), page.getSize(), pending, automated);
+        if (size == 0) {
+            long total = "PENDING".equals(state) && qualifiedName == null && !StringUtils.hasText(keyword)
+                    ? pending : diffItemMapper.selectCount(query);
+            return new CapabilityChangePage(List.of(), total, Math.max(1, current), 0, pending, automated, pendingMethods);
+        }
+        query.orderByDesc(CapabilityDiffItemEntity::getId);
+        var page = diffItemMapper.selectPage(new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(
+                Math.max(1, current), Math.min(50, Math.max(1, size))), query);
+        return new CapabilityChangePage(pageItems(project.getId(), page.getRecords()),
+                page.getTotal(), page.getCurrent(), page.getSize(), pending, automated, pendingMethods);
+    }
+
+    private List<CapabilityDiffItemDTO> pageItems(Long projectId, List<CapabilityDiffItemEntity> items) {
+        if (items.isEmpty()) return List.of();
+        var sources = changeLifecycle.sourceStates(items.stream().map(CapabilityDiffItemEntity::getQualifiedName)
+                .distinct().toList());
+        var candidates = items.stream().filter(this::hasRollbackState)
+                .map(CapabilityDiffItemEntity::getQualifiedName).distinct().toList();
+        // Look beyond the current page before offering rollback of a historical revision.
+        Set<Long> latestApplied = candidates.isEmpty() ? Set.of() : diffItemMapper.selectList(
+                Wrappers.<CapabilityDiffItemEntity>query().select("MAX(id) AS id")
+                        .eq("project_id", projectId).in("qualified_name", candidates)
+                        .in("review_status", "APPLIED", "AUTO_APPLIED").groupBy("qualified_name"))
+                .stream().map(CapabilityDiffItemEntity::getId).collect(java.util.stream.Collectors.toSet());
+        return items.stream().map(item -> toDiffItemDto(item, sources.get(item.getQualifiedName()),
+                hasRollbackState(item) && latestApplied.contains(item.getId()))).toList();
     }
 
     public record CapabilityChangePage(List<CapabilityDiffItemDTO> records, long total, long current,
-                                       long size, long pending, long automated) { }
+                                       long size, long pending, long automated,
+                                       @JsonInclude(JsonInclude.Include.NON_NULL) List<PendingMethod> pendingMethods) { }
 
-    @Transactional
+    public record PendingMethod(Long id, String qualifiedName, String name, String title,
+                                String changeType, List<String> fields, String riskLevel) { }
+
+    private PendingMethod pendingMethod(CapabilityDiffItemEntity item) {
+        try {
+            JsonNode candidate = StringUtils.hasText(item.getImpactJson())
+                    ? objectMapper.readTree(item.getImpactJson()).path("candidate")
+                    : objectMapper.missingNode();
+            String riskLevel = switch (candidate.path("sideEffect").asText("")) {
+                case "READ_ONLY", "READ", "NONE" -> "READ";
+                case "WRITE", "IDEMPOTENT_WRITE" -> "WRITE";
+                case "IRREVERSIBLE" -> "IRREVERSIBLE";
+                default -> "UNKNOWN";
+            };
+            List<String> fields = new ArrayList<>();
+            if (StringUtils.hasText(item.getFieldDiffJson())) {
+                for (JsonNode diff : objectMapper.readTree(item.getFieldDiffJson())) {
+                    String field = diff.path("field").textValue();
+                    if (StringUtils.hasText(field)) fields.add(field);
+                }
+            }
+            return new PendingMethod(item.getId(), item.getQualifiedName(), item.getName(),
+                    candidate.path("title").asText(item.getName()), item.getChangeType(), fields, riskLevel);
+        } catch (JsonProcessingException invalid) {
+            throw new IllegalStateException("业务方法变更摘要无法读取", invalid);
+        }
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CapabilityDiffItemDTO reviewDiffItem(String projectCode,
                                                 Long diffItemId,
                                                 CapabilityReviewRequest request) {
-        ScanProjectEntity project = getProject(projectCode);
-        scanProjectMapper.lockCapabilityChanges(project.getId());
+        ScanProjectEntity project = getProject(projectCode, true);
         CapabilityDiffItemEntity item = requireProjectDiffItem(project, diffItemId);
         CapabilitySnapshotEntity snapshot = requireProjectSnapshot(project, item.getSnapshotId());
         requireDiffItemOwnership(project, snapshot, item);
@@ -197,27 +270,17 @@ public class CapabilityRegistryService {
             catalogProjectionStore.assertCatalogStateUnchanged(project, item);
             if ("DELETED".equalsIgnoreCase(item.getChangeType())) {
                 catalogProjectionStore.markCatalogRowRemoved(project, item);
-                changeLifecycle.updateAccepted(item.getQualifiedName(), null);
+                // The caller receives a one-shot acknowledgement. No persisted decision may restore the method.
                 item.setReviewStatus("APPLIED");
                 item.setReviewNote(request == null ? null : request.note());
-                item.setUpdatedAt(LocalDateTime.now());
-                diffItemMapper.updateById(item);
-                reviewEvidence.recordReviewDecision(snapshot.getId(), item.getId(), item.getSyncId(), project, item.getQualifiedName(),
-                        "CATALOG_REMOVED", "SUCCESS", defaultString(request == null ? null : request.operator(), "system"),
-                        request == null ? null : request.note());
-                reviewEvidence.refreshSnapshotReviewStatus(snapshot);
-                return toDiffItemDto(item);
+                reviewEvidence.refreshSnapshotReviewStatus(requireProjectSnapshot(project, item.getSnapshotId()));
+                return toDiffItemDto(item, null, false);
             }
             CapabilityRegistration registration = findRegistration(snapshot, item.getQualifiedName());
             if (registration == null) {
                 throw new IllegalArgumentException("快照中找不到能力: " + item.getQualifiedName());
             }
-            registration = changePolicy.normalize(project, List.of(registration)).get(0);
-            String capabilityName = normalizeCapabilityName(registration.name());
-            String storageName = StringUtils.hasText(item.getStorageName())
-                    ? item.getStorageName()
-                    : storageName(project.getProjectCode(), capabilityName);
-            catalogProjectionStore.applySdkCapabilityCatalogRow(project, registration, storageName, item.getQualifiedName(), capabilityName, item);
+            catalogProjectionStore.applySdkCapabilityCatalogRow(project, registration, item);
             changeLifecycle.updateAccepted(item.getQualifiedName(), changePolicy.contractHash(registration));
             item.setReviewStatus("APPLIED");
             item.setReviewNote(request == null ? null : request.note());
@@ -241,15 +304,17 @@ public class CapabilityRegistryService {
         return toDiffItemDto(item);
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CapabilityDiffItemDTO rollbackDiffItem(String projectCode,
                                                   Long diffItemId,
                                                   CapabilityReviewRequest request) {
-        ScanProjectEntity project = getProject(projectCode);
-        scanProjectMapper.lockCapabilityChanges(project.getId());
+        ScanProjectEntity project = getProject(projectCode, true);
         CapabilityDiffItemEntity item = requireProjectDiffItem(project, diffItemId);
         CapabilitySnapshotEntity snapshot = requireProjectSnapshot(project, item.getSnapshotId());
         requireDiffItemOwnership(project, snapshot, item);
+        if ("DELETED".equals(item.getChangeType())) {
+            throw new IllegalArgumentException("已确认下线的方法不可回滚，请重新上报");
+        }
         if (!Set.of("APPLIED", "AUTO_APPLIED").contains(item.getReviewStatus())) {
             throw new IllegalArgumentException("只有已应用的评审项可以回滚");
         }
@@ -285,18 +350,19 @@ public class CapabilityRegistryService {
     }
 
     private ScanProjectEntity getProject(String projectCode) {
+        return getProject(projectCode, false);
+    }
+
+    /** All registry mutations of the capability inventory start with the same current, locked project row. */
+    private ScanProjectEntity getProject(String projectCode, boolean forUpdate) {
         String normalized = normalizeCode(projectCode);
-        ScanProjectEntity project = findProject(normalized);
+        ScanProjectEntity project = scanProjectMapper.selectOne(Wrappers.<ScanProjectEntity>lambdaQuery()
+                .eq(ScanProjectEntity::getProjectCode, normalized)
+                .last(forUpdate, "FOR UPDATE"));
         if (project == null) {
             throw new IllegalArgumentException("项目不存在: " + normalized);
         }
         return project;
-    }
-
-    private ScanProjectEntity findProject(String projectCode) {
-        return scanProjectMapper.selectOne(Wrappers.<ScanProjectEntity>lambdaQuery()
-                .eq(ScanProjectEntity::getProjectCode, projectCode)
-                .last("limit 1"));
     }
 
     private CapabilitySnapshotEntity requireProjectSnapshot(ScanProjectEntity project, Long snapshotId) {
@@ -352,13 +418,19 @@ public class CapabilityRegistryService {
     }
 
     private CapabilityDiffItemDTO toDiffItemDto(CapabilityDiffItemEntity entity) {
+        CapabilitySourceStateEntity source = "SOURCE".equals(entity.getIntakeMode())
+                ? changeLifecycle.sourceState(entity.getQualifiedName()) : null;
+        return toDiffItemDto(entity, source, canRollback(entity));
+    }
+
+    private CapabilityDiffItemDTO toDiffItemDto(CapabilityDiffItemEntity entity, CapabilitySourceStateEntity source,
+                                                boolean rollbackAvailable) {
         String impactJson = entity.getImpactJson();
         if ("SOURCE".equals(entity.getIntakeMode())) {
             try {
                 Map<String, Object> impact = StringUtils.hasText(impactJson)
                         ? objectMapper.readValue(impactJson, new com.fasterxml.jackson.core.type.TypeReference<>() { })
                         : new LinkedHashMap<>();
-                CapabilitySourceStateEntity source = changeLifecycle.sourceState(entity.getQualifiedName());
                 impact.put("sourceAvailability", source == null ? "SOURCE_UNKNOWN" : source.getAvailability());
                 impact.put("currentCandidate", source != null && Objects.equals(source.getDiffItemId(), entity.getId()));
                 impactJson = writeJson(impact);
@@ -367,11 +439,16 @@ public class CapabilityRegistryService {
         return new CapabilityDiffItemDTO(entity.getId(), entity.getSnapshotId(), entity.getSyncId(),
                 entity.getProjectCode(), entity.getQualifiedName(), entity.getName(), entity.getStorageName(),
                 entity.getChangeType(), entity.getExistingToolId(), entity.getFieldDiffJson(), impactJson,
-                entity.getReviewStatus(), entity.getReviewNote(), canRollback(entity));
+                entity.getReviewStatus(), entity.getReviewNote(), rollbackAvailable);
+    }
+
+    private boolean hasRollbackState(CapabilityDiffItemEntity item) {
+        return !"DELETED".equals(item.getChangeType()) && StringUtils.hasText(item.getBeforeStateJson())
+                && Set.of("APPLIED", "AUTO_APPLIED").contains(item.getReviewStatus());
     }
 
     private boolean canRollback(CapabilityDiffItemEntity item) {
-        return StringUtils.hasText(item.getBeforeStateJson()) && Set.of("APPLIED", "AUTO_APPLIED").contains(item.getReviewStatus())
+        return hasRollbackState(item)
                 && diffItemMapper.selectCount(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
                     .eq(CapabilityDiffItemEntity::getProjectId, item.getProjectId())
                     .eq(CapabilityDiffItemEntity::getQualifiedName, item.getQualifiedName())
@@ -410,83 +487,6 @@ public class CapabilityRegistryService {
         }
     }
 
-    private JsonNode readSettings(String json) {
-        if (!StringUtils.hasText(json)) {
-            return objectMapper.createObjectNode();
-        }
-        try {
-            return objectMapper.readTree(json);
-        } catch (Exception ex) {
-            return objectMapper.createObjectNode();
-        }
-    }
-
-    private List<String> readStringList(JsonNode root, String fieldName) {
-        JsonNode node = root == null ? null : root.get(fieldName);
-        if (node == null || !node.isArray()) {
-            return List.of();
-        }
-        List<String> values = new ArrayList<>();
-        for (JsonNode item : node) {
-            if (item != null && item.isTextual() && StringUtils.hasText(item.asText())) {
-                values.add(item.asText().trim());
-            }
-        }
-        return values;
-    }
-
-    private Map<String, Boolean> readBooleanMap(JsonNode root, String fieldName) {
-        JsonNode node = root == null ? null : root.get(fieldName);
-        if (node == null || !node.isObject()) {
-            return Map.of();
-        }
-        Map<String, Boolean> values = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
-            JsonNode value = entry.getValue();
-            if (StringUtils.hasText(entry.getKey()) && value != null && value.isBoolean()) {
-                values.put(entry.getKey(), value.asBoolean());
-            }
-        });
-        return values;
-    }
-
-    private List<String> filterSdkDescriptionOrder(List<String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        List<String> values = new ArrayList<>();
-        for (String value : raw) {
-            String normalized = value.trim().toUpperCase(Locale.ROOT);
-            if (!"JAVADOC".equals(normalized) && !"SRC_JAVADOC".equals(normalized)) {
-                values.add(value.trim());
-            }
-        }
-        return values;
-    }
-
-    private List<String> filterSdkParamOrder(List<String> raw) {
-        if (raw == null || raw.isEmpty()) {
-            return List.of();
-        }
-        List<String> values = new ArrayList<>();
-        for (String value : raw) {
-            String normalized = value.trim().toUpperCase(Locale.ROOT);
-            if (!"JAVADOC_PARAM".equals(normalized) && !"PS_JD".equals(normalized)) {
-                values.add(value.trim());
-            }
-        }
-        return values;
-    }
-
-    private Map<String, Boolean> filterEnabledMap(Map<String, Boolean> raw, List<String> order) {
-        Map<String, Boolean> values = new LinkedHashMap<>();
-        for (String key : order) {
-            Boolean enabled = raw == null ? null : raw.get(key);
-            values.put(key, enabled != Boolean.FALSE);
-        }
-        return values;
-    }
-
     private String writeJson(Object value) {
         if (value == null) {
             return null;
@@ -513,12 +513,6 @@ public class CapabilityRegistryService {
             throw new IllegalArgumentException("能力名称不能为空");
         }
         return value.trim();
-    }
-
-    private String storageName(String projectCode, String capabilityName) {
-        return (projectCode + "_" + capabilityName)
-                .replaceAll("[^A-Za-z0-9_]+", "_")
-                .replaceAll("_+", "_");
     }
 
     private String defaultString(String value, String fallback) {

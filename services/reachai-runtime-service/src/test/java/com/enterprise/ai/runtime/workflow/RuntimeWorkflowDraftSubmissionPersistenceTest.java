@@ -55,6 +55,8 @@ class RuntimeWorkflowDraftSubmissionPersistenceTest {
         context.register(Transactions.class);
         context.registerBean(DataSourceTransactionManager.class,
                 () -> new DataSourceTransactionManager(database.jdbc().getDataSource()));
+        context.registerBean(com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService.class,
+                () -> mock(com.enterprise.ai.runtime.execution.business.RuntimeBusinessReadService.class));
         context.registerBean(RuntimeWorkflowDefinitionService.class, () -> new RuntimeWorkflowDefinitionService(
                 workflowMapper, mock(RuntimeWorkflowVersionMapper.class), mock(RuntimeWorkflowDeletionReferences.class),
                 new RuntimeWorkflowDocumentCanonicalizer(new ObjectMapper()),

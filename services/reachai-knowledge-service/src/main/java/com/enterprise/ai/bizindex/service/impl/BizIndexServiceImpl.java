@@ -1,231 +1,258 @@
 package com.enterprise.ai.bizindex.service.impl;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.enterprise.ai.bizindex.domain.dto.BizIndexRequest;
-import com.enterprise.ai.bizindex.domain.dto.BizIndexStatsVO;
-import com.enterprise.ai.bizindex.domain.dto.BizIndexVO;
+import com.enterprise.ai.bizindex.domain.dto.*;
 import com.enterprise.ai.bizindex.domain.entity.BusinessIndex;
-import com.enterprise.ai.bizindex.domain.entity.BusinessIndexRecord;
-import com.enterprise.ai.bizindex.repository.BusinessIndexRecordRepository;
-import com.enterprise.ai.bizindex.repository.BusinessIndexRepository;
-import com.enterprise.ai.bizindex.service.BizIndexService;
-import com.enterprise.ai.bizindex.service.BusinessIndexResolutionPolicy;
-import com.enterprise.ai.bizindex.template.TemplateEngine;
-import com.enterprise.ai.bizindex.vector.BizVectorService;
+import com.enterprise.ai.bizindex.repository.*;
+import com.enterprise.ai.bizindex.service.*;
+import com.enterprise.ai.bizindex.template.BizSchema;
+import com.enterprise.ai.bizindex.template.BizSchema.Generation;
 import com.enterprise.ai.embedding.EmbeddingDimensions;
 import com.enterprise.ai.embedding.EmbeddingService;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
+import java.util.*;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BizIndexServiceImpl implements BizIndexService {
-
-    private final BusinessIndexRepository indexRepository;
-    private final BusinessIndexRecordRepository recordRepository;
-    private final BizVectorService bizVectorService;
-    private final EmbeddingService embeddingService;
-    private final TemplateEngine templateEngine;
+    private final BusinessIndexRepository indexes;
+    private final BusinessIndexRecordRepository records;
+    private final BizProjectionStore projections;
+    private final BizIndexAccess access;
+    private final EmbeddingService embeddings;
+    private final TransactionTemplate transactions;
 
     @Override
-    public void create(BizIndexRequest request) {
-        BusinessIndex existing = indexRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndex>().eq(BusinessIndex::getIndexCode, request.getIndexCode()));
-        if (existing != null) {
-            throw new IllegalArgumentException("索引编码已存在: " + request.getIndexCode());
-        }
+    public void create(String tenant, BizIndexRequest request) {
+        BusinessIndex index = definition(tenant, request, null);
+        if (indexes.byCode(index.getIndexCode()) != null) throw new IllegalArgumentException("索引编码不可用");
+        index.setCollectionName(generation());
+        index.setStatus("ACTIVE");
+        // Empty generations allocate Milvus lazily. A restart can retry any unfinished provisioning.
+        indexes.insert(index);
+    }
 
-        if (!templateEngine.validate(request.getTextTemplate())) {
-            throw new IllegalArgumentException("模板格式无效，至少需要包含一个 {fieldName} 占位符");
+    @Override
+    public BizReceipts.Declaration declare(String tenant, BizIndexAccess.Project project, String code,
+                                           String name, String source, String fields, String template) {
+        validateNames(tenant, code, name, source);
+        var schema = BizSchema.parse(fields, template);
+        var index = indexes.byCode(code);
+        if (index == null) {
+            index = new BusinessIndex();
+            index.setConsoleTenantId(tenant);
+            index.setIndexCode(code);
+            index.setIndexName(name.strip());
+            index.setTenantId("default");
+            index.setProjectId(project.id());
+            index.setProjectCode(project.code());
+            index.setSourceSystem(source.strip());
+            index.setTextTemplate(schema.template());
+            index.setFieldSchema(schema.canonical());
+            index.setStatus("PENDING");
+            index.setSdkSearchEnabled(false);
+            index.setSdkWriteEnabled(false);
+            try {
+                indexes.insert(index);
+            } catch (DuplicateKeyException concurrent) {
+                index = indexes.byCode(code);
+                if (index == null) throw concurrent;
+            }
         }
+        boolean same = code.equals(index.getIndexCode()) && tenant.equals(index.getConsoleTenantId())
+                && Objects.equals(project.id(), index.getProjectId()) && project.code().equals(index.getProjectCode())
+                && source.strip().equals(index.getSourceSystem()) && schema.template().equals(index.getTextTemplate())
+                && schema.canonical().equals(index.getFieldSchema()) && !"DELETED".equals(index.getStatus());
+        return new BizReceipts.Declaration(code, !same ? "CONFLICT" :
+                index.getCollectionName() == null ? "PENDING" : "ACTIVE");
+    }
 
+    @Override
+    public void update(String tenant, String code, BizIndexRequest request) {
+        BusinessIndex authorized = access.console(tenant, code);
+        requireOwner(authorized, request);
+        if (request.getExpectedSdkWriteEnabled() == null || request.getExpectedSdkSearchEnabled() == null) {
+            throw new IllegalArgumentException("请提供编辑前的 SDK 写入和搜索授权状态");
+        }
+        BusinessIndex wanted = definition(tenant, request, authorized);
+        transactions.executeWithoutResult(tx -> {
+            BusinessIndex index = access.lock(authorized);
+            requireOwner(index, request);
+            if (!Objects.equals(request.getExpectedSdkWriteEnabled(), index.getSdkWriteEnabled())
+                    || !Objects.equals(request.getExpectedSdkSearchEnabled(), index.getSdkSearchEnabled())) {
+                throw new IllegalArgumentException("SDK 授权已变更，请刷新后再修改");
+            }
+            var target = Generation.active(wanted);
+            boolean rebuilding = "REBUILDING".equals(index.getStatus());
+            if (rebuilding && !Generation.active(index).equals(target)) {
+                throw new IllegalArgumentException("重建进行中，请完成后再修改字段、模板或向量模型");
+            }
+            cancelFailedBuild(index);
+            if (!rebuilding && (index.getCollectionName() == null || records.countLive(index.getId()) == 0)) {
+                if (index.getCollectionName() == null || !Generation.active(index).equals(target)) {
+                    projections.retire(index.getCollectionName());
+                    index.setCollectionName(generation());
+                }
+                target.apply(index);
+                index.setTenantId(wanted.getTenantId());
+                index.setStatus("ACTIVE");
+            } else if (!rebuilding && !Generation.active(index).equals(target)) {
+                stage(index, target);
+            }
+            index.setIndexName(wanted.getIndexName());
+            index.setRemark(wanted.getRemark());
+            index.setRerankModelInstanceId(wanted.getRerankModelInstanceId());
+            index.setSdkWriteEnabled(wanted.getSdkWriteEnabled());
+            index.setSdkSearchEnabled(wanted.getSdkSearchEnabled());
+            indexes.updateById(index);
+        });
+    }
+
+    private static void requireOwner(BusinessIndex current, BizIndexRequest request) {
+        if (!current.getIndexCode().equals(request.getIndexCode())
+                || !current.getProjectId().equals(request.getProjectId())
+                || !current.getProjectCode().equals(request.getProjectCode())
+                || !current.getSourceSystem().equals(request.getSourceSystem())
+                || current.getCollectionName() != null && !current.getTenantId().equals(tenant(request.getTenantId()))) {
+            throw new IllegalArgumentException("索引编码、所属项目、来源及已激活的租户不可更改");
+        }
+    }
+
+    private BusinessIndex definition(String tenant, BizIndexRequest request, BusinessIndex previous) {
+        validateNames(tenant, request.getIndexCode(), request.getIndexName(), request.getSourceSystem());
+        if (request.getProjectId() == null) throw BizIndexAccess.denied();
+        new BizIndexAccess.Project(request.getProjectId(), request.getProjectCode());
+        BizSchema fields = BizSchema.parse(request.getFieldSchema(), request.getTextTemplate());
+        String model = optional(request.getEmbeddingModelInstanceId());
+        if (model == null) throw new IllegalArgumentException("请选择向量模型");
         BusinessIndex index = new BusinessIndex();
         BeanUtils.copyProperties(request, index);
-        index.setProjectCode(normalizeNullable(request.getProjectCode()));
-        index.setTenantId(normalizeNullable(request.getTenantId()));
-        index.setResolverCapabilityKey(normalizeNullable(request.getResolverCapabilityKey()));
-
-        String embeddingModelInstanceId = requireEmbeddingModelInstanceId(
-                request.getEmbeddingModelInstanceId(), request.getIndexCode());
-        index.setEmbeddingModelInstanceId(embeddingModelInstanceId);
-        // Resolve dimension outside any database transaction.
-        index.setDimension(EmbeddingDimensions.resolve(request.getDimension(), embeddingModelInstanceId, embeddingService));
-        if (index.getAgentReferenceEnabled() == null) {
-            index.setAgentReferenceEnabled(false);
+        index.setIndexName(request.getIndexName().strip());
+        index.setSourceSystem(request.getSourceSystem().strip());
+        index.setConsoleTenantId(tenant);
+        index.setTenantId(tenant(request.getTenantId()));
+        index.setFieldSchema(fields.canonical());
+        index.setTextTemplate(fields.template());
+        index.setEmbeddingModelInstanceId(model);
+        index.setRerankModelInstanceId(optional(request.getRerankModelInstanceId()));
+        index.setSdkSearchEnabled(Boolean.TRUE.equals(request.getSdkSearchEnabled()));
+        index.setSdkWriteEnabled(Boolean.TRUE.equals(request.getSdkWriteEnabled()));
+        Integer requested = request.getDimension();
+        if (requested == null && previous != null && model.equals(previous.getEmbeddingModelInstanceId())) {
+            requested = previous.getDimension();
         }
-        BusinessIndexResolutionPolicy.validateIndex(index);
+        int dimension = EmbeddingDimensions.resolve(requested, model, embeddings);
+        if (dimension > 32768) throw new IllegalArgumentException("模型向量维度超出范围");
+        index.setDimension(dimension);
+        return index;
+    }
 
-        indexRepository.insert(index);
-        try {
-            bizVectorService.ensureCollection(index.getIndexCode(), index.getDimension());
-        } catch (RuntimeException failure) {
-            if (index.getId() != null) {
-                try {
-                    indexRepository.deleteById(index.getId());
-                } catch (RuntimeException cleanupFailure) {
-                    failure.addSuppressed(cleanupFailure);
-                }
-            }
-            throw failure;
+    private static void validateNames(String tenant, String code, String name, String source) {
+        if (tenant == null || tenant.isBlank() || tenant.length() > 96 || code == null
+                || !code.matches("[a-zA-Z][a-zA-Z0-9_]{1,62}") || name == null || name.isBlank() || name.length() > 128
+                || source == null || source.isBlank() || source.length() > 96) {
+            throw new IllegalArgumentException("租户、索引编码、名称或来源无效");
         }
-
-        log.info("业务索引 [{}] 创建成功", index.getIndexCode());
     }
 
     @Override
-    public void update(String indexCode, BizIndexRequest request) {
-        BusinessIndex index = getByCodeOrThrow(indexCode);
-
-        if (request.getTextTemplate() != null && !request.getTextTemplate().isBlank()) {
-            if (!templateEngine.validate(request.getTextTemplate())) {
-                throw new IllegalArgumentException("模板格式无效");
-            }
-            index.setTextTemplate(request.getTextTemplate());
-        }
-
-        if (request.getIndexName() != null) index.setIndexName(request.getIndexName());
-        if (request.getSourceSystem() != null) index.setSourceSystem(request.getSourceSystem());
-        if (request.getFieldSchema() != null) index.setFieldSchema(request.getFieldSchema());
-        if (request.getRemark() != null) index.setRemark(request.getRemark());
-        if (request.getProjectCode() != null) index.setProjectCode(normalizeNullable(request.getProjectCode()));
-        if (request.getTenantId() != null) index.setTenantId(normalizeNullable(request.getTenantId()));
-        if (request.getAgentReferenceEnabled() != null) {
-            index.setAgentReferenceEnabled(request.getAgentReferenceEnabled());
-        }
-        if (request.getResolverCapabilityKey() != null) {
-            index.setResolverCapabilityKey(normalizeNullable(request.getResolverCapabilityKey()));
-        }
-
-        boolean recreateEmptyCollection = false;
-        if (request.getEmbeddingModelInstanceId() != null) {
-            String requestedModel = requireEmbeddingModelInstanceId(request.getEmbeddingModelInstanceId(), indexCode);
-            boolean modelChanged = !Objects.equals(requestedModel, index.getEmbeddingModelInstanceId());
-            boolean dimensionChanged = request.getDimension() != null
-                    && !Objects.equals(request.getDimension(), index.getDimension());
-            if (modelChanged || dimensionChanged) {
-                long recordCount = countRecords(indexCode);
-                if (recordCount > 0) {
-                    throw new IllegalArgumentException(
-                            "业务索引已有 " + recordCount + " 条记录，不允许切换向量模型或维度；请新建索引迁移");
-                }
-                int resolvedDimension = EmbeddingDimensions.resolve(
-                        request.getDimension(), requestedModel, embeddingService);
-                index.setEmbeddingModelInstanceId(requestedModel);
-                index.setDimension(resolvedDimension);
-                recreateEmptyCollection = true;
-            }
-        }
-
-        BusinessIndexResolutionPolicy.validateIndex(index);
-
-        if (recreateEmptyCollection) {
-            bizVectorService.dropCollection(indexCode);
-            bizVectorService.ensureCollection(indexCode, index.getDimension());
-        }
-
-        indexRepository.updateById(index);
-        log.info("业务索引 [{}] 更新成功", indexCode);
+    public void delete(String tenant, String code) {
+        var authorized = access.console(tenant, code);
+        transactions.executeWithoutResult(tx -> {
+            var index = access.lock(authorized);
+            projections.retire(index.getCollectionName());
+            projections.retire(index.getBuildingCollection());
+            records.removeIndex(index.getId());
+            // Keep only a disabled reservation so an old credential or queued request can never hit a replacement.
+            indexes.retire(index.getId());
+        });
     }
 
     @Override
-    public void delete(String indexCode) {
-        BusinessIndex index = getByCodeOrThrow(indexCode);
+    public void rebuild(String tenant, String code) {
+        var authorized = access.console(tenant, code);
+        transactions.executeWithoutResult(tx -> {
+            var index = access.lock(authorized);
+            if (index.getCollectionName() == null) throw new IllegalArgumentException("索引尚未激活");
+            if ("REBUILDING".equals(index.getStatus())) return;
+            var next = index.getBuildingConfig() == null ? Generation.active(index) : Generation.building(index);
+            cancelFailedBuild(index);
+            stage(index, next);
+            indexes.updateById(index);
+        });
+    }
 
-        try {
-            bizVectorService.dropCollection(indexCode);
-        } catch (Exception e) {
-            log.warn("删除 Milvus Collection [{}] 时出现异常: {}", indexCode, e.getMessage());
+    private void cancelFailedBuild(BusinessIndex index) {
+        if ("FAILED".equals(index.getStatus())) {
+            projections.retire(index.getBuildingCollection());
+            index.setBuildingCollection(null);
+            index.setBuildingConfig(null);
+            index.setRebuildCursor(0L);
+            index.setStatus("ACTIVE");
         }
+    }
 
-        recordRepository.delete(
-                new LambdaQueryWrapper<BusinessIndexRecord>().eq(BusinessIndexRecord::getIndexCode, indexCode));
-        indexRepository.deleteById(index.getId());
-
-        log.info("业务索引 [{}] 已完全删除", indexCode);
+    private static void stage(BusinessIndex index, Generation target) {
+        index.setBuildingCollection(generation());
+        index.setBuildingConfig(BizSchema.json(target));
+        index.setRebuildCursor(0L);
+        index.setStatus("REBUILDING");
     }
 
     @Override
-    public List<BizIndexVO> list() {
-        List<BusinessIndex> indexes = indexRepository.selectList(
-                new LambdaQueryWrapper<BusinessIndex>().orderByDesc(BusinessIndex::getCreateTime));
-        if (indexes.isEmpty()) {
-            return List.of();
-        }
-
-        List<String> codes = indexes.stream().map(BusinessIndex::getIndexCode).toList();
-        Map<String, Long> countMap = new HashMap<>();
-        List<BusinessIndexRecordRepository.IndexRecordCountRow> rows = recordRepository.countByIndexCodes(codes);
-        if (rows != null) {
-            for (BusinessIndexRecordRepository.IndexRecordCountRow row : rows) {
-                if (row != null && row.getIndexCode() != null) {
-                    countMap.put(row.getIndexCode(), row.getRecordCount() == null ? 0L : row.getRecordCount());
-                }
-            }
-        }
-
-        return indexes.stream().map(idx -> {
-            BizIndexVO vo = new BizIndexVO();
-            BeanUtils.copyProperties(idx, vo);
-            vo.setRecordCount(countMap.getOrDefault(idx.getIndexCode(), 0L));
-            return vo;
-        }).toList();
+    public List<BizIndexVO> list(String tenant) {
+        var indexesInTenant = indexes.visible(tenant).stream().filter(i -> tenant.equals(i.getConsoleTenantId())).toList();
+        var counts = projections.counts(indexesInTenant.stream().map(BusinessIndex::getId).toList());
+        return indexesInTenant.stream().map(i -> vo(i, counts.getOrDefault(i.getId(), 0L))).toList();
     }
 
     @Override
-    public BizIndexVO detail(String indexCode) {
-        BusinessIndex index = getByCodeOrThrow(indexCode);
-        BizIndexVO vo = new BizIndexVO();
+    public BizIndexVO detail(String tenant, String code) {
+        var index = access.console(tenant, code);
+        return vo(index, records.countLive(index.getId()));
+    }
+
+    private static BizIndexVO vo(BusinessIndex index, long count) {
+        var vo = new BizIndexVO();
         BeanUtils.copyProperties(index, vo);
-        vo.setRecordCount(countRecords(indexCode));
+        vo.setRecordCount(count);
         return vo;
     }
 
     @Override
-    public BizIndexStatsVO stats(String indexCode) {
-        BusinessIndex index = getByCodeOrThrow(indexCode);
-        long recordCount = countRecords(indexCode);
-        return BizIndexStatsVO.builder()
-                .indexCode(indexCode)
-                .indexName(index.getIndexName())
-                .recordCount(recordCount)
-                .totalVectorCount(recordCount)
-                .build();
+    public BizIndexStatsVO stats(String tenant, String code) {
+        return projections.stats(access.console(tenant, code));
     }
 
-    private long countRecords(String indexCode) {
-        Long count = recordRepository.selectCount(
-                new LambdaQueryWrapper<BusinessIndexRecord>().eq(BusinessIndexRecord::getIndexCode, indexCode));
-        return count == null ? 0L : count;
+    @Override
+    public List<BizReceipts.Item> failures(String tenant, String code) {
+        return projections.failures(access.console(tenant, code));
     }
 
-    private BusinessIndex getByCodeOrThrow(String indexCode) {
-        BusinessIndex index = indexRepository.selectOne(
-                new LambdaQueryWrapper<BusinessIndex>().eq(BusinessIndex::getIndexCode, indexCode));
-        if (index == null) {
-            throw new IllegalArgumentException("索引不存在: " + indexCode);
-        }
-        return index;
+    @Override
+    public BizReceipts.Retry retry(String tenant, String code, List<String> ids) {
+        var authorized = access.console(tenant, code);
+        if (ids == null || ids.isEmpty() || ids.size() > 100) throw new IllegalArgumentException("请选择 1 至 100 条记录");
+        return transactions.execute(tx -> {
+            var index = access.lock(authorized);
+            int accepted = 0;
+            for (String id : new LinkedHashSet<>(ids)) {
+                var row = records.find(index.getId(), id);
+                if (row != null && projections.retry(index, row.getId()) > 0) accepted++;
+            }
+            if (accepted > 0 && "FAILED".equals(index.getStatus())) {
+                index.setStatus("REBUILDING");
+                indexes.updateById(index);
+            }
+            return new BizReceipts.Retry(accepted);
+        });
     }
 
-    private static String normalizeNullable(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value.trim();
-    }
-
-    private static String requireEmbeddingModelInstanceId(String modelInstanceId, String owner) {
-        if (modelInstanceId == null || modelInstanceId.isBlank()) {
-            throw new IllegalArgumentException("embeddingModelInstanceId is required for " + owner);
-        }
-        return modelInstanceId.trim();
-    }
+    private static String tenant(String s) { return Objects.requireNonNullElse(optional(s), "default"); }
+    private static String optional(String s) { return s == null || s.isBlank() ? null : s.strip(); }
+    private static String generation() { return "biz_" + UUID.randomUUID().toString().replace("-", ""); }
 }

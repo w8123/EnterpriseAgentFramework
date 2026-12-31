@@ -30,7 +30,7 @@ export function discoverAgentSkillBundle(file: File) {
   })
 }
 
-export function listBindableAgentSkillVersions(params?: { search?: string; agentProjectCode?: string }) {
+export function listBindableAgentSkillVersions(params?: { search?: string; agentProjectCode?: string; agentId?: string; workflowId?: string }) {
   return controlRequest.get<Array<{ skill: AgentSkillSummary; version: AgentSkillVersion }>>(
     '/api/skills/bindable-versions',
     { params },
@@ -118,6 +118,7 @@ export function importAgentSkill(
     displayName?: string
     visibility?: string
     projectCode?: string
+    skillId?: string
     sourceRoot?: string
   },
 ) {

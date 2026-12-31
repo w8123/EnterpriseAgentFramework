@@ -54,7 +54,8 @@ class SandboxImageImportTest {
         overview("opensandbox", "registry.example.org:5443/other/");
         assertFalse(configured.status(request("GLOBAL")).getData().enabled());
         overview("opensandbox", REPO);
-        assertTrue(configured.status(request("GLOBAL")).getData().enabled());
+        var ready = configured.status(request("GLOBAL")).getData();
+        assertTrue(ready.enabled(), ready.reason());
         var empty = request("GLOBAL");
         empty.setContent(new byte[0]);
         assertEquals(400, assertThrows(ResponseStatusException.class,
@@ -87,5 +88,23 @@ class SandboxImageImportTest {
         controller.digest = DIGEST;
         assertEquals(REPO + "@" + DIGEST, controller.importImage(request("GLOBAL")).getData().image());
         assertFalse(Files.exists(controller.dir));
+    }
+
+    @Test
+    void classifiesSkopeoStderrFailureReasonsAndRedactsCredentials() throws Exception {
+        Path temp = Files.createTempDirectory("skopeo-err-test-");
+        try {
+            Path errFile = temp.resolve("skopeo.err");
+            Files.writeString(errFile, "time=\"...\" msg=\"https://user:secret123@registry.example.org/v2/: x509: certificate signed by unknown authority --dest-creds admin:topsecret\"");
+            String sanitized = SandboxImageImportController.readSkopeoStderr(errFile);
+            assertFalse(sanitized.contains("secret123"));
+            assertFalse(sanitized.contains("topsecret"));
+            assertTrue(SandboxImageImportController.classifySkopeoFailure(sanitized).contains("TLS 证书"));
+            assertTrue(SandboxImageImportController.classifySkopeoFailure("unauthorized: authentication required").contains("鉴权"));
+            assertTrue(SandboxImageImportController.classifySkopeoFailure("Error reading manifest.json: unexpected EOF").contains("单镜像"));
+        } finally {
+            Files.deleteIfExists(temp.resolve("skopeo.err"));
+            Files.deleteIfExists(temp);
+        }
     }
 }

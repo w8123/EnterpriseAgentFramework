@@ -3,9 +3,7 @@ package com.enterprise.ai.runtime.workflow;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.client.control.RuntimeControlCatalogClient;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.BindingView;
-import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityDescriptor;
 import com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry;
-import com.enterprise.ai.runtime.workflow.node.WorkflowNodeMaturity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
@@ -21,12 +19,119 @@ import static org.mockito.Mockito.when;
 class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
-    void releaseChecksNestedLlmReferencesAgainstWorkflowOwner() {
+    void retrievalRejectsRetiredFieldsEvenAlongsideAValidArrayAndThreshold() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"entryNodeId":"kb","exitNodeIds":["kb"],"nodes":[{"id":"kb","type":"KNOWLEDGE_RETRIEVAL",
+                 "config":{"query":"question","knowledgeBaseCodes":%s,"similarityThreshold":0.45%s}}]}
+                """;
+        for (String extra : List.of(",\"knowledgeBaseCode\":\"other\"", ",\"minScore\":0.1", ",\"minScore\":null")) {
+            assertTrue(hasError(validator.validate(workflow(graph.formatted("[\"orders\"]", extra))),
+                    "GRAPH_KNOWLEDGE_CONFIG_INVALID"));
+        }
+        for (String codes : List.of("\"orders\"", "[]", "[\"orders\",null]", "[1]")) {
+            assertTrue(hasError(validator.validate(workflow(graph.formatted(codes, ""))), "GRAPH_KNOWLEDGE_BASE_REQUIRED"));
+        }
+    }
+
+    @Test
+    void releaseRequiresRealRegistryAndBindings() {
+        var client = mock(RuntimeControlCatalogClient.class);
+        var bindings = mock(RuntimeWorkflowResourceBindingService.class);
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
+                () -> new RuntimeWorkflowReleaseValidationService(client, new ObjectMapper(), null, bindings));
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
+                () -> new RuntimeWorkflowReleaseValidationService(client, new ObjectMapper(),
+                        new RuntimeWorkflowNodeCapabilityRegistry(), null));
+    }
+
+    @Test
+    void codeAndDocumentRequireCurrentFieldsWhileListKeepsItsOwnSource() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"entryNodeId":"n","exitNodeIds":["n"],"nodes":[{"id":"n","type":"%s","config":%s}]}
+                """;
+        for (String language : List.of("js", "py", "python3")) {
+            var result = validator.validate(workflow(graph.formatted("CODE",
+                    "{\"language\":\"" + language + "\",\"code\":\"return 1\"}")));
+            assertTrue(hasError(result, "GRAPH_CODE_LANGUAGE_INVALID"), language);
+        }
+        assertTrue(hasError(validator.validate(workflow(graph.formatted("DOCUMENT_EXTRACT", "{\"source\":\"input\"}"))),
+                "GRAPH_DOCUMENT_SOURCE_REQUIRED"));
+        assertFalse(hasError(validator.validate(workflow(graph.formatted("DOCUMENT_EXTRACT", "{\"sourceExpression\":\"input\"}"))),
+                "GRAPH_DOCUMENT_SOURCE_REQUIRED"));
+        assertFalse(hasError(validator.validate(workflow(graph.formatted("LIST_OPERATOR", "{\"source\":\"input\"}"))),
+                "GRAPH_LIST_SOURCE_REQUIRED"));
+    }
+
+    @Test
+    void releaseAndAiReviewUseTheSameSopDeclarationRules() throws Exception {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        var mapper = new ObjectMapper();
+        for (var type : List.of("HUMAN_APPROVAL", "KNOWLEDGE_WRITE", "PAGE_ACTION", "HTTP_REQUEST", "MCP_CALL",
+                "INTERACTION", "SUB_WORKFLOW", "CODE", "SKILL", "LOOP", "PARALLEL", "ANSWER")) {
+            var graph = """
+                    {"entryNodeId":"n","exitNodeIds":["n"],"nodes":[
+                      {"id":"n","type":"%s","config":{"sopRequirement":"RECOMMENDED"}}]}
+                    """.formatted(type);
+            var row = workflow(graph);
+            assertTrue(hasError(validator.validate(row), "GRAPH_SOP_REQUIREMENT_INVALID"), type);
+            assertTrue(hasError(validator.validateProposed(row, mapper.readValue(graph, GraphSpec.class)),
+                    "GRAPH_SOP_REQUIREMENT_INVALID"), type);
+        }
+        String graph = """
+                {"entryNodeId":"t","exitNodeIds":["done"],"nodes":[
+                  {"id":"t","type":"TEMPLATE","config":{"template":"hello","sopRequirement":"REQUIRED"}},
+                  {"id":"done","type":"ANSWER","config":{"template":"ok","sopRequirement":"FIXED"}}],
+                 "edges":[{"from":"t","to":"done"}]}
+                """;
+        assertTrue(validator.validate(workflow(graph)).valid());
+        assertTrue(hasError(validator.validate(workflow(graph.replace("REQUIRED", "OPTIONAL"))),
+                "GRAPH_SOP_REQUIREMENT_INVALID"));
+        assertTrue(hasError(validator.validate(workflow(graph.replace("\"entryNodeId\":\"t\"", "\"entryNodeId\":\"done\""))),
+                "GRAPH_SOP_REQUIRED_PATH_INVALID"));
+    }
+
+    @Test
+    void releaseAndAiReviewRequireUnambiguousVariableAssignments() throws Exception {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        var mapper = new ObjectMapper();
+        String graph = """
+                {"schemaVersion":2,"entryNodeId":"n","exitNodeIds":["done"],"nodes":[
+                  {"id":"n","type":"VARIABLE_ASSIGN","config":%s},
+                  {"id":"done","type":"ANSWER","config":{"template":"ok"}}],"edges":[{"from":"n","to":"done"}]}
+                """;
+        String mixed = graph.formatted("""
+                {"assignments":{"var.n":2},"operations":[{"target":"var.n","operator":"increment","value":2}]}
+                """);
+        assertTrue(hasError(validator.validate(workflow(mixed)), "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        assertTrue(hasError(validator.validateProposed(workflow(mixed), mapper.readValue(mixed, GraphSpec.class)),
+                "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        for (String alias : List.of("overwrite", "add", "subtract")) {
+            String invalid = graph.formatted("""
+                    {"operations":[{"target":"var.n","operator":"%s","value":2}]}
+                    """.formatted(alias));
+            assertTrue(hasError(validator.validate(workflow(invalid)), "GRAPH_NODE_CONFIG_UNSUPPORTED"), alias);
+        }
+        assertTrue(hasError(validator.validate(workflow(graph.formatted("""
+                {"assignments":{"n":2,"var.n":10}}
+                """))), "GRAPH_ASSIGNMENT_TARGET_INVALID"));
+        assertTrue(validator.validate(workflow(graph.formatted("""
+                {"assignments":{"n":2},"operations":[]}
+                """))).valid());
+        assertTrue(validator.validate(workflow(graph.formatted("""
+                {"assignments":{},"operations":[{"target":"n","operator":"set","value":10},
+                  {"target":"n","operator":"increment","value":2}]}
+                """))).valid());
+    }
+
+    @Test
+    void releaseChecksLlmReferencesAgainstWorkflowOwner() {
         var control = mock(RuntimeControlCatalogClient.class);
         var workflow = workflow("""
                 {"entryNodeId":"ask","exitNodeIds":["ask"],"nodes":[
-                 {"id":"ask","type":"LLM","config":{"llmConfig":{
-                    "modelInstanceId":"m1","userPrompt":"{{prompt:orders@v3}}"}}}],"edges":[]}
+                 {"id":"ask","type":"LLM","config":{
+                    "modelInstanceId":"m1","messages":[{"role":"user","content":"{{prompt:orders@v3}}"}]}}],"edges":[]}
                 """);
         workflow.setProjectId(7L);
         var validator = service(control);
@@ -60,7 +165,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                  "edges":[{"from":"child","to":"answer","condition":"always"}]}
                 """);
         assertTrue(hasError(service(mock(RuntimeControlCatalogClient.class)).validate(workflow),
-                "GRAPH_SUB_WORKFLOW_REFERENCE_CONFLICT"));
+                "GRAPH_NODE_CONFIG_UNSUPPORTED"));
     }
 
     @Test
@@ -173,6 +278,24 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
+    void pageAssistantRejectsRetiredUserInputTypesEvenWithMatchingJsonSchema() throws Exception {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        var json = new ObjectMapper();
+        for (String alias : List.of("text", "bool")) {
+            var graph = RuntimeWorkflowInputContract.pageAssistantStarterGraph();
+            graph.getNodes().get(0).setConfig(Map.of("outputAlias", "params", "fields", List.of(
+                    Map.of("name", "question", "source", "input.message", "type", alias, "required", true))));
+            graph.setInputSchema(Map.of("type", "object", "required", List.of("question"),
+                    "properties", Map.of("question", Map.of("type", alias.equals("text") ? "string" : "boolean"))));
+            var workflow = workflow(json.writeValueAsString(graph));
+            workflow.setWorkflowKind(WorkflowSemanticValues.KIND_PAGE_ASSISTANT);
+            var result = validator.validate(workflow);
+            assertTrue(hasError(result, "PAGE_ASSISTANT_INPUT_FIELD_TYPE_INVALID"));
+            assertTrue(hasError(result, "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        }
+    }
+
+    @Test
     void userInputFieldReadThroughNodeOutputFailsWithParamsHint() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
@@ -224,7 +347,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
-                  "nodes":[{"id":"answer","type":"LLM","config":{"prompt":"hello"}}],
+                  "nodes":[{"id":"answer","type":"LLM","config":{"messages":[{"role":"user","content":"hello"}]}}],
                   "edges":[],
                   "entryNodeId":"answer",
                   "exitNodeIds":["answer"]
@@ -244,7 +367,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         workflow.setDefaultModelInstanceId("db-model");
         GraphSpec proposed = new ObjectMapper().readValue("""
                 {
-                  "nodes":[{"id":"answer","type":"LLM","config":{"prompt":"hello"}}],
+                  "nodes":[{"id":"answer","type":"LLM","config":{"messages":[{"role":"user","content":"hello"}]}}],
                   "edges":[],
                   "entryNodeId":"answer",
                   "exitNodeIds":["answer"]
@@ -332,11 +455,40 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
+    void retiredFieldsCannotChangeThePublishedActionOrInteraction() {
+        var service = service(mock(RuntimeControlCatalogClient.class));
+        for (var config : java.util.List.of(
+                """
+                "type":"TOOL","ref":{"qualifiedName":"orders:query"},"config":{"qualifiedName":"orders:other"}
+                """,
+                """
+                "type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT","mode":"CONFIRM_ACTION"}
+                """,
+                """
+                "type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT","renderer":"table"}
+                """,
+                """
+                "type":"INTERACTION","config":{"interactionType":"CONFIRM_ACTION","actionKey":"orders.save"}
+                """,
+                """
+                "type":"PAGE_ACTION","config":{"confirm":false,"confirmRequired":true}
+                """,
+                """
+                "type":"PAGE_ACTION","config":{"confirm":"true"}
+                """)) {
+            var result = service.validate(workflow("""
+                    {"nodes":[{"id":"node",%s}],"edges":[],"entryNodeId":"node","exitNodeIds":["node"]}
+                    """.formatted(config)));
+            assertTrue(hasError(result, "GRAPH_NODE_CONFIG_UNSUPPORTED"), config);
+        }
+    }
+
+    @Test
     void interactionNodeFailsPublishingAsNotPublishableWhileRegistryClosed() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
-                  "nodes":[{"id":"ask","type":"INTERACTION","config":{"mode":"custom"}}],
+                  "nodes":[{"id":"ask","type":"INTERACTION","config":{"interactionType":"custom"}}],
                   "edges":[],
                   "entryNodeId":"ask",
                   "exitNodeIds":["ask"]
@@ -353,7 +505,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
     void interactionCollectInputValidatesFieldsWhenPublishable() {
-        RuntimeWorkflowReleaseValidationService service = openInteractionService();
+        RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity missingFields = workflow("""
                 {
                   "nodes":[{"id":"ask","type":"INTERACTION","config":{"interactionType":"COLLECT_INPUT"}}],
@@ -380,7 +532,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
     void interactionConfirmRequiresConfirmRouteAndRejectsUnsafeAlwaysFallback() {
-        RuntimeWorkflowReleaseValidationService service = openInteractionService();
+        RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity unsafe = workflow("""
                 {
                   "nodes":[
@@ -416,7 +568,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
     void interactionCustomFailsClosedWhileReviewEditValidatesFields() {
-        RuntimeWorkflowReleaseValidationService service = openInteractionService();
+        RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity badCustom = workflow("""
                 {
                   "nodes":[{"id":"ask","type":"INTERACTION","config":{
@@ -449,9 +601,67 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                 }
                 """);
 
-        assertTrue(hasError(service.validate(badCustom), "GRAPH_INTERACTION_CUSTOM_RENDERER_UNSUPPORTED"));
+        assertTrue(hasError(service.validate(badCustom), "GRAPH_NODE_NOT_PUBLISHABLE"));
         assertTrue(service.validate(reviewEditValid).valid());
         assertTrue(hasError(service.validate(reviewEditMissingFields), "GRAPH_INTERACTION_FIELDS_REQUIRED"));
+    }
+
+    @Test
+    void canvasKindsAndLegacyLoopOrInputShapesCannotBecomeGraphContracts() {
+        assertTrue(com.enterprise.ai.agent.graph.AgentGraphNodeType.find("knowledge").isEmpty());
+        assertTrue(com.enterprise.ai.agent.graph.AgentGraphNodeType.find("http-request").isEmpty());
+        assertTrue(com.enterprise.ai.agent.graph.AgentGraphNodeType.find("HTTP_REQUEST").isPresent());
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"entryNodeId":"node","exitNodeIds":["node"],"edges":[],"nodes":[{"id":"node","type":"%s","config":%s}]}
+                """;
+        assertTrue(hasError(validator.validate(workflow(graph.formatted("LOOP", "{\"loopVariables\":{\"i\":0}}"))),
+                "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        for (String field : List.of("{\"key\":\"q\"}", "{\"key\":\"alias\",\"name\":\"q\"}")) {
+            assertTrue(hasError(validator.validate(workflow(graph.formatted("USER_INPUT", "{\"fields\":[" + field + "]}"))),
+                    "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        }
+    }
+
+    @Test
+    void rejectsRetiredInteractionSchemasWithoutChangingOtherNodes() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"nodes":[{"id":"show","type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT",
+                "component":"LIST_CARD","dataExpression":"var.results",%s}}],
+                "edges":[],"entryNodeId":"show","exitNodeIds":["show"]}
+                """;
+        for (var invalid : List.of("\"schema\":{}", "\"schema\":null,\"renderSchema\":{}",
+                "\"renderSchema\":{\"schema\":{},\"initialVisibleCount\":2}")) {
+            assertTrue(hasError(validator.validate(workflow(graph.formatted(invalid))), "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        }
+        assertTrue(validator.validate(workflow(graph.formatted("\"renderSchema\":{\"initialVisibleCount\":2}"))).valid());
+        assertTrue(GraphSpec.Node.unsupportedConfigField(com.enterprise.ai.agent.graph.AgentGraphNodeType.TOOL,
+                Map.of("schema", Map.of("type", "object"))) == null);
+    }
+
+    @Test
+    void resultViewsUseOnlyDisplayColumnsOrLocalComponentKeys() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"nodes":[{"id":"show","type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT",
+                  "component":"TABLE","dataExpression":"var.results","renderSchema":{"columns":["site","duration"],"resultView":%s}}}],
+                  "edges":[],"entryNodeId":"show","exitNodeIds":["show"]}
+                """;
+        for (String valid : List.of(
+                "{\"type\":\"bar\",\"labelIndex\":0,\"valueIndex\":1}",
+                "{\"type\":\"line\",\"labelIndex\":1,\"valueIndex\":0}",
+                "{\"type\":\"component\",\"key\":\"team.duration\"}")) {
+            var result = validator.validate(workflow(graph.formatted(valid)));
+            assertTrue(result.valid(), result.errors().toString());
+        }
+        for (String invalid : List.of(
+                "{\"type\":\"line\",\"labelIndex\":0,\"valueIndex\":0}",
+                "{\"type\":\"bar\",\"labelIndex\":0,\"valueIndex\":2}",
+                "{\"type\":\"component\",\"key\":\"https://invalid.example\"}",
+                "{\"type\":\"component\",\"key\":\"team.duration\",\"script\":true}")) {
+            assertTrue(hasError(validator.validate(workflow(graph.formatted(invalid))), "GRAPH_INTERACTION_RESULT_VIEW_INVALID"));
+        }
     }
 
     @Test
@@ -497,7 +707,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
 
     @Test
     void blockingInteractionCannotHideItsInteractiveCard() {
-        RuntimeWorkflowReleaseValidationService service = openInteractionService();
+        RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
                   "nodes":[{"id":"ask","type":"INTERACTION","config":{
@@ -542,13 +752,13 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
-    void toolReferenceAcceptsNodeRefAndNestedConfiguration() {
+    void toolReferenceRejectsNestedConfigurationEvenWhenARefWasSelected() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
                   "nodes":[
                     {"id":"tool","type":"TOOL","ref":{"qualifiedName":"orders:query"}},
-                    {"id":"capability","type":"TOOL","config":{
+                    {"id":"capability","type":"TOOL","ref":{"qualifiedName":"orders:query"},"config":{
                       "toolConfig":{"ref":{"qualifiedName":"orders:submit"}}
                     }}
                   ],
@@ -560,17 +770,18 @@ class RuntimeWorkflowReleaseValidationServiceTest {
 
         RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
 
-        assertTrue(result.valid());
+        assertFalse(result.valid());
+        assertTrue(hasError(result, "GRAPH_NODE_CONFIG_UNSUPPORTED"));
         assertFalse(hasError(result, "GRAPH_TOOL_REF_REQUIRED"));
     }
 
     @Test
-    void nestedClassifierConfigProvidesStrategyModelClassesAndRoutes() {
+    void classifierConfigProvidesStrategyModelClassesAndRoutes() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
                   "nodes":[
-                    {"id":"classifier","type":"INTENT_CLASSIFIER","config":{"classifierConfig":{
+                    {"id":"classifier","type":"INTENT_CLASSIFIER","config":{
                       "strategy":"LLM",
                       "modelInstanceId":"classifier-model",
                       "classes":[
@@ -578,7 +789,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                         {"id":"reset","keywords":["重置"]}
                       ],
                       "defaultRoute":"else"
-                    }}},
+                    }},
                     {"id":"search-answer","type":"ANSWER"},
                     {"id":"reset-answer","type":"ANSWER"},
                     {"id":"fallback-answer","type":"ANSWER"}
@@ -704,17 +915,17 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
-    void nestedConditionConfigAcceptsDirectRouteAndDefaultRouteToRealExitNodes() {
+    void conditionConfigAcceptsDirectRouteAndDefaultRouteToRealExitNodes() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
                   "nodes":[
-                    {"id":"judge","type":"IF_ELSE","config":{"conditionConfig":{
-                    "groups":[{"id":"paid","conditions":[
+                    {"id":"judge","type":"IF_ELSE","config":{
+                    "conditionGroups":[{"id":"paid","conditions":[
                       {"left":"status","operator":"equals","right":"PAID"}
                     ]}],
                     "defaultRoute":"else"
-                    }}},
+                    }},
                     {"id":"paid-answer","type":"ANSWER"},
                     {"id":"default-answer","type":"ANSWER"}
                   ],
@@ -770,14 +981,74 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
+    void rejectsIneffectiveWriteAndApprovalOptionsEvenWithDefaults() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"nodes":[{"id":"n","type":"%s","config":{%s}}],
+                 "entryNodeId":"n","exitNodeIds":["n"],"edges":[]}
+                """;
+        for (String invalid : List.of("\"mode\":\"append\"", "\"tags\":[]", "\"tags\":null")) {
+            var write = workflow(graph.formatted("KNOWLEDGE_WRITE", "\"knowledgeBaseCode\":\"docs\"," + invalid));
+            assertTrue(hasError(validator.validate(write), "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        }
+        String assigned = "\"approverMode\":\"ASSIGNED\",\"approverUsers\":[\"owner\"],\"approverRoles\":[\"sales\"]";
+        assertFalse(hasError(validator.validate(workflow(graph.formatted("HUMAN_APPROVAL", assigned))),
+                "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+        assertTrue(hasError(validator.validate(workflow(graph.formatted("HUMAN_APPROVAL", assigned + ",\"approvers\":[]"))),
+                "GRAPH_NODE_CONFIG_UNSUPPORTED"));
+    }
+
+    @Test
+    void extractModeIsExplicitEvenWithModelOrInstruction() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"nodes":[{"id":"extract","type":"PARAMETER_EXTRACT","config":{
+                  "fields":[{"name":"owner","type":"string"}],%s
+                }}],"edges":[],"entryNodeId":"extract","exitNodeIds":["extract"]}
+                """;
+        for (String options : List.of("\"instruction\":\"extract\"", "\"modelInstanceId\":\"model\"",
+                "\"extractMode\":null", "\"extractMode\":\"unknown\"", "\"extractMode\":\"LLM\"")) {
+            var result = validator.validate(workflow(graph.formatted(options)));
+            assertTrue(hasError(result, "GRAPH_NODE_CONFIG_UNSUPPORTED"), () -> result.errors().toString());
+        }
+        var expression = validator.validate(workflow(graph.formatted(
+                "\"extractMode\":\"expression\",\"instruction\":\"no model inference\"")));
+        assertTrue(expression.valid(), () -> expression.errors().toString());
+    }
+
+    @Test
+    void obsoleteNodeFieldsAreInvalidAloneAndAlongsideCanonicalFields() {
+        var validator = service(mock(RuntimeControlCatalogClient.class));
+        String graph = """
+                {"nodes":[{"id":"n","type":"%s","config":{%s"%s":null}}],
+                 "entryNodeId":"n","exitNodeIds":["n"],"edges":[]}
+                """;
+        for (var test : List.of(
+                List.of("TEMPLATE", "content", "\"template\":\"text\","),
+                List.of("VARIABLE_AGGREGATOR", "mode", "\"aggregateMode\":\"array\","),
+                List.of("IF_ELSE", "groups", "\"conditionGroups\":[],"),
+                List.of("IF_ELSE", "cases", "\"conditionGroups\":[],"),
+                List.of("PARAMETER_EXTRACT", "parameters", "\"extractMode\":\"llm\",\"fields\":[],"),
+                List.of("PARAMETER_EXTRACT", "mode", "\"extractMode\":\"expression\","),
+                List.of("PARAMETER_EXTRACT", "input", "\"extractMode\":\"expression\",\"inputExpression\":\"input\","),
+                List.of("INTENT_CLASSIFIER", "categories", "\"classes\":[],"),
+                List.of("INTENT_CLASSIFIER", "input", "\"inputExpression\":\"input\","))) {
+            for (String canonical : List.of("", test.get(2))) {
+                var result = validator.validate(workflow(graph.formatted(test.get(0), canonical, test.get(1))));
+                assertTrue(hasError(result, "GRAPH_NODE_CONFIG_UNSUPPORTED"), () -> test + ": " + result.errors());
+            }
+        }
+    }
+
+    @Test
     void llmParameterExtractRequiresModelInstance() {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity workflow = workflow("""
                 {
-                  "nodes":[{"id":"extract","type":"PARAMETER_EXTRACT","config":{"parameterConfig":{
-                    "mode":"llm",
+                  "nodes":[{"id":"extract","type":"PARAMETER_EXTRACT","config":{
+                    "extractMode":"llm",
                     "fields":[{"name":"owner","type":"string"}]
-                  }}}],
+                  }}],
                   "edges":[],
                   "entryNodeId":"extract",
                   "exitNodeIds":["extract"]
@@ -852,22 +1123,21 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     @Test
-    void hypotheticalBetaNodeInCustomRegistryStillEmitsGraphNodeBetaWarning() {
-        RuntimeWorkflowReleaseValidationService service = openInteractionService();
-        RuntimeWorkflowDefinitionEntity wf = workflow("""
-                {
-                  "nodes":[{"id":"show","type":"INTERACTION","config":{"interactionType":"PRESENT_OUTPUT","component":"detail"}}],
-                  "edges":[],
-                  "entryNodeId":"show",
-                  "exitNodeIds":["show"]
-                }
-                """);
-
-        RuntimeWorkflowReleaseValidationResult result = service.validate(wf);
-
-        assertTrue(result.valid());
-        assertTrue(hasWarning(result, "GRAPH_NODE_BETA"));
+    void pageActionChecksRequiredArgumentsAgainstOnlyTheEffectiveMapping() {
+        var client = mock(RuntimeControlCatalogClient.class);
+        var service = service(client);
+        when(client.getPageAction("demo", "orders", "open"))
+                .thenReturn(pageAction("open", Map.of("required", java.util.List.of("id")), Map.of()));
+        var graph = """
+                {"nodes":[{"id":"open","type":"PAGE_ACTION","config":{"projectCode":"demo","pageKey":"orders",
+                  "actionKey":"open","inputMapping":%s,"args":{"id":42}}}],
+                 "edges":[],"entryNodeId":"open","exitNodeIds":["open"]}
+                """;
+        assertTrue(hasError(service.validate(workflow(graph.formatted("{\"other\":1}"))),
+                "GRAPH_PAGE_ACTION_ARGS_REQUIRED_MISSING"));
+        assertTrue(service.validate(workflow(graph.formatted("{}"))).valid());
     }
+
 
     @Test
     void pageActionNodeOutputRejectsASecondUndeclaredDataWrapper() {
@@ -969,7 +1239,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                   "nodes":[
                     {"id":"assign","type":"VARIABLE_ASSIGN","config":{"assignments":{"var.count":1,"var.flag":true}}},
                     {"id":"tpl","type":"TEMPLATE","config":{"template":"hi {{ var.count }}","outputAlias":"tpl_out"}},
-                    {"id":"agg","type":"VARIABLE_AGGREGATOR","config":{"mode":"object","items":[{"name":"a","source":"var.count"}]}},
+                    {"id":"agg","type":"VARIABLE_AGGREGATOR","config":{"aggregateMode":"object","items":[{"name":"a","source":"var.count"}]}},
                     {"id":"kb","type":"KNOWLEDGE_RETRIEVAL","config":{"knowledgeBaseCodes":["kb1"],"query":"input","searchMode":"hybrid"}},
                     {"id":"http","type":"HTTP_REQUEST","config":{"method":"GET","url":"https://example.com/api"}},
                     {"id":"answer","type":"ANSWER","config":{"template":"done"}}
@@ -985,8 +1255,11 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                 }
                 """);
         RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
-        assertTrue(result.valid(), () -> result.errors().toString());
-        assertTrue(hasWarning(result, "GRAPH_KNOWLEDGE_EVIDENCE_POLICY_LEGACY"));
+        assertFalse(result.valid());
+        assertTrue(hasError(result, "GRAPH_KNOWLEDGE_EVIDENCE_POLICY_INVALID"));
+        workflow.setGraphSpecJson(workflow.getGraphSpecJson().replace("\"searchMode\"", "\"evidencePolicy\":\"OPTIONAL\",\"searchMode\""));
+        var optional = service.validate(workflow);
+        assertTrue(optional.valid(), () -> optional.errors().toString());
     }
 
     @Test
@@ -1042,7 +1315,6 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         RuntimeWorkflowReleaseValidationResult result = service.validate(workflow);
 
         assertTrue(result.valid(), () -> result.errors().toString());
-        assertFalse(hasWarning(result, "GRAPH_KNOWLEDGE_EVIDENCE_POLICY_LEGACY"));
     }
 
     @Test
@@ -1059,7 +1331,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                       "evidencePolicy":"REQUIRED"
                     }},
                     {"id":"evidence","type":"ANSWER","config":{"template":"found"}},
-                    {"id":"unsafe_llm","type":"LLM","config":{"modelInstanceId":"model-1","prompt":"guess"}}
+                    {"id":"unsafe_llm","type":"LLM","config":{"modelInstanceId":"model-1","messages":[{"role":"user","content":"guess"}]}}
                   ],
                   "edges":[
                     {"from":"kb","to":"evidence","condition":"route:evidence"},
@@ -1126,7 +1398,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
         RuntimeWorkflowReleaseValidationService service = service(mock(RuntimeControlCatalogClient.class));
         RuntimeWorkflowDefinitionEntity dup = workflow("""
                 {"entryNodeId":"agg","exitNodeIds":["answer"],"nodes":[
-                  {"id":"agg","type":"VARIABLE_AGGREGATOR","config":{"mode":"object",
+                  {"id":"agg","type":"VARIABLE_AGGREGATOR","config":{"aggregateMode":"object",
                     "items":[{"name":"a","source":"input"},{"name":"a","source":"input"}]}},
                   {"id":"answer","type":"ANSWER","config":{"template":"x"}}
                 ],"edges":[{"from":"agg","to":"answer","condition":"always"}]}
@@ -1153,13 +1425,12 @@ class RuntimeWorkflowReleaseValidationServiceTest {
                   {"id":"answer","type":"ANSWER","config":{"template":"x"}}
                 ],"edges":[{"from":"http","to":"answer","condition":"always"}]}
                 """);
-        assertTrue(hasError(service.validate(workflow), "GRAPH_FALLBACK_SELF")
-                || hasError(service.validate(workflow), "GRAPH_ERROR_FALLBACK_SELF"));
+        assertTrue(hasError(service.validate(workflow), "GRAPH_FALLBACK_SELF"));
     }
 
     @Test
     void collectInputMultiSelectWithDeclaredOptionsMatchesTheRuntimeContract() {
-        var result = openInteractionService().validate(multiSelectWorkflow(
+        var result = service(mock(RuntimeControlCatalogClient.class)).validate(multiSelectWorkflow(
                 ",\"options\":[{\"value\":\"a\",\"label\":\"甲\"},{\"value\":\"b\",\"label\":\"乙\"}]"));
         assertTrue(result.valid(), () -> result.errors().toString());
     }
@@ -1167,7 +1438,7 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     @Test
     void collectInputMultiSelectRequiresANonEmptyOptionList() {
         for (String options : List.of("", ",\"options\":[]", ",\"options\":\"a\"")) {
-            var result = openInteractionService().validate(multiSelectWorkflow(options));
+            var result = service(mock(RuntimeControlCatalogClient.class)).validate(multiSelectWorkflow(options));
             assertTrue(hasError(result, "GRAPH_INTERACTION_FIELD_OPTIONS_REQUIRED"),
                     () -> result.errors().toString());
         }
@@ -1191,44 +1462,9 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     private RuntimeWorkflowReleaseValidationService service(RuntimeControlCatalogClient client) {
-        return new RuntimeWorkflowReleaseValidationService(client, new ObjectMapper());
-    }
-
-    private RuntimeWorkflowReleaseValidationService openInteractionService() {
-        RuntimeWorkflowNodeCapabilityRegistry real = new RuntimeWorkflowNodeCapabilityRegistry();
-        RuntimeWorkflowNodeCapabilityRegistry registry = mock(RuntimeWorkflowNodeCapabilityRegistry.class);
-        RuntimeWorkflowNodeCapabilityDescriptor open = new RuntimeWorkflowNodeCapabilityDescriptor(
-                "INTERACTION",
-                "interaction",
-                "interaction",
-                "CONTROL",
-                false,
-                WorkflowNodeMaturity.BETA,
-                true,
-                true,
-                true,
-                true,
-                List.of(
-                        "COLLECT_INPUT",
-                        "PRESENT_OUTPUT",
-                        "USER_CHOICE",
-                        "CONFIRM_ACTION",
-                        "REVIEW_EDIT",
-                        "CUSTOM"),
-                null);
-        when(registry.isPublishable(
-                org.mockito.ArgumentMatchers.anyString(),
-                org.mockito.ArgumentMatchers.anyMap())).thenReturn(true);
-        when(registry.find(org.mockito.ArgumentMatchers.any())).thenAnswer(invocation -> {
-            Object arg = invocation.getArgument(0);
-            String type = arg == null ? "" : String.valueOf(arg);
-            if ("INTERACTION".equalsIgnoreCase(type.trim())) {
-                return java.util.Optional.of(open);
-            }
-            return real.find(type);
-        });
-        return new RuntimeWorkflowReleaseValidationService(
-                mock(RuntimeControlCatalogClient.class), new ObjectMapper(), registry);
+        return new RuntimeWorkflowReleaseValidationService(client, new ObjectMapper(),
+                new com.enterprise.ai.runtime.workflow.node.RuntimeWorkflowNodeCapabilityRegistry(),
+                org.mockito.Mockito.mock(com.enterprise.ai.runtime.workflow.RuntimeWorkflowResourceBindingService.class));
     }
 
     private boolean hasError(RuntimeWorkflowReleaseValidationResult result, String code) {
@@ -1266,7 +1502,9 @@ class RuntimeWorkflowReleaseValidationServiceTest {
     }
 
     private RuntimeControlCatalogClient.PageActionCatalogEntry activePageAction() {
-        return new RuntimeControlCatalogClient.PageActionCatalogEntry("demo", "orders", "open", "ACTIVE");
+        return new RuntimeControlCatalogClient.PageActionCatalogEntry(
+                        1L, "demo", "orders", "open", null, null, "READ", false, null,
+                        Map.of(), Map.of(), Map.of(), List.of(), null, Map.of(), "ACTIVE");
     }
 
     private RuntimeControlCatalogClient.PageActionCatalogEntry pageAction(

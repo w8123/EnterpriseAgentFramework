@@ -1,6 +1,7 @@
 package com.enterprise.ai.control.internal;
 
 import com.enterprise.ai.control.client.capability.CapabilityProjectOnboardingClient;
+import com.enterprise.ai.control.identity.ResourceAccessService;
 import com.enterprise.ai.control.internalauth.ControlInternalServiceAuthVerifier;
 import com.enterprise.ai.control.prompt.ControlPromptRegistryService;
 import com.enterprise.ai.control.prompt.ControlPromptRegistryService.PromptVersionView;
@@ -12,6 +13,7 @@ import feign.FeignException;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -27,18 +29,15 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
-/**
- * Runtime-facing internal boundary for resolving project-scoped static prompt snippets.
- * Runtime sends only the trusted owning projectId and prompt references; Control resolves
- * the canonical projectCode from Capability and fetches same-project templates without
- * leaking sensitive details on rejection.
- */
+/** Signed Runtime requests resolve static snippets by project scope or by registered app and template ID. */
 @RestController
 @RequiredArgsConstructor
 @Slf4j
@@ -57,6 +56,12 @@ public class InternalPromptReferenceController {
     private final CapabilityProjectOnboardingClient capabilityProjectClient;
     private final ControlPromptRegistryService promptRegistryService;
     private final ObjectMapper objectMapper;
+    private ResourceAccessService resources;
+
+    @Autowired
+    void setResources(ResourceAccessService resources) {
+        this.resources = resources;
+    }
 
     @PostMapping(value = "/resolve", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<List<ResolvedPromptSnippet>> resolve(
@@ -66,11 +71,15 @@ public class InternalPromptReferenceController {
         authVerifier.requireRuntime(request, rawBody);
 
         ParsedResolveRequest parsed = parseAndValidateRequest(rawBody);
-        String projectCode = resolveProjectCode(parsed.projectId());
+        String projectCode = parsed.projectId() == null ? null : resolveProjectCode(parsed.projectId());
 
         List<ResolvedPromptSnippet> resolved = new ArrayList<>(parsed.references().size());
         long totalChars = 0L;
         for (PromptReference reference : parsed.references()) {
+            if (reference.templateId() != null && (resources == null || !resources.allowsUse(
+                    parsed.appKind(), parsed.appId(), "PROMPT", reference.templateId().toString()))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Prompt use denied");
+            }
             PromptVersionView view = fetchPrompt(projectCode, reference);
             verifyPromptOwnershipAndVersion(projectCode, reference, view);
             String snippet = extractAndValidateStaticSnippet(view);
@@ -78,7 +87,7 @@ public class InternalPromptReferenceController {
             if (totalChars > MAX_TOTAL_CHARS) {
                 throw badRequest("Resolved prompt content exceeds total character limit");
             }
-            resolved.add(new ResolvedPromptSnippet(view.promptKey(), view.version(), snippet));
+            resolved.add(new ResolvedPromptSnippet(reference.key(), view.version(), snippet));
         }
 
         return ResponseEntity.ok()
@@ -103,21 +112,24 @@ public class InternalPromptReferenceController {
             throw badRequest("Prompt resolution request is invalid");
         }
 
-        Iterator<String> rootFields = root.fieldNames();
-        while (rootFields.hasNext()) {
-            String field = rootFields.next();
-            if (!"projectId".equals(field) && !"references".equals(field)) {
+        boolean independent = root.has("appKind") || root.has("appId");
+        Long projectId = null;
+        String kind = null;
+        String appId = null;
+        if (independent) {
+            kind = root.path("appKind").textValue();
+            appId = root.path("appId").textValue();
+            if (root.size() != 3 || !("AGENT".equals(kind) || "WORKFLOW".equals(kind))
+                    || !StringUtils.hasText(appId) || !appId.equals(appId.trim())) {
                 throw badRequest("Prompt resolution request is invalid");
             }
-        }
-
-        JsonNode projectIdNode = root.get("projectId");
-        if (projectIdNode == null || !projectIdNode.isIntegralNumber() || !projectIdNode.canConvertToLong()) {
-            throw badRequest("Prompt resolution request is invalid");
-        }
-        long projectId = projectIdNode.longValue();
-        if (projectId <= 0L) {
-            throw badRequest("Prompt resolution request is invalid");
+        } else {
+            JsonNode projectIdNode = root.path("projectId");
+            if (root.size() != 2 || !projectIdNode.isIntegralNumber() || !projectIdNode.canConvertToLong()
+                    || projectIdNode.longValue() <= 0L) {
+                throw badRequest("Prompt resolution request is invalid");
+            }
+            projectId = projectIdNode.longValue();
         }
 
         JsonNode referencesNode = root.get("references");
@@ -130,20 +142,26 @@ public class InternalPromptReferenceController {
         }
 
         List<PromptReference> references = new ArrayList<>(size);
+        Set<String> aliases = new HashSet<>();
         for (JsonNode item : referencesNode) {
-            references.add(parseReference(item));
+            PromptReference reference = parseReference(item, independent);
+            if (independent && !aliases.add(reference.key())) {
+                throw badRequest("Duplicate independent prompt alias");
+            }
+            references.add(reference);
         }
-        return new ParsedResolveRequest(projectId, List.copyOf(references));
+        return new ParsedResolveRequest(projectId, kind, appId, List.copyOf(references));
     }
 
-    private static PromptReference parseReference(JsonNode item) {
+    private static PromptReference parseReference(JsonNode item, boolean independent) {
         if (item == null || !item.isObject()) {
             throw badRequest("Prompt resolution request is invalid");
         }
         Iterator<String> itemFields = item.fieldNames();
         while (itemFields.hasNext()) {
             String field = itemFields.next();
-            if (!"key".equals(field) && !"version".equals(field)) {
+            if (!"key".equals(field) && !"version".equals(field)
+                    && !(independent && ("templateId".equals(field) || "label".equals(field)))) {
                 throw badRequest("Prompt resolution request is invalid");
             }
         }
@@ -170,7 +188,17 @@ public class InternalPromptReferenceController {
             }
             version = parsedVersion;
         }
-        return new PromptReference(key, version);
+        Long templateId = null;
+        if (independent) {
+            JsonNode id = item.path("templateId");
+            if (!id.isIntegralNumber() || !id.canConvertToLong() || id.longValue() <= 0
+                    || (version == null && !PRODUCTION_LABEL.equals(item.path("label").textValue()))
+                    || (version != null && item.has("label"))) {
+                throw badRequest("Prompt resolution request is invalid");
+            }
+            templateId = id.longValue();
+        }
+        return new PromptReference(key, version, templateId);
     }
 
     private String resolveProjectCode(long projectId) {
@@ -204,7 +232,6 @@ public class InternalPromptReferenceController {
         if (project == null || project.isEmpty()) {
             throw notFound("Prompt project not found");
         }
-        verifyReturnedProjectId(project.get("id"), projectId);
         verifyReturnedProjectId(project.get("projectId"), projectId);
 
         Object rawCode = project.get("projectCode");
@@ -219,9 +246,6 @@ public class InternalPromptReferenceController {
     }
 
     private static void verifyReturnedProjectId(Object candidate, long expectedProjectId) {
-        if (candidate == null) {
-            return;
-        }
         long actual;
         if (candidate instanceof Integer || candidate instanceof Long
                 || candidate instanceof Short || candidate instanceof Byte) {
@@ -230,16 +254,6 @@ public class InternalPromptReferenceController {
             try {
                 actual = bigInteger.longValueExact();
             } catch (ArithmeticException ex) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Prompt project lookup unavailable");
-            }
-        } else if (candidate instanceof String text) {
-            String trimmed = text.trim();
-            if (trimmed.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Prompt project lookup unavailable");
-            }
-            try {
-                actual = Long.parseLong(trimmed);
-            } catch (NumberFormatException ex) {
                 throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Prompt project lookup unavailable");
             }
         } else {
@@ -252,6 +266,14 @@ public class InternalPromptReferenceController {
 
     private PromptVersionView fetchPrompt(String projectCode, PromptReference reference) {
         try {
+            if (reference.templateId() != null) {
+                var result = promptRegistryService.getIndependent(reference.templateId(), reference.version(),
+                        reference.version() == null ? PRODUCTION_LABEL : null);
+                if (result.templateId() != reference.templateId()) {
+                    throw badRequest("Prompt ownership mismatch");
+                }
+                return result.view();
+            }
             if (reference.version() != null) {
                 return promptRegistryService.getPrompt(projectCode, reference.key(), reference.version(), null);
             }
@@ -278,7 +300,8 @@ public class InternalPromptReferenceController {
         if (view == null) {
             throw notFound("Prompt reference not found");
         }
-        if (!projectCode.equals(view.projectCode()) || !reference.key().equals(view.promptKey())) {
+        if (!Objects.equals(projectCode, view.projectCode())
+                || (reference.templateId() == null && !reference.key().equals(view.promptKey()))) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Prompt ownership mismatch");
         }
         if (view.version() <= 0) {
@@ -325,10 +348,10 @@ public class InternalPromptReferenceController {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, message);
     }
 
-    private record ParsedResolveRequest(long projectId, List<PromptReference> references) {
+    private record ParsedResolveRequest(Long projectId, String appKind, String appId, List<PromptReference> references) {
     }
 
-    private record PromptReference(String key, Integer version) {
+    private record PromptReference(String key, Integer version, Long templateId) {
     }
 
     public record ResolvedPromptSnippet(String key, int version, String content) {

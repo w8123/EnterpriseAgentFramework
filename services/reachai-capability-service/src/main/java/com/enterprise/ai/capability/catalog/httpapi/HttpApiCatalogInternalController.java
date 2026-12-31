@@ -3,7 +3,7 @@ package com.enterprise.ai.capability.catalog.httpapi;
 import com.enterprise.ai.capability.internalauth.CapabilityVerifiedInternalServiceAuth;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
 import com.enterprise.ai.common.capability.HttpApiFirstCallPolicy;
-import com.enterprise.ai.common.capability.HttpApiConsolePolicy;
+import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.enterprise.ai.common.internalauth.InternalServiceAuthHeaders;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -25,11 +25,6 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class HttpApiCatalogInternalController {
     private final HttpApiCatalogService catalog;
-    private final com.enterprise.ai.capability.catalog.enrichment.CatalogGroupSelection groups;
-
-    public ResponseEntity<?> list(long projectId, String environment, String keyword, String method, String sourceStatus, int current, int size, Long groupId) {
-        return list(projectId, environment, keyword, method, sourceStatus, current, size, groupId, false);
-    }
 
     @GetMapping
     public ResponseEntity<?> list(@RequestParam long projectId,
@@ -39,13 +34,15 @@ public class HttpApiCatalogInternalController {
                                   @RequestParam(required = false) String sourceStatus,
                                   @RequestParam(defaultValue = "1") int current,
                                   @RequestParam(defaultValue = "20") int size,
-                                  @RequestParam(required = false) Long groupId,
-                                  @RequestParam(defaultValue = "false") boolean ungrouped) {
+                                  @RequestParam Map<String, String> query) {
+        if (query.containsKey("groupId") || query.containsKey("ungrouped")) {
+            return ResponseEntity.badRequest().body(error("HTTP_API_QUERY_INVALID", "不支持该筛选条件"));
+        }
         try {
-            if (ungrouped && (groupId != null || projectId <= 0)) throw new IllegalArgumentException("未分类筛选条件无效");
-            return ResponseEntity.ok(catalog.listFiltered(projectId, environment, keyword, method, sourceStatus,
-                    current, size, groups.filter(projectId, groupId, ungrouped)));
-        } catch (IllegalArgumentException invalid) { return ResponseEntity.badRequest().body(error("CATALOG_GROUP_INVALID", invalid.getMessage())); }
+            return ResponseEntity.ok(catalog.list(projectId, environment, keyword, method, sourceStatus, current, size));
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body(error("HTTP_API_QUERY_INVALID", invalid.getMessage()));
+        }
     }
 
     @GetMapping("/{id}")
@@ -82,6 +79,89 @@ public class HttpApiCatalogInternalController {
         }
     }
 
+    @PostMapping("/batch-accept")
+    public ResponseEntity<?> batchAccept(HttpServletRequest request,
+                                         @RequestBody(required = false) Map<String, Object> body) {
+        CapabilityVerifiedInternalServiceAuth actor = verified(request);
+        if (actor == null || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(actor.caller())
+                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(actor.identitySource())) {
+            return ResponseEntity.status(401).build();
+        }
+        if (body == null || !(body.get("projectId") instanceof Number projectNumber) || projectNumber.longValue() <= 0) {
+            return ResponseEntity.badRequest().body(error("HTTP_API_BATCH_ACCEPT_INVALID", "批量接纳请求缺少有效项目编号"));
+        }
+        try {
+            java.util.List<Long> apiIds = null;
+            if (body.containsKey("apiIds")) {
+                if (!(body.get("apiIds") instanceof java.util.List<?> rawIds)) {
+                    throw new IllegalArgumentException("invalid apiIds");
+                }
+                apiIds = new java.util.ArrayList<>(rawIds.size());
+                for (Object item : rawIds) {
+                    if (!(item instanceof Number num) || num.longValue() <= 0 || num.doubleValue() != num.longValue()) {
+                        throw new IllegalArgumentException("invalid apiId");
+                    }
+                    apiIds.add(num.longValue());
+                }
+            }
+            Boolean readOnlyOnly = null;
+            if (body.get("readOnlyOnly") != null) {
+                if (!(body.get("readOnlyOnly") instanceof Boolean flag)) {
+                    throw new IllegalArgumentException("invalid readOnlyOnly");
+                }
+                readOnlyOnly = flag;
+            }
+            Integer limit = null;
+            if (body.get("limit") != null) {
+                if (!(body.get("limit") instanceof Number lim) || lim.intValue() <= 0) {
+                    throw new IllegalArgumentException("invalid limit");
+                }
+                limit = lim.intValue();
+            }
+            var spec = new HttpApiCatalogService.BatchAcceptRequest(
+                    body.get("environment") instanceof String env ? env : null,
+                    body.get("method") instanceof String method ? method : null,
+                    body.get("keyword") instanceof String kw ? kw : null,
+                    apiIds, readOnlyOnly, limit);
+            var result = catalog.batchAccept(projectNumber.longValue(), spec, actor.identityUserId());
+            return result == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(result);
+        } catch (HttpApiCatalogService.Conflict conflict) {
+            return ResponseEntity.status(409).body(error(conflict.code(), conflict.getMessage()));
+        } catch (IllegalArgumentException invalid) {
+            return ResponseEntity.badRequest().body(error("HTTP_API_BATCH_ACCEPT_INVALID", "批量接纳请求参数无效"));
+        }
+    }
+
+    @PostMapping("/mcp-contract")
+    public ResponseEntity<?> mcpContract(HttpServletRequest request,
+                                         @RequestBody(required = false) Map<String, Object> body) {
+        CapabilityVerifiedInternalServiceAuth caller = verified(request);
+        if (caller == null || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(caller.caller())
+                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_PLATFORM_SESSION.equals(caller.identitySource())) {
+            return ResponseEntity.status(401).build();
+        }
+        if (body == null || !(body.get("qualifiedName") instanceof String qualifiedName) || qualifiedName.isBlank()) {
+            return ResponseEntity.badRequest().body(error("HTTP_API_QUALIFIED_NAME_REQUIRED", "qualifiedName 必填"));
+        }
+        HttpApiConsoleContracts.McpContractView contract = catalog.mcpContract(qualifiedName);
+        return contract == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(contract);
+    }
+
+    @PostMapping("/execution-context")
+    public ResponseEntity<?> executionContextByName(HttpServletRequest request,
+                                                    @RequestBody(required = false) Map<String, Object> body) {
+        CapabilityVerifiedInternalServiceAuth caller = verified(request);
+        if (caller == null || !InternalServiceAuthHeaders.CALLER_RUNTIME.equals(caller.caller())
+                || !InternalServiceAuthHeaders.IDENTITY_SOURCE_RUNTIME_TENANT_TRUSTED.equals(caller.identitySource())
+                || !StringUtils.hasText(caller.identityTenantId()) || body == null
+                || !(body.get("qualifiedName") instanceof String qualifiedName) || qualifiedName.isBlank()) {
+            return ResponseEntity.status(401).build();
+        }
+        HttpApiConsoleContracts.McpExecutionContext context = catalog.mcpExecutionContext(
+                qualifiedName, caller.identityTenantId());
+        return context == null ? ResponseEntity.notFound().build() : ResponseEntity.ok(context);
+    }
+
     @PostMapping("/{id}/execution-context")
     public ResponseEntity<?> executionContext(HttpServletRequest request, @PathVariable long id,
                                               @RequestBody(required = false) Map<String, Object> body) {
@@ -97,7 +177,7 @@ public class HttpApiCatalogInternalController {
         HttpApiCatalogService.ApiSummary summary = detail.summary();
         if (!summary.projectCode().equals(caller.identityTenantId())) return ResponseEntity.status(403).build();
         String unsupported = HttpApiFirstCallPolicy.unsupportedReason(detail.acceptedContract());
-        String consoleUnsupported = HttpApiConsolePolicy.unsupportedReason(detail.acceptedContract());
+        String consoleUnsupported = HttpApiRequestPolicy.unsupportedReason(detail.acceptedContract());
         return ResponseEntity.ok(new HttpApiConsoleContracts.ExecutionContext(
                 HttpApiConsoleContracts.VERSION, id, summary.qualifiedName(), summary.projectId(),
                 summary.projectCode(), summary.environment(), summary.httpMethod(), summary.routeTemplate(),

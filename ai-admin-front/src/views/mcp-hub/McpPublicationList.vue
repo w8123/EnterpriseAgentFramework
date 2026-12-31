@@ -177,7 +177,7 @@ function openDetail(row: McpPublication, connect = false) {
     : `/mcp-hub/publications/${row.id}`)
 }
 
-const canTeleportActions = ref(false)
+const canTeleportActions = ref<boolean>()
 
 function checkTeleportTarget() {
   canTeleportActions.value = typeof document !== 'undefined' && Boolean(document.getElementById('mcp-hub-actions'))
@@ -191,18 +191,13 @@ onMounted(() => {
 
 <template>
   <section class="publication-page mcp-list-page">
-    <Teleport v-if="canTeleportActions" to="#mcp-hub-actions">
+    <Teleport v-if="canTeleportActions !== undefined" :disabled="!canTeleportActions" to="#mcp-hub-actions">
       <div class="publication-actions">
         <LiquidGlassButton source="wallpaper" link :icon="QuestionFilled" aria-label="MCP 开放使用说明" title="使用说明" @click="$emit('help')" />
         <LiquidGlassButton v-if="canManage" source="wallpaper" type="primary" :icon="Plus" @click="openCreate">新建 MCP 服务</LiquidGlassButton>
         <AiHandoffButton v-if="canManage" scenario="mcp-publication" />
       </div>
     </Teleport>
-    <div v-else class="publication-actions">
-      <LiquidGlassButton source="wallpaper" link :icon="QuestionFilled" aria-label="MCP 开放使用说明" title="使用说明" @click="$emit('help')" />
-      <LiquidGlassButton v-if="canManage" source="wallpaper" type="primary" :icon="Plus" @click="openCreate">新建 MCP 服务</LiquidGlassButton>
-      <AiHandoffButton v-if="canManage" scenario="mcp-publication" />
-    </div>
 
     <LiquidGlassTable
       class="workbench-list-surface"
@@ -222,7 +217,7 @@ onMounted(() => {
         <LiquidGlassEmptyState v-else-if="hasFilters" compact title="没有匹配的服务">
           <LiquidGlassButton link type="primary" @click="resetFilters">清除筛选</LiquidGlassButton>
         </LiquidGlassEmptyState>
-        <LiquidGlassEmptyState v-else compact title="还没有 MCP 服务" :description="canManage ? '选择业务方法或 Workflow，发布后配置接入。' : '管理员发布的服务会显示在这里。'">
+        <LiquidGlassEmptyState v-else compact title="还没有 MCP 服务" :description="canManage ? '选择业务方法、已接纳的 HTTP API 或已发布的 Workflow，发布后配置接入。' : '管理员发布的服务会显示在这里。'">
           <LiquidGlassButton v-if="canManage" type="primary" :icon="Plus" @click="openCreate">新建 MCP 服务</LiquidGlassButton>
         </LiquidGlassEmptyState>
       </template>
@@ -358,11 +353,6 @@ onMounted(() => {
 }
 
 @media (max-width: 760px) {
-  .section-intro {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .workbench-list-surface :deep(.filter-bar__fields > .liquid-glass-control.state-filter) {
     max-width: none;
   }

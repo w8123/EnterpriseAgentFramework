@@ -12,7 +12,7 @@ import java.util.Map;
 public class RuntimeSdkAgentRegistrationController {
     private final RuntimeSdkAgentRegistrationService registration;
 
-    @PostMapping("/api/registry/projects/{projectCode}/agents/sync")
+    @PostMapping("/internal/runtime/registry/projects/{projectCode}/agents/sync")
     public ResponseEntity<?> sync(@PathVariable String projectCode,
                                   @RequestBody RuntimeSdkAgentRegistrationService.Batch batch) {
         try { return ResponseEntity.ok(Map.of("items", registration.sync(projectCode, batch))); }

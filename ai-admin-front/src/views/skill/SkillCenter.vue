@@ -13,22 +13,22 @@
       >
         <template #actions>
           <AiHandoffButton v-if="canImportSkills || canImportSharedOrPublic" scenario="skill-manage" />
-          <LiquidGlassButton source="wallpaper" :icon="Compass" @click="router.push('/skill-market')">
-            Skill 市场
+          <LiquidGlassButton source="wallpaper" :icon="Compass" @click="openImportDialog('market')">
+            精选市场
           </LiquidGlassButton>
           <LiquidGlassButton
             v-if="canImportSkills"
             source="wallpaper"
             :icon="Upload"
-            @click="importVisible = true"
+            @click="openImportDialog('zip')"
           >
             导入 ZIP / GitHub
           </LiquidGlassButton>
           <LiquidGlassButton
-            v-if="canImportSkills"
+            v-if="canCaptureFromCalls"
             source="wallpaper"
             :icon="MagicStick"
-            @click="router.push('/mcp-hub/call-logs')"
+            @click="navigateToCallCapture"
           >
             从调用沉淀
           </LiquidGlassButton>
@@ -86,7 +86,7 @@
         >
           <PageProjectScopeSelect
             v-if="pageProjectScope?.isActive?.value"
-            class="skill-filter-control is-project-scope"
+            all-label="全部可见" class="skill-filter-control is-project-scope"
           />
           <LiquidGlassInput
             v-model="search"
@@ -176,9 +176,9 @@
             <span class="skill-row-desc">{{ row.description || '尚未填写简介' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="范围" width="150">
+        <el-table-column label="范围" width="160">
           <template #default="{ row }">
-            <span class="skill-row-scope">{{ skillScopeLabel(row) }}</span>
+            <span class="skill-row-scope">{{ displaySkillScopeLabel(row) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="版本" width="130">
@@ -219,7 +219,8 @@
           description="可以直接在线新建 Skill、上传 ZIP、从 GitHub 仓库检查引入，或从成功调用记录沉淀。"
         >
           <LiquidGlassButton v-if="hasActiveFilters" @click="resetFilters">清空筛选</LiquidGlassButton>
-          <LiquidGlassButton v-if="canImportSkills" @click="importVisible = true">导入 ZIP / GitHub</LiquidGlassButton>
+          <LiquidGlassButton @click="openImportDialog('market')">精选市场</LiquidGlassButton>
+          <LiquidGlassButton v-if="canImportSkills" @click="openImportDialog('zip')">导入 ZIP / GitHub</LiquidGlassButton>
           <LiquidGlassButton v-if="canImportSkills" type="primary" :icon="Plus" @click="createVisible = true">
             新建 Skill
           </LiquidGlassButton>
@@ -229,6 +230,7 @@
     </LiquidGlassTable>
 
     <SkillCreateDialog
+      :can-create-independent="canCreateIndependent(platformSessionUser, 'skill:import')"
       v-model="createVisible"
       :scan-projects="scanProjects"
       :default-project-code="activeProjectCode"
@@ -237,10 +239,12 @@
     />
 
     <SkillImportDialog
+      :can-create-independent="canCreateIndependent(platformSessionUser, 'skill:import')"
       v-model="importVisible"
       :scan-projects="scanProjects"
       :skill-access="skillAccess"
       :default-project-code="activeProjectCode"
+      :initial-tab="importInitialTab"
       @imported="handleImported"
     />
   </LiquidGlassPage>
@@ -273,14 +277,24 @@ import {
 import { getScanProjects } from '@/api/scanProject'
 import type { AgentSkillImportResult, AgentSkillSummary } from '@/types/skill'
 import type { ScanProject } from '@/types/scanProject'
-import { skillScopeLabel, skillStatusLabel, skillStatusTone } from '@/utils/skillLabels'
+import { skillStatusLabel, skillStatusTone } from '@/utils/skillLabels'
+import { usePlatformCan } from '@/auth/usePlatformCan'
+import {
+  hasPlatformResourcePermission,
+  PLATFORM_PERMISSION_ALL,
+  PLATFORM_PERMISSION_MCP_HUB_READ,
+  PLATFORM_PERMISSION_RUNOPS_READ,
+} from '@/auth/platformAccess'
+import { platformSessionUser } from '@/auth/platformSession'
+import { canCreateIndependent } from '@/auth/independentResources'
 import SkillCatalogCard from './components/SkillCatalogCard.vue'
 import SkillCreateDialog from './components/SkillCreateDialog.vue'
-import SkillImportDialog from './components/SkillImportDialog.vue'
+import SkillImportDialog, { type SkillImportTab } from './components/SkillImportDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
 const pageProjectScope = usePageProjectScope()
+const { can } = usePlatformCan()
 
 const loading = ref(false)
 const loadError = ref<string | null>(null)
@@ -306,6 +320,12 @@ const currentPage = ref(1)
 const pageSize = ref(9)
 const createVisible = ref(false)
 const importVisible = ref(false)
+const importInitialTab = ref<SkillImportTab>('zip')
+
+function openImportDialog(tab: SkillImportTab) {
+  importInitialTab.value = tab
+  importVisible.value = true
+}
 
 const activeProjectCode = computed(() => pageProjectScope?.requestParams.value?.projectCode || null)
 const activeProjectName = computed(() => {
@@ -321,6 +341,38 @@ const headerDescription = computed(() => activeProjectCode.value
 const canImportSkills = computed(() => skillAccess.value.canImport)
 const canImportSharedOrPublic = computed(() => skillAccess.value.canImportSharedOrPublic)
 
+const canReadMcpHub = computed(() => can(PLATFORM_PERMISSION_MCP_HUB_READ))
+const canReadRunOps = computed(() => {
+  if (can(PLATFORM_PERMISSION_RUNOPS_READ)) return true
+  const grants = platformSessionUser.value?.permissionGrants
+  if (activeProjectCode.value) {
+    return hasPlatformResourcePermission(grants, PLATFORM_PERMISSION_RUNOPS_READ, 'PROJECT', null, activeProjectCode.value)
+  }
+  return (grants ?? []).some(
+    g => g.permissionCode === PLATFORM_PERMISSION_ALL || g.permissionCode === PLATFORM_PERMISSION_RUNOPS_READ,
+  )
+})
+const canCaptureFromCalls = computed(() => canImportSkills.value && (canReadMcpHub.value || canReadRunOps.value))
+
+function navigateToCallCapture() {
+  if (canReadMcpHub.value) {
+    void router.push('/mcp-hub/call-logs')
+  } else if (canReadRunOps.value) {
+    void router.push('/runops')
+  }
+}
+
+function displaySkillScopeLabel(skill: AgentSkillSummary): string {
+  if (skill.visibility === 'PROJECT') {
+    return skill.projectCode ? `项目内 · ${skill.projectCode}` : '项目内'
+  }
+  if (skill.visibility === 'INDEPENDENT') return '独立授权'
+  if (skill.visibility === 'PRIVATE') return '私有（仅自己）'
+  if (skill.visibility === 'PUBLIC') return '全平台公开'
+  if (skill.visibility === 'SHARED') return '全平台共享'
+  return skill.visibility
+}
+
 const inScopeSkills = computed(() => {
   if (!activeProjectCode.value) return allSkills.value
   return allSkills.value.filter(skill =>
@@ -333,23 +385,27 @@ const inScopeSkills = computed(() => {
 const scopePills = computed(() => {
   const list = inScopeSkills.value
   const pending = list.filter(item => ['REVIEW_PENDING', 'REJECTED'].includes(item.latestVersionStatus || '')).length
+  const sharedCount = list.filter(i => i.visibility === 'SHARED').length
   if (activeProjectCode.value) {
-    return [
+    const pills = [
       { id: 'ALL', label: '当前可用', count: list.length },
-      { id: 'THIS_PROJECT', label: '本项目专属', count: list.filter(i => i.visibility === 'PROJECT').length },
-      { id: 'SHARED', label: '平台共享', count: list.filter(i => i.visibility === 'SHARED').length },
-      { id: 'PUBLIC', label: '平台公开', count: list.filter(i => i.visibility === 'PUBLIC').length },
-      { id: 'PENDING', label: '待审核', count: pending },
+      { id: 'THIS_PROJECT', label: '项目内', count: list.filter(i => i.visibility === 'PROJECT').length },
+      { id: 'PUBLIC', label: '全平台公开', count: list.filter(i => i.visibility === 'PUBLIC').length },
     ]
+    if (sharedCount > 0) pills.push({ id: 'SHARED', label: '全平台共享', count: sharedCount })
+    pills.push({ id: 'PENDING', label: '待审核', count: pending })
+    return pills
   }
-  return [
+  const pills = [
     { id: 'ALL', label: '全部', count: list.length },
-    { id: 'PROJECT', label: '项目级', count: list.filter(i => i.visibility === 'PROJECT').length },
-    { id: 'SHARED', label: '共享', count: list.filter(i => i.visibility === 'SHARED').length },
-    { id: 'PUBLIC', label: '公开', count: list.filter(i => i.visibility === 'PUBLIC').length },
-    { id: 'PRIVATE', label: '私有', count: list.filter(i => i.visibility === 'PRIVATE').length },
-    { id: 'PENDING', label: '待审核', count: pending },
+    { id: 'INDEPENDENT', label: '独立授权', count: list.filter(i => i.visibility === 'INDEPENDENT').length },
+    { id: 'PRIVATE', label: '私有（仅自己）', count: list.filter(i => i.visibility === 'PRIVATE').length },
+    { id: 'PROJECT', label: '项目内', count: list.filter(i => i.visibility === 'PROJECT').length },
+    { id: 'PUBLIC', label: '全平台公开', count: list.filter(i => i.visibility === 'PUBLIC').length },
   ]
+  if (sharedCount > 0) pills.push({ id: 'SHARED', label: '全平台共享', count: sharedCount })
+  pills.push({ id: 'PENDING', label: '待审核', count: pending })
+  return pills
 })
 
 const filteredSkills = computed(() => {
@@ -361,7 +417,7 @@ const filteredSkills = computed(() => {
     if (scopeFilter.value === 'PENDING' && !['REVIEW_PENDING', 'REJECTED'].includes(skill.latestVersionStatus || '')) {
       return false
     }
-    if (['PROJECT', 'SHARED', 'PUBLIC', 'PRIVATE'].includes(scopeFilter.value) && skill.visibility !== scopeFilter.value) {
+    if (['PROJECT', 'SHARED', 'PUBLIC', 'PRIVATE', 'INDEPENDENT'].includes(scopeFilter.value) && skill.visibility !== scopeFilter.value) {
       return false
     }
     if (!keyword) return true
@@ -484,19 +540,17 @@ function handleImported(payload: { skillId: number; versionId?: number | null })
   })
 }
 
-async function redirectLegacyQueryIfNeeded() {
-  const skillId = Number(route.query.skillId)
-  if (!Number.isInteger(skillId) || skillId <= 0) return
-  const versionId = Number(route.query.versionId)
-  await router.replace({
-    name: 'SkillDetail',
-    params: { skillId: String(skillId) },
-    query: Number.isInteger(versionId) && versionId > 0 ? { versionId: String(versionId) } : undefined,
-  })
-}
+watch(() => route.query.source, async source => {
+  if (source !== 'market') return
+  await nextTick()
+  if (route.query.source !== 'market') return
+  openImportDialog('market')
+  const query = { ...route.query }
+  delete query.source
+  await router.replace({ query, hash: route.hash })
+}, { immediate: true })
 
 onMounted(async () => {
-  await redirectLegacyQueryIfNeeded()
   await Promise.all([loadSkills(), loadProjects(), loadSkillAccess()])
 })
 

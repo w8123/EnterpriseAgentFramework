@@ -14,15 +14,17 @@ public interface PersonalMemoryGroupMapper extends BaseMapper<PersonalMemoryGrou
     @Select("SELECT * FROM control_personal_memory_group WHERE id = #{id} FOR UPDATE")
     PersonalMemoryGroupEntity selectByIdForUpdate(@Param("id") Long id);
 
-    /** Memory counts per group for one owner; rows with a null group are not yet filed. */
+    /** Distribution by stored group for one owner. Reading these counts never reassigns a memory. */
     @Select("""
-            SELECT scope_key AS scopeKey, group_id AS groupId, COUNT(*) AS total
+            SELECT scope_key AS scopeKey, project_code AS projectCode, group_id AS groupId, COUNT(*) AS total
               FROM control_personal_memory
              WHERE tenant_id = #{tenantId}
                AND owner_id = #{ownerId}
                AND owner_domain = #{ownerDomain}
-             GROUP BY scope_key, group_id
+               AND (expires_at IS NULL OR expires_at > #{asOf})
+             GROUP BY scope_key, project_code, group_id
             """)
     List<Map<String, Object>> countByGroup(@Param("tenantId") String tenantId, @Param("ownerId") String ownerId,
-                                           @Param("ownerDomain") String ownerDomain);
+                                           @Param("ownerDomain") String ownerDomain,
+                                           @Param("asOf") java.time.LocalDateTime asOf);
 }

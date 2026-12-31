@@ -43,14 +43,12 @@ final class TrustedPageDraftRouter {
         }
         if (control == null || identity == null || identity.source() != WorkflowExecutionIdentity.Source.EMBED_SESSION
                 || !identity.canResolveUserAcl()) return new Assessment(true, Optional.empty());
-        boolean reviewed = true;
         try {
             var candidate = guard.candidate(target).orElse(null);
-            if (candidate == null || !candidate.projectCode().equals(identity.projectCode())) return new Assessment(reviewed, Optional.empty());
+            if (candidate == null || !candidate.projectCode().equals(identity.projectCode())) return new Assessment(true, Optional.empty());
             var approved = control.resolvePageEffect(new RuntimeControlCatalogClient.TrustedPageEffectRequest(
                     candidate.projectCode(), candidate.pageKey(), candidate.actionKey()));
-            if (approved == null) return new Assessment(reviewed, Optional.empty());
-            reviewed = true;
+            if (approved == null) return new Assessment(true, Optional.empty());
             if (!TrustedPageDraftIntent.matches(message, List.of(approved.targetAlias()))) return new Assessment(true, Optional.empty());
             String schema = approved.inputSchema() instanceof String s ? s : mapper.writeValueAsString(approved.inputSchema());
             var declaration = new TrustedPageActionWorkflowGuard.TrustedActionDeclaration(
@@ -64,7 +62,7 @@ final class TrustedPageDraftRouter {
             return new Assessment(true, Optional.of(mapper.convertValue(pin, new TypeReference<Map<String, Object>>() { })));
         } catch (Exception unavailableOrInvalid) {
             // Marked workflows always fail closed when their review cannot be resolved.
-            return new Assessment(reviewed, Optional.empty());
+            return new Assessment(true, Optional.empty());
         }
     }
 }

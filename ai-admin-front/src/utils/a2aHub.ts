@@ -3,9 +3,9 @@ import type { TagProps } from 'element-plus'
 export type A2aTone = TagProps['type']
 
 const labels: Record<string, string> = {
-  INBOUND: '入站',
-  OUTBOUND: '出站',
-  BIDIRECTIONAL: '双向',
+  INBOUND: '对外服务',
+  OUTBOUND: '外部协作',
+  BIDIRECTIONAL: '双向互通',
   DEVELOPMENT: '开发',
   TEST: '测试',
   STAGING: '预发布',

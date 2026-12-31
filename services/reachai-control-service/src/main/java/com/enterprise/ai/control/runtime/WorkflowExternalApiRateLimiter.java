@@ -40,10 +40,6 @@ public class WorkflowExternalApiRateLimiter {
         return new WorkflowExternalApiRateLimiter(0, Clock.systemUTC());
     }
 
-    public Decision tryAcquire(String workflowId) {
-        return tryAcquire(workflowId, null);
-    }
-
     public Decision tryAcquire(String bucketKey, Integer overrideLimitPerMinute) {
         int effectiveLimit = overrideLimitPerMinute != null ? overrideLimitPerMinute : limitPerMinute;
         long now = clock.millis();

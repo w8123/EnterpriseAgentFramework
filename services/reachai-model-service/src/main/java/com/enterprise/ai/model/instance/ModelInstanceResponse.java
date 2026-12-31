@@ -9,7 +9,14 @@ import java.util.Map;
 @Data
 @Builder
 public class ModelInstanceResponse {
+    public record SpeechOptions(java.util.List<String> formats, boolean adjustableSpeed, String defaultVoice) {}
+
+    private SpeechOptions speechOptions;
     private String id;
+    private String capabilityMode;
+    private Map<String,String> capabilitySources;
+    private Map<String,Long> capabilityLimits;
+    private Map<String,Long> capabilityTestTimes;
     private java.util.Set<String> capabilities;
     private java.util.Map<String,String> capabilityTests;
     private String name;

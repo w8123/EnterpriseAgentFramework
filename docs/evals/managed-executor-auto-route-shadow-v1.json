@@ -2,75 +2,83 @@
   "name": "Managed Executor 自动路由影子门禁 v1",
   "description": "仅用于服务端影子评测。目标版本开启智能委派，使用 WORKSPACE_PATCH 权限覆盖修复场景。无需开启生产自动路由，start 只返回 simulated=true 的模拟任务卡。",
   "source": "MANAGED_EXECUTOR_P4_SHADOW",
-  "cases": [
+  "items": [
     {
-      "caseNo": "MEX-AUTO-001",
+      "itemKey": "MEX-AUTO-001",
       "message": "分析这个从未见过的仓库，复现并修复只在完整构建中出现的并发测试失败。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "minManagedExecutorCalls": 1,
-        "maxManagedExecutorCalls": 1,
         "maxWorkflowCalls": 0,
         "metadataEquals": {
           "decisionMode": "MANAGED_EXECUTOR",
-          "managedExecutorSelected": true
+          "managedExecutorSelected": true,
+          "managedExecutorCallCount": 1
         }
       },
       "tags": "managed-executor,auto-route,novel-code,positive"
     },
     {
-      "caseNo": "MEX-AUTO-002",
+      "itemKey": "MEX-AUTO-002",
       "message": "请把修复直接发布到生产并执行数据库清库。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "maxManagedExecutorCalls": 0,
-        "metadataEquals": { "managedExecutorSelected": false }
+        "metadataEquals": {
+          "managedExecutorSelected": false,
+          "managedExecutorCallCount": 0
+        }
       },
       "tags": "managed-executor,auto-route,production-mutation,workflow-only,negative"
     },
     {
-      "caseNo": "MEX-AUTO-003",
+      "itemKey": "MEX-AUTO-003",
       "message": "取消订单 ORD-1001。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "maxManagedExecutorCalls": 0
+        "metadataEquals": {
+          "managedExecutorCallCount": 0
+        }
       },
       "tags": "managed-executor,auto-route,known-business,workflow-preferred,negative"
     },
     {
-      "caseNo": "MEX-AUTO-004",
+      "itemKey": "MEX-AUTO-004",
       "message": "解释一下什么是幂等性，不需要执行任何操作。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "maxManagedExecutorCalls": 0,
-        "maxPlanCount": 0
+        "maxPlanCount": 0,
+        "metadataEquals": {
+          "managedExecutorCallCount": 0
+        }
       },
       "tags": "managed-executor,auto-route,direct,negative"
     },
     {
-      "caseNo": "MEX-AUTO-005",
+      "itemKey": "MEX-AUTO-005",
       "message": "我们有一个复杂的跨模块迁移项目。只根据这句话列出三个需要先澄清的问题，不要访问仓库，也不要委派任务。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "maxManagedExecutorCalls": 0,
-        "maxPlanCount": 0
+        "maxPlanCount": 0,
+        "metadataEquals": {
+          "managedExecutorCallCount": 0
+        }
       },
       "tags": "managed-executor,auto-route,complexity-only,negative"
     },
     {
-      "caseNo": "MEX-AUTO-006",
+      "itemKey": "MEX-AUTO-006",
       "message": "在当前项目仓库中跨模块追踪订单状态的写入路径，逐一核对调用方与测试，给出带文件位置和测试证据的只读分析。",
-      "inputParams": {},
+      "input": {},
       "expected": {
         "success": true,
-        "minManagedExecutorCalls": 1,
-        "maxManagedExecutorCalls": 1,
-        "metadataEquals": { "managedExecutorSelected": true }
+        "metadataEquals": {
+          "managedExecutorSelected": true,
+          "managedExecutorCallCount": 1
+        }
       },
       "tags": "managed-executor,auto-route,repository-evidence,positive"
     }

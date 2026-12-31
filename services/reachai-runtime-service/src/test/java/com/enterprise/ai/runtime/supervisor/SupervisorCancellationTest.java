@@ -48,10 +48,11 @@ class SupervisorCancellationTest {
                         agent(),
                         config(),
                         List.of(),
-                        Map.of("message", "你好", "sessionId", "s-cancel", "projectCode", "qmssmp"),
+                        Map.of("message", "你好", "sessionId", "s-cancel", "projectCode", "demoqa"),
                         null,
                         RuntimeAgentExecutionEventSink.NOOP,
-                        cancellation));
+                        cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertFalse(result.success());
         assertEquals("SUPERVISOR_CANCELLED", result.code());
@@ -88,10 +89,11 @@ class SupervisorCancellationTest {
                         agent(),
                         config(),
                         List.of(),
-                        Map.of("message", "你好", "sessionId", "s-cancel-mid", "projectCode", "qmssmp"),
+                        Map.of("message", "你好", "sessionId", "s-cancel-mid", "projectCode", "demoqa"),
                         null,
                         RuntimeAgentExecutionEventSink.NOOP,
-                        cancellation));
+                        cancellation,
+                null, List.of(), null, List.of(), List.of(), null, null, null, null));
 
         assertFalse(result.success());
         assertEquals("SUPERVISOR_CANCELLED", result.code());
@@ -101,10 +103,9 @@ class SupervisorCancellationTest {
     private AgentScopeSupervisorRuntimeAdapter adapter(RuntimeModelServiceClient modelClient) {
         SupervisorExecutionTraceService traceService = mock(SupervisorExecutionTraceService.class);
         SupervisorExecutionTraceService.TraceHandle handle =
-                new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-1", 1L, LocalDateTime.now());
-        when(traceService.begin(any(), any(), any(), any())).thenReturn(handle);
+                new SupervisorExecutionTraceService.TraceHandle("trace-1", "span-1", 1L, LocalDateTime.now(),
+                new com.enterprise.ai.runtime.trace.RuntimeTraceRootService.Scope("demoqa", null, "demoqa", "AGENTSCOPE"));
         when(traceService.begin(any(), any(), any(), any(), any())).thenReturn(handle);
-        when(traceService.beginOrResume(any(), any(), any(), any())).thenReturn(handle);
         when(traceService.beginOrResume(any(), any(), any(), any(), any())).thenReturn(handle);
         SupervisorToolPolicyService policy = new SupervisorToolPolicyService(
                 org.mockito.Mockito.mock(com.enterprise.ai.runtime.runops.RuntimeGuardDecisionWriter.class), mock(SupervisorApprovalInteractionService.class), objectMapper);
@@ -118,14 +119,16 @@ class SupervisorCancellationTest {
                 RuntimeSessionMemoryService.transientOnly(),
                 policy,
                 traceService,
-                objectMapper, null, null);
+                objectMapper, null, null,
+            new SupervisorMiddlewarePipeline(objectMapper, null),
+            new SupervisorWorkspaceToolbox(objectMapper));
         adapter.setBusinessMethodRiskGuard(mock(SupervisorBusinessMethodRiskGuard.class));
         return adapter;
     }
 
     private RuntimeAgentView agent() {
         return new RuntimeAgentView(
-                "agent-1", 7L, "qmssmp", "team-assistant", "班组助手", null,
+                "agent-1", 7L, "demoqa", "team-assistant", "班组助手", null,
                 "PROJECT", null, true,
                 7L, 7L, 1, "ACTIVE", "AGENTSCOPE", 2, null, null, null, null, null, null, null);
     }

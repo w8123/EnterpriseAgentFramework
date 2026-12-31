@@ -4,7 +4,9 @@ import type { WorkflowVersion } from '@/types/workflow'
 
 function version(snapshot: unknown, nodes = ['USER_INPUT', 'TOOL', 'ANSWER']): WorkflowVersion {
   return { id: 1, workflowId: 'shop', version: '1', status: 'ACTIVE',
-    snapshotJson: JSON.stringify(snapshot), graphSpecSnapshotJson: JSON.stringify({ nodes: nodes.map(type => ({ type })) }) }
+    snapshotJson: JSON.stringify(snapshot), graphSpecSnapshotJson: JSON.stringify({ nodes: nodes.map(type => type === 'PARAMETER_EXTRACT'
+      ? { type, config: { extractMode: 'expression', inputExpression: 'input', fields: [{ name: 'productId', type: 'string', source: 'input' }] } }
+      : { type }) }) }
 }
 
 describe('published Workflow risk', () => {
@@ -12,6 +14,15 @@ describe('published Workflow risk', () => {
     expect(publishedWorkflowRisk([version({ businessMethodRiskFloor: 'WRITE', httpApiRiskClassified: true })])).toBe('WRITE')
     expect(publishedWorkflowRisk([version({ businessMethodRiskFloor: 'IRREVERSIBLE', httpApiRiskFloor: 'WRITE' })])).toBe('IRREVERSIBLE')
     expect(publishedWorkflowRisk([version({ businessMethodRiskFloor: 'READ', httpApiRiskFloor: 'WRITE' })])).toBe('WRITE')
+  })
+
+  it('does not classify retired node configuration as safe to read', () => {
+    for (const node of [
+      { type: 'LLM', config: { llmConfig: { agentTools: ['orders:write'] } } },
+      { type: 'INTERACTION', config: { interactionType: 'PRESENT_OUTPUT', interactionConfig: { interactionType: 'CONFIRM_ACTION' } } },
+    ]) {
+      expect(publishedWorkflowRisk([{ ...version({}), graphSpecSnapshotJson: JSON.stringify({ nodes: [node] }) }])).toBeUndefined()
+    }
   })
 
   it('only proposes read when the declared floors and simple graph support it', () => {
@@ -33,7 +44,12 @@ describe('published Workflow risk', () => {
     ])])).toBe('READ')
 
     // Pure RAG workflow without TOOL nodes
-    expect(publishedWorkflowRisk([version({}, ['USER_INPUT', 'KNOWLEDGE_RETRIEVAL', 'LLM', 'ANSWER'])])).toBe('READ')
+    const rag = ['USER_INPUT', 'KNOWLEDGE_RETRIEVAL', 'LLM', 'ANSWER']
+    expect(publishedWorkflowRisk([version({ httpApiRiskClassified: true }, rag)])).toBe('READ')
+    expect(publishedWorkflowRisk([version({}, rag)])).toBeUndefined()
+    const llm = { type: 'LLM', config: { agentTools: ['unclassified'] } }
+    expect(publishedWorkflowRisk([{ ...version({ httpApiRiskClassified: true }),
+      graphSpecSnapshotJson: JSON.stringify({ nodes: [llm] }) }])).toBeUndefined()
 
     // INTERACTION is only READ when PRESENT_OUTPUT
     const presentVersion: WorkflowVersion = {

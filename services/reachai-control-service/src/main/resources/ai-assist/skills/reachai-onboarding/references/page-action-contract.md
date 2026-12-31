@@ -8,7 +8,7 @@ is already present on the page.
 
 Bind the real host components with createEafPageBridge and bridge.registerAction. Reuse host queries, wait for their results and update visible controls. Declare each selected action in the checkpoint with its business targetAlias, title, risk and confirmation policy. Provide a versioned metadata.implementationRef, scoped permissions and scalar field titles. For reads use a one-to-one mapping such as {"type":"integer","title":"订单状态","enum":[0,1],"x-enumLabels":["待支付","已支付"]}. Only explicitly stated, unambiguous reviewed options can stand in for raw codes. Keep codes in the callback. Do not use this mapping for drafts or writes.
 
-Register the versioned SDK declarations from authorized host pages. The platform MCP can read reachai_page_action_effect_review_get. A publisher must check the implementation, effects and role scope and approve reads from the project workbench. Do not grant permission from a browser report. Preserve revocations and existing drafts. Keep dynamic routes in a dedicated Workflow or read a static page with a user-selected record. For legacy copilots merge businessDiscovery.pages and actions into existing settings and use normal approval and publication. Never mark a backend response as a completed UI operation.
+Register the versioned SDK declarations from authorized host pages. The platform MCP can read reachai_page_action_effect_review_get. A publisher must check the implementation, effects and role scope and approve reads from the project workbench. Do not grant permission from a browser report. Preserve revocations and existing drafts. Keep dynamic routes in a dedicated Workflow or read a static page with a user-selected record. For the selected assistant merge businessDiscovery.pages and actions into existing settings and use normal approval and publication. Never mark a backend response as a completed UI operation.
 
 ## Browser bridge
 
@@ -59,9 +59,9 @@ expected business states.
 | `USER_CANCELLED` | The end user rejects the SDK confirmation. | Completed business terminal |
 | `FAILED`, `ACTION_NOT_FOUND`, `FORBIDDEN`, `TIMEOUT` | The action/bridge could not execute. | Technical failure |
 
-Legacy bridge values `WARN`, `ERROR`, and `CANCELLED` are accepted at the
-boundary and normalized to `PRECONDITION_FAILED`, `FAILED`, and
-`USER_CANCELLED` respectively. New code must return the public values above.
+Use one of these eight statuses for every explicit receipt. Control rejects a posted receipt with a missing
+or unknown status. When a business record has a status field of its own,
+wrap it as `{ status: 'SUCCESS', data: record }` to avoid ambiguity.
 High-risk actions must set `confirmRequired=true`, identify `riskLevel=HIGH`,
 and refuse execution unless `options.confirmed` is true.
 
@@ -76,14 +76,11 @@ must not tell the user that confirmation was skipped.
 
 ## Chat action queue
 
-`data.metadata.pageActionQueue` is the preferred queue. The compatible
-single-action shape is `data.uiRequest.extension.pageActionRequest`. For each
-request:
+Use the Embed SDK to dispatch `data.metadata.pageActionQueue` once per request.
 
-1. Call `window.__REACHAI_PAGE_BRIDGE__.execute(pageKey, actionKey, args, options)`.
-2. Map any rich bridge error object to a string at the Embed API boundary.
-3. Post one result to
-   `/api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/result`.
+1. Check that the request belongs to the current page and obtain required confirmation. A rejection returns `USER_CANCELLED` without running the handler.
+2. Before execution, the SDK posts `requestId` and `actionKey` to `/api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/claim`. Only `data.claimed=true` permits execution. A denied or failed claim must never invoke the handler.
+3. The SDK runs the registered bridge and sends a receipt to `/api/embed/chat/sessions/{sessionId}/page-actions/{requestId}/result`. Convert structured errors to strings at the API boundary. Retrying receipt delivery must never rerun the action.
 
 Rendering only `data.answer` is not Page Action integration.
 

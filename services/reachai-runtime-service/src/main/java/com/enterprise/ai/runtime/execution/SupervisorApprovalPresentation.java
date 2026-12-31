@@ -17,10 +17,39 @@ public final class SupervisorApprovalPresentation {
         if (!(uiRequest.get("data") instanceof Map<?, ?> data)
                 || !(data.get("arguments") instanceof Map<?, ?> shown)
                 || !expected.equals(shown)) return false;
+        if (!comparisonKeys(args).equals(data.get("comparisonKeys"))) return false;
         if (expected.isEmpty()) return true;
         StringJoiner suffix = new StringJoiner("，", "。操作参数：", "");
         expected.forEach((key, value) -> suffix.add(key + "=" + value));
         return uiRequest.get("message") instanceof String message && message.endsWith(suffix.toString());
+    }
+
+    /** Compare only literal before/after objects present in the proposed inputs. A dotted key
+     * or a missing side is not evidence of an old value. Never introduce new values into the UI. */
+    public static List<String> comparisonKeys(Map<?, ?> args) {
+        if (!(args.get("before") instanceof Map<?, ?> before)
+                || !(args.get("after") instanceof Map<?, ?> after)) return List.of();
+        var keys = new java.util.ArrayList<String>();
+        compare(before, after, "", keys, 0);
+        return List.copyOf(keys);
+    }
+
+    private static void compare(Map<?, ?> before, Map<?, ?> after, String prefix, List<String> out, int depth) {
+        if (depth > 3) return;
+        for (var key : after.keySet()) {
+            if (!(key instanceof String name) || sensitive(name) || !name.matches("[\\p{L}_][\\p{L}\\p{N}_-]{0,63}")
+                    || !before.containsKey(name)) continue;
+            Object a = before.get(name), b = after.get(name);
+            if (a instanceof Map<?, ?> left && b instanceof Map<?, ?> right) {
+                compare(left, right, prefix + name + ".", out, depth + 1);
+            } else if (scalar(a) && scalar(b) && !String.valueOf(a).equals(String.valueOf(b))) {
+                out.add(prefix + name);
+            }
+        }
+    }
+
+    private static boolean scalar(Object value) {
+        return value == null || value instanceof Number || value instanceof Boolean || value instanceof String;
     }
 
     /** A page approval must display the same approved declaration as its durable pin. */

@@ -3,13 +3,18 @@ package com.enterprise.ai.runtime.execution.kernel;
 import com.enterprise.ai.agent.graph.GraphSpec;
 import com.enterprise.ai.runtime.execution.RuntimeGraphSpecExecutionResult;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowApprovalAssignment;
+import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionNodeHandler;
 import com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import org.springframework.util.StringUtils;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.evalSideEffectBlocked;
+import static com.enterprise.ai.runtime.execution.kernel.RuntimeNodeResults.failure;
 
 /**
  * Helper for {@code HUMAN_APPROVAL} GraphSpec nodes.
@@ -23,34 +28,41 @@ final class RuntimeHumanApprovalSupport {
 
     static RuntimeGraphSpecExecutionResult execute(GraphSpec.Node node,
                                                    RuntimeNodeExecutionContext execution,
-                                                   RuntimeNodeValueResolver valueResolver,
-                                                   RuntimeActionNodeHandlers host) {
+                                                   RuntimeNodeValueResolver valueResolver) {
         Map<String, Object> context = execution.variables();
-        Map<String, Object> config = flattenConfig(node.getConfig());
+        Map<String, Object> config = node.configOrEmpty();
         WorkflowExecutionIdentity identity = RuntimeTrustedExecutionContexts.identity(context);
         if (identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION
                 || identity.source() == WorkflowExecutionIdentity.Source.AUTOMATION_EMPLOYEE) {
-            return host.failure("AUTOMATION_INTERACTION_REQUIRED",
+            return failure("AUTOMATION_INTERACTION_REQUIRED",
                     "定时自动化不能等待人工确认：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
         }
         if (identity.source() == WorkflowExecutionIdentity.Source.MCP_REMOTE_CLIENT
                 || identity.source() == WorkflowExecutionIdentity.Source.MCP_EMPLOYEE) {
-            return host.failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED",
+            return failure("MCP_WORKFLOW_INTERACTION_UNSUPPORTED",
                     "通过 MCP 调用时不能暂停等待人工确认：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
         }
         if (identity.source() == WorkflowExecutionIdentity.Source.WORKFLOW_EXTERNAL_API) {
-            return host.failure("WORKFLOW_EXTERNAL_API_INTERACTION_UNSUPPORTED",
+            return failure("WORKFLOW_EXTERNAL_API_INTERACTION_UNSUPPORTED",
                     "通过外部 API 调用时不能暂停等待人工确认：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
         }
         RuntimeEvalExecutionContext evaluation = RuntimeTrustedExecutionContexts.evaluation(context);
         if (evaluation.isEvaluation()) {
-            return host.evalSideEffectBlocked(node, "HUMAN_APPROVAL",
+            return evalSideEffectBlocked(node, "HUMAN_APPROVAL",
                     "Eval execution blocks HUMAN_APPROVAL because resumable sessions are not sandboxed", evaluation);
         }
         WorkflowApprovalAssignment assignment = WorkflowApprovalAssignment.fromNodeConfig(config);
         if (assignment != null && assignment.isEmpty()) {
-            return host.failure("WORKFLOW_APPROVAL_ASSIGNEE_REQUIRED",
+            return failure("WORKFLOW_APPROVAL_ASSIGNEE_REQUIRED",
                     "人工确认节点选择了指定审批人，但没有配置人员或角色：" + node.getId(), node.getId(), "HUMAN_APPROVAL");
+        }
+        // A persisted decision must match the approvers on the pinned graph, including nested graphs.
+        // Only the resume service can supply the typed assignment, never a user-provided JSON map.
+        if (assignment != null && identity.source() != WorkflowExecutionIdentity.Source.DEBUG_UNTRUSTED
+                && context.get(WorkflowInteractionCodes.RESUME_CONTEXT_KEY) instanceof Map<?, ?> resume
+                && !assignment.equals(resume.get(WorkflowApprovalAssignment.METADATA_KEY))) {
+            return failure("WORKFLOW_APPROVAL_STATE_INVALID",
+                    "审批信息与当前节点不匹配，无法恢复", node.getId(), "HUMAN_APPROVAL");
         }
         GraphSpec.Node synthetic = buildSyntheticInteractionNode(node, config, assignment, context, valueResolver);
         RuntimeGraphSpecExecutionResult result = WorkflowInteractionNodeHandler.execute(synthetic, context);
@@ -64,26 +76,12 @@ final class RuntimeHumanApprovalSupport {
         if (!result.success()) {
             Map<String, Object> approvalPolicy = buildApprovalPolicy(config);
             if (!approvalPolicy.isEmpty()) {
-                metadata.put("approvalPolicy", approvalPolicy);
+                metadata.put(WorkflowApprovalAssignment.POLICY_KEY, approvalPolicy);
             }
             return new RuntimeGraphSpecExecutionResult(false, result.code(), result.answer(),
                     node.getId(), "HUMAN_APPROVAL", result.steps(), metadata);
         }
         return projectResumedResult(node, config, context, result, metadata);
-    }
-
-    private static Map<String, Object> flattenConfig(Map<String, Object> raw) {
-        Map<String, Object> source = raw == null ? Map.of() : raw;
-        Map<String, Object> config = new LinkedHashMap<>();
-        if (source.get("approvalConfig") instanceof Map<?, ?> nested) {
-            nested.forEach((key, value) -> config.put(String.valueOf(key), value));
-        }
-        source.forEach((key, value) -> {
-            if (!"approvalConfig".equals(key) && value != null) {
-                config.put(key, value);
-            }
-        });
-        return config;
     }
 
     private static GraphSpec.Node buildSyntheticInteractionNode(GraphSpec.Node node,
@@ -114,7 +112,7 @@ final class RuntimeHumanApprovalSupport {
 
     private static Map<String, Object> buildApprovalPolicy(Map<String, Object> config) {
         Map<String, Object> approvalPolicy = new LinkedHashMap<>();
-        String onTimeout = firstNonBlank(text(config.get("onTimeout")), text(config.get("timeoutAction")), "fail");
+        String onTimeout = firstNonBlank(text(config.get("onTimeout")), "fail");
         if (onTimeout != null) {
             approvalPolicy.put("onTimeout", onTimeout);
         }
@@ -128,6 +126,16 @@ final class RuntimeHumanApprovalSupport {
             }
         }
         return approvalPolicy;
+    }
+
+    /** Only projects a synthetic choice into graph variables. Never opens or resumes a real interaction. */
+    static RuntimeGraphSpecExecutionResult simulateDecision(GraphSpec.Node node, Map<String, Object> context,
+                                                             boolean approved) {
+        var metadata = new LinkedHashMap<String, Object>();
+        metadata.put("route", approved ? "confirm" : "reject");
+        var decision = new RuntimeGraphSpecExecutionResult(true, "RUNTIME_GRAPH_EXECUTED", "",
+                node.getId(), "HUMAN_APPROVAL", List.of(), metadata);
+        return projectResumedResult(node, node.configOrEmpty(), context, decision, metadata);
     }
 
     private static RuntimeGraphSpecExecutionResult projectResumedResult(GraphSpec.Node node,

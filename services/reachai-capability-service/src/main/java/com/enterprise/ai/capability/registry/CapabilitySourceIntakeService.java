@@ -2,10 +2,7 @@ package com.enterprise.ai.capability.registry;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectEntity;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectMapper;
-import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolEntity;
 import com.enterprise.ai.agent.capability.catalog.scan.ScanProjectToolMapper;
-import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionEntity;
 import com.enterprise.ai.agent.capability.catalog.tool.definition.ToolDefinitionMapper;
 import com.enterprise.ai.agent.registry.CapabilityDiffItemEntity;
 import com.enterprise.ai.agent.registry.CapabilityDiffItemMapper;
@@ -20,7 +17,9 @@ import com.enterprise.ai.agent.registry.RegistryContracts.CapabilitySyncResponse
 import com.enterprise.ai.agent.registry.RegistryContracts.FieldDiff;
 import com.enterprise.ai.agent.registry.RegistryContracts.HttpApiSyncSummary;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore;
+import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetStore.ProjectionSource;
 import com.enterprise.ai.capability.catalog.businessmethod.BusinessMethodAssetEntity;
+import com.enterprise.ai.capability.catalog.businessmethod.CapabilityIntakeCatalog;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -30,18 +29,21 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /** Receives complete source or diagnostic inventories within the project-locked Registry transaction. */
 @Service
 @RequiredArgsConstructor
 public class CapabilitySourceIntakeService {
-    private final ScanProjectMapper scanProjectMapper;
     private final ScanProjectToolMapper scanProjectToolMapper;
     private final ToolDefinitionMapper toolDefinitionMapper;
     private final CapabilitySyncLogMapper syncLogMapper;
@@ -66,7 +68,7 @@ public class CapabilitySourceIntakeService {
     }
 
     private CapabilitySyncResponse syncInternal(ScanProjectEntity project, CapabilitySyncRequest request, String intakeMode) {
-        scanProjectMapper.lockCapabilityChanges(project.getId());
+        String serviceCode = ServicePartitionSupport.normalizeServiceCode(request == null ? null : request.serviceCode());
         List<CapabilityRegistration> capabilities = changePolicy.normalize(project,
                 request == null ? null : request.capabilities());
         if (capabilities.stream()
@@ -76,15 +78,35 @@ public class CapabilitySourceIntakeService {
         String syncId = StringUtils.hasText(request == null ? null : request.syncId())
                 ? request.syncId().trim()
                 : UUID.randomUUID().toString();
-        StarterMvcHttpApiIntakeService.Plan httpApis = httpApiIntake.prepare(project, syncId,
-                request == null ? null : request.httpApis());
-        String contentHash = syncContentHash(capabilities, httpApis);
+        var registrations = request == null ? null : request.httpApis();
+        var httpApis = httpApiIntake.prepare(project, syncId, serviceCode, registrations);
+        String contentHash = syncContentHash(project, serviceCode, capabilities, httpApis);
+        var receipt = changeLifecycle.existingReceipt(project.getId(), syncId, intakeMode, contentHash);
+        if (receipt != null) return savedResponse(project, syncId);
 
-        CapabilitySnapshotEntity repeated = changeLifecycle.findRepeat(project.getId(), syncId, intakeMode, contentHash);
+        var assets = businessMethods.projectAssets(project.getId());
+        var inventoryMethods = assets.values().stream()
+                .filter(asset -> asset.getAcceptedRevisionId() != null && "ACCEPTED".equals(asset.getStatus())).toList();
+        List<CapabilitySourceStateEntity> sourceStates = changeLifecycle.projectSourceStates(project.getId());
+        if (sourceStates == null) sourceStates = List.of();
+        Map<String, String> methodOwners = resolveMethodServiceOwners(sourceStates, inventoryMethods);
+        validateMethodOwners(project.getProjectCode(), serviceCode, capabilities, methodOwners, sourceStates, inventoryMethods);
+        var states = sourceStates.stream().collect(Collectors.toMap(CapabilitySourceStateEntity::getQualifiedName, Function.identity()));
+        var partition = inventoryMethods.stream()
+                .filter(method -> Objects.equals(serviceCode, methodOwners.get(method.getQualifiedName()))).toList();
+        var accepted = businessMethods.acceptedSources(partition);
+        var catalog = new CapabilityIntakeCatalog(project, capabilities, scanProjectToolMapper, toolDefinitionMapper);
+        var repeated = changeLifecycle.findRepeat(project.getId(), intakeMode, contentHash, serviceCode);
         if (repeated != null) {
-            repairRepeatedAcceptedSourceProjection(project, intakeMode, capabilities, repeated);
-            HttpApiSyncSummary summary = observeHttpApis(intakeMode, httpApis);
-            return repeatedSnapshot(project, repeated, summary);
+            var original = savedResponse(project, repeated.getSyncId());
+            repairRepeatedAcceptedSourceProjection(project, intakeMode, capabilities, repeated, catalog, assets, accepted, states);
+            var summary = observeHttpApis(intakeMode, httpApis);
+            var response = new CapabilitySyncResponse(original.syncId(), original.projectId(), original.projectCode(),
+                    original.received(), original.added(), original.changed(), original.unchanged(), 0,
+                    original.items(), summary);
+            changeLifecycle.recordSyncIdentity(project.getId(), syncId, repeated);
+            writeSyncLog(project, syncId, request.source(), repeated.getStatus(), response);
+            return response;
         }
 
         int added = 0;
@@ -92,60 +114,30 @@ public class CapabilitySourceIntakeService {
         int unchanged = 0;
         int applied = 0;
         List<CapabilityDiffItem> items = new ArrayList<>();
-        CapabilitySnapshotEntity snapshot = createSnapshot(project, syncId, request, capabilities, httpApis);
-        snapshot.setIntakeMode(intakeMode);
-        snapshot.setContentHash(contentHash);
-        snapshotMapper.updateById(snapshot);
+        CapabilitySnapshotEntity snapshot = createSnapshot(project, syncId, request, serviceCode, capabilities,
+                httpApis, intakeMode, contentHash);
         changeLifecycle.recordSyncIdentity(project.getId(), syncId, snapshot);
-        if ("SOURCE".equals(intakeMode)) changeLifecycle.beginSourceObservation(project.getId());
+        if ("SOURCE".equals(intakeMode)) {
+            changeLifecycle.beginSourceObservation(project.getId(), serviceCode);
+        }
+        Map<String, List<CapabilityDiffItemEntity>> previous = "SOURCE".equals(intakeMode)
+                ? changeLifecycle.previousCandidates(project.getId()) : Map.of();
+        var automatic = new LinkedHashMap<Long, CapabilityRegistration>();
+        var pending = new ArrayList<Observation>();
         Set<String> reportedQualifiedNames = capabilities.stream()
                 .map(registration -> project.getProjectCode() + ":" + normalizeCapabilityName(registration.name()))
                 .collect(Collectors.toSet());
         for (CapabilityRegistration registration : capabilities) {
             String capabilityName = normalizeCapabilityName(registration.name());
-            String storageName = storageName(project.getProjectCode(), capabilityName);
+            String storageName = BusinessMethodAssetStore.invocationName(project.getProjectCode(), capabilityName);
             String qualifiedName = project.getProjectCode() + ":" + capabilityName;
-            String sdkLocation = "sdk:" + project.getProjectCode().trim() + ":" + capabilityName;
-            BusinessMethodAssetEntity acceptedMethod = businessMethods.find(qualifiedName)
-                    .filter(asset -> asset.getAcceptedRevisionId() != null && "ACCEPTED".equals(asset.getStatus())).orElse(null);
-
-            ScanProjectToolEntity catalogRow = scanProjectToolMapper.selectOne(Wrappers.<ScanProjectToolEntity>lambdaQuery()
-                    .eq(ScanProjectToolEntity::getProjectId, project.getId())
-                    .eq(ScanProjectToolEntity::getSourceLocation, sdkLocation)
-                    .last("limit 1"));
-            if (catalogRow == null) {
-                catalogRow = scanProjectToolMapper.selectOne(Wrappers.<ScanProjectToolEntity>lambdaQuery()
-                        .eq(ScanProjectToolEntity::getProjectId, project.getId())
-                        .eq(ScanProjectToolEntity::getName, storageName)
-                        .last("limit 1"));
-            }
-            ToolDefinitionEntity existingTool = null;
-            if (catalogRow == null) {
-                existingTool = toolDefinitionMapper.selectOne(Wrappers.<ToolDefinitionEntity>lambdaQuery()
-                        .eq(ToolDefinitionEntity::getQualifiedName, qualifiedName)
-                        .last("limit 1"));
-                if (existingTool == null) {
-                    existingTool = toolDefinitionMapper.selectOne(Wrappers.<ToolDefinitionEntity>lambdaQuery()
-                            .eq(ToolDefinitionEntity::getName, storageName)
-                            .last("limit 1"));
-                }
-            }
-
-            List<FieldDiff> fieldDiffs = acceptedMethod == null ? List.of()
-                    : fieldDiffsFromMethod(businessMethods.acceptedDeclaration(acceptedMethod), registration);
-            Long existingToolId = catalogRow == null ? existingTool == null ? null : existingTool.getId()
-                    : catalogRow.getGlobalToolDefinitionId();
-
-            ToolDefinitionEntity beforeGlobalTool = catalogRow == null
-                    ? existingTool : catalogProjectionStore.findGlobalTool(catalogRow, qualifiedName, existingToolId);
-            if (beforeGlobalTool != null && (beforeGlobalTool.getProjectId() != null
-                    && !Objects.equals(project.getId(), beforeGlobalTool.getProjectId())
-                    || StringUtils.hasText(beforeGlobalTool.getQualifiedName())
-                    && !qualifiedName.equals(beforeGlobalTool.getQualifiedName()))) {
-                throw new IllegalArgumentException("能力调用标识已被其他能力占用: " + storageName);
-            }
+            var asset = assets.get(qualifiedName);
+            var prior = asset == null ? null : accepted.get(asset.getId());
+            var projection = catalog.lookup(qualifiedName, storageName, false);
+            List<FieldDiff> fieldDiffs = prior == null ? List.of() : fieldDiffsFromMethod(prior.declaration(), registration);
+            Long existingToolId = projection.toolId();
             String changeType;
-            if (acceptedMethod == null) {
+            if (prior == null) {
                 changeType = "ADDED";
                 added++;
             } else if (fieldDiffs.isEmpty()) {
@@ -160,69 +152,130 @@ public class CapabilitySourceIntakeService {
             impact.put("candidate", registration);
             items.add(new CapabilityDiffItem(qualifiedName, capabilityName, changeType,
                     existingToolId, storageName, fieldDiffs, impact));
-            CapabilityDiffItemEntity diffItem = insertDiffItem(snapshot, project, syncId, qualifiedName, capabilityName, storageName,
-                    changeType, existingToolId, fieldDiffs, impact, catalogProjectionStore.captureState(qualifiedName, catalogRow, beforeGlobalTool));
-            changeLifecycle.prepareCandidate(snapshot, diffItem, registration);
-            boolean automatic = "SOURCE".equals(intakeMode) && decision.automatic();
-            if (automatic && !"UNCHANGED".equals(changeType)) {
-                catalogProjectionStore.applySdkCapabilityCatalogRow(project, registration, storageName, qualifiedName, capabilityName, diffItem);
-                diffItem.setReviewStatus("AUTO_APPLIED");
-                diffItem.setReviewNote(decision.reason());
-                diffItemMapper.updateById(diffItem);
-                reviewEvidence.recordReviewDecision(snapshot.getId(), diffItem.getId(), syncId, project, qualifiedName,
-                        "AUTO_APPLY", "SUCCESS", CapabilityChangePolicy.VERSION, decision.reason());
-                applied++;
-            }
+            CapabilityDiffItemEntity diffItem = createDiffItem(snapshot, project, syncId, qualifiedName, capabilityName, storageName,
+                    changeType, existingToolId, fieldDiffs, impact, catalogProjectionStore.captureState(
+                            businessMethods.captureAsset(asset), projection.scan(), projection.tool()));
+            changeLifecycle.prepareCandidate(snapshot, diffItem, registration, previous.getOrDefault(qualifiedName, List.of()));
+            diffItemMapper.insert(diffItem);
             if ("SOURCE".equals(intakeMode)) {
-                if (automatic && "UNCHANGED".equals(changeType)) {
-                    catalogProjectionStore.applySdkCapabilityCatalogRow(project, registration, storageName,
-                            qualifiedName, capabilityName, diffItem);
+                if (decision.automatic()) {
+                    changePolicy.requireComplete(registration);
+                    automatic.put(diffItem.getId(), registration);
                 }
-                String acceptedHash = businessMethods.find(qualifiedName)
-                        .filter(asset -> asset.getAcceptedRevisionId() != null && "ACCEPTED".equals(asset.getStatus()))
-                        .map(asset -> businessMethods.acceptedRevision(asset).getInvocationHash()).orElse(null);
-                changeLifecycle.observeSource(project, snapshot, diffItem, changePolicy.contractHash(registration),
-                        acceptedHash);
+                pending.add(new Observation(diffItem, projection, decision, changePolicy.contractHash(registration),
+                        prior == null ? null : prior.revision().getInvocationHash()));
             }
+        }
+
+        // Verify persisted decisions against the immutable source once before projecting the accepted methods.
+        var appliedMethods = businessMethods.acceptBatch(project, snapshot.getId(), automatic);
+        for (var observation : pending) {
+            var diffItem = observation.diff();
+            var qualifiedName = diffItem.getQualifiedName();
+            var decision = observation.decision();
+            if (decision.automatic()) {
+                var projection = observation.projection();
+                catalogProjectionStore.writeProjection(project, ProjectionSource.from(appliedMethods.get(qualifiedName)),
+                        automatic.get(diffItem.getId()), projection.scan(), projection.tool(), null, null);
+                if (!"UNCHANGED".equals(diffItem.getChangeType())) {
+                    diffItem.setReviewStatus("AUTO_APPLIED");
+                    diffItem.setReviewNote(decision.reason());
+                    diffItemMapper.updateById(diffItem);
+                    reviewEvidence.recordReviewDecision(snapshot.getId(), diffItem.getId(), syncId, project, qualifiedName,
+                            "AUTO_APPLY", "SUCCESS", CapabilityChangePolicy.VERSION, decision.reason());
+                    applied++;
+                }
+            }
+            changeLifecycle.observeSource(project, snapshot, diffItem, observation.sourceHash(),
+                    decision.automatic() ? observation.sourceHash() : observation.previousHash(), states.get(qualifiedName));
         }
 
         int deleted = 0;
-        for (BusinessMethodAssetEntity method : businessMethods.inventory(project.getId())) {
-            if (reportedQualifiedNames.contains(method.getQualifiedName())) continue;
-            ScanProjectToolEntity row = scanProjectToolMapper.selectOne(Wrappers.<ScanProjectToolEntity>lambdaQuery()
-                    .eq(ScanProjectToolEntity::getProjectId, project.getId())
-                    .eq(ScanProjectToolEntity::getSourceQualifiedName, method.getQualifiedName()).last("limit 1"));
+        for (BusinessMethodAssetEntity method : partition) {
+            String name = method.getQualifiedName();
+            if (reportedQualifiedNames.contains(name)) continue;
+            var projection = catalog.lookup(name, method.getInvocationName(), true);
             deleted++;
-            recordDeletedSource(project, snapshot, syncId, intakeMode, method.getQualifiedName(), method.getMethodCode(),
-                    method.getInvocationName(), row, row == null ? null : row.getGlobalToolDefinitionId(), items);
+            Map<String, Object> impact = changeLifecycle.decisionImpact(changePolicy.decide("DELETED", null, List.of()));
+            items.add(new CapabilityDiffItem(name, method.getMethodCode(), "DELETED", projection.toolId(),
+                    method.getInvocationName(), List.of(), impact));
+            var diff = createDiffItem(snapshot, project, syncId, name, method.getMethodCode(), method.getInvocationName(),
+                    "DELETED", projection.toolId(), List.of(), impact, catalogProjectionStore.captureState(
+                            businessMethods.captureAsset(method), projection.scan(), projection.tool()));
+            changeLifecycle.prepareCandidate(snapshot, diff, null, previous.getOrDefault(name, List.of()));
+            diffItemMapper.insert(diff);
+            if ("SOURCE".equals(intakeMode)) {
+                changeLifecycle.observeSource(project, snapshot, diff, null,
+                        accepted.get(method.getId()).revision().getInvocationHash(), states.get(name));
+            }
         }
-        if ("SOURCE".equals(intakeMode)) changeLifecycle.finishSourceObservation(project.getId(), snapshot);
+        if ("SOURCE".equals(intakeMode)) {
+            changeLifecycle.finishSourceObservation(project.getId(), snapshot, serviceCode);
+        }
         HttpApiSyncSummary httpApiSummary = observeHttpApis(intakeMode, httpApis);
-        updateSnapshotSummary(snapshot, capabilities.size(), added, changed, unchanged, deleted, true, applied);
+        updateSnapshotSummary(snapshot, capabilities.size(), added, changed, unchanged, deleted, applied);
         reviewEvidence.refreshSnapshotReviewStatus(snapshot);
         CapabilitySyncResponse response = new CapabilitySyncResponse(syncId, project.getId(), project.getProjectCode(),
                 capabilities.size(), added, changed, unchanged, applied, items, httpApiSummary);
-        writeSyncLog(project, syncId, request == null ? null : request.source(), snapshot.getStatus(), response, null);
+        writeSyncLog(project, syncId, request == null ? null : request.source(), snapshot.getStatus(), response);
         return response;
     }
 
-    private void recordDeletedSource(ScanProjectEntity project, CapabilitySnapshotEntity snapshot, String syncId,
-                                     String intakeMode, String qualifiedName, String methodCode, String invocationName,
-                                     ScanProjectToolEntity row, Long projectionId, List<CapabilityDiffItem> items) {
-        ToolDefinitionEntity projection = catalogProjectionStore.findGlobalTool(row, qualifiedName, projectionId);
-        Map<String, Object> impact = changeLifecycle.decisionImpact(changePolicy.decide("DELETED", null, List.of()));
-        items.add(new CapabilityDiffItem(qualifiedName, methodCode, "DELETED", projectionId, invocationName, List.of(), impact));
-        CapabilityDiffItemEntity diff = insertDiffItem(snapshot, project, syncId, qualifiedName, methodCode, invocationName,
-                "DELETED", projectionId, List.of(), impact, catalogProjectionStore.captureState(qualifiedName, row, projection));
-        changeLifecycle.prepareCandidate(snapshot, diff, null);
-        if ("SOURCE".equals(intakeMode)) {
-            String acceptedHash = businessMethods.find(qualifiedName)
-                    .filter(method -> method.getAcceptedRevisionId() != null && "ACCEPTED".equals(method.getStatus()))
-                    .map(method -> businessMethods.acceptedRevision(method).getInvocationHash())
-                    .orElse(null);
-            changeLifecycle.observeSource(project, snapshot, diff, null, acceptedHash);
+    private Map<String, String> resolveMethodServiceOwners(List<CapabilitySourceStateEntity> sourceStates,
+                                                            List<BusinessMethodAssetEntity> inventoryMethods) {
+        Map<String, Long> snapshotByMethod = new HashMap<>();
+        for (CapabilitySourceStateEntity state : sourceStates) {
+            if (state.getSnapshotId() != null) snapshotByMethod.put(state.getQualifiedName(), state.getSnapshotId());
+        }
+        // An accepted revision retains ownership even if its current source observation is missing.
+        for (BusinessMethodAssetEntity asset : inventoryMethods) {
+            if (snapshotByMethod.containsKey(asset.getQualifiedName())) continue;
+            var revision = businessMethods.acceptedRevision(asset);
+            if (revision != null && revision.getSnapshotId() != null) {
+                snapshotByMethod.put(asset.getQualifiedName(), revision.getSnapshotId());
+            }
+        }
+        if (snapshotByMethod.isEmpty()) return Map.of();
+        List<CapabilitySnapshotEntity> snapshots = RegistryQueryBatches.load(new HashSet<>(snapshotByMethod.values()),
+                ids -> snapshotMapper.selectList(
+                Wrappers.<CapabilitySnapshotEntity>lambdaQuery()
+                        .select(CapabilitySnapshotEntity::getId, CapabilitySnapshotEntity::getServiceCode)
+                        .in(CapabilitySnapshotEntity::getId, ids)));
+        if (snapshots == null) snapshots = List.of();
+        Map<Long, String> snapshotServiceCodes = new HashMap<>();
+        for (CapabilitySnapshotEntity snapshot : snapshots) {
+            snapshotServiceCodes.put(snapshot.getId(),
+                    snapshot.getServiceCode());
+        }
+        Map<String, String> owners = new HashMap<>();
+        snapshotByMethod.forEach((name, id) -> {
+            if (!snapshotServiceCodes.containsKey(id)) throw new IllegalStateException("业务方法缺少所属快照");
+            owners.put(name, snapshotServiceCodes.get(id));
+        });
+        return owners;
+    }
+
+    private void validateMethodOwners(String projectCode, String serviceCode, List<CapabilityRegistration> capabilities,
+                                      Map<String, String> owners, List<CapabilitySourceStateEntity> sourceStates,
+                                      List<BusinessMethodAssetEntity> inventoryMethods) {
+        Set<String> active = inventoryMethods.stream().map(BusinessMethodAssetEntity::getQualifiedName)
+                .collect(Collectors.toSet());
+        for (CapabilitySourceStateEntity source : sourceStates) {
+            if (!"SOURCE_MISSING".equals(source.getAvailability())) active.add(source.getQualifiedName());
+        }
+        for (CapabilityRegistration registration : capabilities) {
+            String name = normalizeCapabilityName(registration.name());
+            String qualifiedName = projectCode + ":" + name;
+            String owner = owners.get(qualifiedName);
+            if (!Objects.equals(owner, serviceCode) && active.contains(qualifiedName)) {
+                throw new IllegalArgumentException("同一项目下不同微服务不能声明重名业务方法: " + name
+                        + "（已归属服务 " + owner + "）");
+            }
         }
     }
+
+    private record Observation(CapabilityDiffItemEntity diff, CapabilityIntakeCatalog.Projection projection,
+                               CapabilityChangePolicy.Decision decision, String sourceHash, String previousHash) { }
 
     /**
      * A repeated receipt deliberately avoids a new source observation, snapshot, candidate and
@@ -231,34 +284,40 @@ public class CapabilitySourceIntakeService {
      */
     private void repairRepeatedAcceptedSourceProjection(ScanProjectEntity project, String intakeMode,
                                                          List<CapabilityRegistration> capabilities,
-                                                         CapabilitySnapshotEntity repeated) {
-        if (!"SOURCE".equals(intakeMode)) {
-            return;
-        }
+                                                         CapabilitySnapshotEntity repeated, CapabilityIntakeCatalog catalog,
+                                                         Map<String, BusinessMethodAssetEntity> assets,
+                                                         Map<Long, BusinessMethodAssetStore.AcceptedSource> accepted,
+                                                         Map<String, CapabilitySourceStateEntity> states) {
+        if (!"SOURCE".equals(intakeMode)) return;
+        var decisions = diffItemMapper.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
+                .select(CapabilityDiffItemEntity::getId, CapabilityDiffItemEntity::getSnapshotId,
+                        CapabilityDiffItemEntity::getQualifiedName, CapabilityDiffItemEntity::getReviewStatus)
+                .eq(CapabilityDiffItemEntity::getSnapshotId, repeated.getId())
+                .eq(CapabilityDiffItemEntity::getProjectId, project.getId())).stream()
+                .collect(Collectors.toMap(CapabilityDiffItemEntity::getQualifiedName, Function.identity()));
         for (CapabilityRegistration registration : capabilities) {
             String capabilityName = normalizeCapabilityName(registration.name());
-            String storageName = storageName(project.getProjectCode(), capabilityName);
+            String storageName = BusinessMethodAssetStore.invocationName(project.getProjectCode(), capabilityName);
             String qualifiedName = project.getProjectCode() + ":" + capabilityName;
-            CapabilityDiffItemEntity repeatedItem = diffItemMapper.selectOne(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
-                    .eq(CapabilityDiffItemEntity::getSnapshotId, repeated.getId())
-                    .eq(CapabilityDiffItemEntity::getProjectId, project.getId())
-                    .eq(CapabilityDiffItemEntity::getQualifiedName, qualifiedName)
-                    .last("limit 1"));
+            CapabilityDiffItemEntity repeatedItem = decisions.get(qualifiedName);
             if (!isAcceptedRepeatedSourceItem(repeatedItem)) {
                 continue;
             }
-            BusinessMethodAssetEntity method = businessMethods.find(qualifiedName).orElse(null);
-            CapabilitySourceStateEntity source = changeLifecycle.sourceState(qualifiedName);
-            if (method != null && "ACCEPTED".equals(method.getStatus()) && method.getAcceptedRevisionId() != null
+            BusinessMethodAssetEntity method = assets.get(qualifiedName);
+            var prior = method == null ? null : accepted.get(method.getId());
+            CapabilitySourceStateEntity source = states.get(qualifiedName);
+            if (prior != null && "ACCEPTED".equals(method.getStatus()) && method.getAcceptedRevisionId() != null
                     && Objects.equals(method.getProjectId(), project.getId()) && source != null
                     && Objects.equals(source.getSnapshotId(), repeatedItem.getSnapshotId())
                     && Objects.equals(source.getDiffItemId(), repeatedItem.getId())
                     && Objects.equals(source.getSourceContractHash(), source.getAcceptedContractHash())
-                    && Objects.equals(source.getAcceptedContractHash(), businessMethods.acceptedRevision(method).getInvocationHash())
+                    && Objects.equals(source.getAcceptedContractHash(), prior.revision().getInvocationHash())
                     && "READY".equals(source.getAvailability())
-                    && changePolicy.hash(businessMethods.acceptedDeclaration(method)).equals(changePolicy.hash(registration))) {
-                catalogProjectionStore.applySdkCapabilityCatalogRow(project, registration, storageName,
-                        qualifiedName, capabilityName, repeatedItem);
+                    && changePolicy.hash(prior.declaration()).equals(changePolicy.hash(registration))) {
+                changePolicy.requireComplete(prior.declaration());
+                var projection = catalog.lookup(qualifiedName, storageName, false);
+                catalogProjectionStore.writeProjection(project, ProjectionSource.from(method), prior.declaration(),
+                        projection.scan(), projection.tool(), null, null);
             }
         }
     }
@@ -267,43 +326,44 @@ public class CapabilitySourceIntakeService {
         return item != null && Set.of("AUTO_APPLIED", "APPLIED", "UNCHANGED").contains(item.getReviewStatus());
     }
 
-    private CapabilitySyncResponse repeatedSnapshot(ScanProjectEntity project, CapabilitySnapshotEntity snapshot,
-                                                    HttpApiSyncSummary httpApiSummary) {
-        List<CapabilityDiffItemEntity> stored = diffItemMapper.selectList(Wrappers.<CapabilityDiffItemEntity>lambdaQuery()
-                .eq(CapabilityDiffItemEntity::getSnapshotId, snapshot.getId())
-                .eq(CapabilityDiffItemEntity::getProjectId, project.getId()));
-        List<CapabilityDiffItem> items = stored.stream().map(item -> {
-            try {
-                List<FieldDiff> fields = objectMapper.readValue(item.getFieldDiffJson(),
-                        objectMapper.getTypeFactory().constructCollectionType(List.class, FieldDiff.class));
-                Map<String, Object> impact = objectMapper.readValue(item.getImpactJson(),
-                        new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() { });
-                return new CapabilityDiffItem(item.getQualifiedName(), item.getName(), item.getChangeType(),
-                        item.getExistingToolId(), item.getStorageName(), fields, impact);
-            } catch (Exception invalid) { throw new IllegalStateException("已保存的能力变化记录无法读取", invalid); }
-        }).toList();
-        return new CapabilitySyncResponse(snapshot.getSyncId(), project.getId(), project.getProjectCode(),
-                snapshot.getReceived(), snapshot.getAdded(), snapshot.getChanged(), snapshot.getUnchanged(), 0, items,
-                httpApiSummary);
+    private CapabilitySyncResponse savedResponse(ScanProjectEntity project, String syncId) {
+        var log = syncLogMapper.selectOne(Wrappers.<CapabilitySyncLogEntity>lambdaQuery()
+                .eq(CapabilitySyncLogEntity::getProjectId, project.getId())
+                .eq(CapabilitySyncLogEntity::getSyncId, syncId));
+        if (log == null || log.getSummaryJson() == null) throw new IllegalStateException("缺少原始同步回执");
+        try {
+            var response = objectMapper.readValue(log.getSummaryJson(), CapabilitySyncResponse.class);
+            if (!Objects.equals(project.getId(), response.projectId())
+                    || !Objects.equals(project.getProjectCode(), response.projectCode())) {
+                throw new IllegalStateException("同步回执与项目不一致");
+            }
+            return response;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new IllegalStateException("已保存的同步回执无法读取", invalid);
+        }
     }
 
     private CapabilitySnapshotEntity createSnapshot(ScanProjectEntity project,
                                                      String syncId,
                                                      CapabilitySyncRequest request,
+                                                     String serviceCode,
                                                      List<CapabilityRegistration> capabilities,
-                                                     StarterMvcHttpApiIntakeService.Plan httpApis) {
+                                                    StarterMvcHttpApiIntakeService.Plan httpApis,
+                                                    String intakeMode, String contentHash) {
         CapabilitySnapshotEntity snapshot = new CapabilitySnapshotEntity();
         snapshot.setProjectId(project.getId());
         snapshot.setProjectCode(project.getProjectCode());
         snapshot.setSyncId(syncId);
+        snapshot.setServiceCode(serviceCode);
         snapshot.setSource(defaultString(request == null ? null : request.source(), "SDK"));
-        snapshot.setIntakeMode("DIAGNOSTIC");
+        snapshot.setIntakeMode(intakeMode);
+        snapshot.setContentHash(contentHash);
         snapshot.setReportCount(1);
         snapshot.setLastSeenAt(LocalDateTime.now());
         snapshot.setStatus("PENDING");
         snapshot.setPayloadJson(writeJson(new CapabilitySyncRequest(syncId,
                 request == null ? null : request.source(),
-                Boolean.FALSE,
+                serviceCode,
                 capabilities,
                 httpApis.supported() ? httpApis.snapshotRegistrations() : null)));
         snapshot.setReceived(capabilities.size());
@@ -317,9 +377,11 @@ public class CapabilitySourceIntakeService {
         return snapshot;
     }
 
-    private String syncContentHash(List<CapabilityRegistration> capabilities,
+    private String syncContentHash(ScanProjectEntity project, String serviceCode, List<CapabilityRegistration> capabilities,
                                    StarterMvcHttpApiIntakeService.Plan httpApis) {
         Map<String, Object> content = new java.util.LinkedHashMap<>();
+        content.put("environment", ScanProjectEntity.normalizeEnvironment(project.getEnvironment()));
+        if (serviceCode != null) content.put("serviceCode", serviceCode);
         content.put("capabilities", capabilities);
         content.put("httpApis", httpApis.supported() ? httpApis.snapshotRegistrations() : null);
         return changePolicy.hash(content);
@@ -332,7 +394,7 @@ public class CapabilitySourceIntakeService {
         return httpApiIntake.observe(httpApis);
     }
 
-    private CapabilityDiffItemEntity insertDiffItem(CapabilitySnapshotEntity snapshot,
+    private CapabilityDiffItemEntity createDiffItem(CapabilitySnapshotEntity snapshot,
                                                     ScanProjectEntity project,
                                                     String syncId,
                                                     String qualifiedName,
@@ -359,7 +421,6 @@ public class CapabilitySourceIntakeService {
         item.setReviewStatus("UNCHANGED".equals(changeType) ? "UNCHANGED" : "PENDING");
         item.setCreatedAt(LocalDateTime.now());
         item.setUpdatedAt(LocalDateTime.now());
-        diffItemMapper.insert(item);
         return item;
     }
 
@@ -369,7 +430,6 @@ public class CapabilitySourceIntakeService {
                                        int changed,
                                        int unchanged,
                                        int deleted,
-                                       boolean apply,
                                        int applied) {
         snapshot.setReceived(received);
         snapshot.setAdded(added);
@@ -377,7 +437,7 @@ public class CapabilitySourceIntakeService {
         snapshot.setUnchanged(unchanged);
         snapshot.setDeleted(deleted);
         snapshot.setStatus("DIAGNOSTIC".equals(snapshot.getIntakeMode()) ? "DIAGNOSTIC"
-                : apply && applied >= added + changed + deleted ? "APPLIED" : "PENDING");
+                : applied >= added + changed + deleted ? "APPLIED" : "PENDING");
         snapshot.setUpdatedAt(LocalDateTime.now());
         snapshotMapper.updateById(snapshot);
     }
@@ -402,8 +462,7 @@ public class CapabilitySourceIntakeService {
                               String syncId,
                               String source,
                               String status,
-                              CapabilitySyncResponse response,
-                              String error) {
+                              CapabilitySyncResponse response) {
         CapabilitySyncLogEntity log = new CapabilitySyncLogEntity();
         log.setProjectId(project.getId());
         log.setProjectCode(project.getProjectCode());
@@ -411,7 +470,6 @@ public class CapabilitySourceIntakeService {
         log.setSource(defaultString(source, "SDK"));
         log.setStatus(status);
         log.setSummaryJson(writeJson(response));
-        log.setErrorMessage(error);
         log.setCreatedAt(LocalDateTime.now());
         syncLogMapper.insert(log);
     }
@@ -422,8 +480,8 @@ public class CapabilitySourceIntakeService {
         }
         try {
             return objectMapper.writeValueAsString(value);
-        } catch (Exception ex) {
-            return null;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            throw new IllegalStateException("无法保存同步内容", ex);
         }
     }
 
@@ -432,12 +490,6 @@ public class CapabilitySourceIntakeService {
             throw new IllegalArgumentException("能力名称不能为空");
         }
         return value.trim();
-    }
-
-    private String storageName(String projectCode, String capabilityName) {
-        return (projectCode + "_" + capabilityName)
-                .replaceAll("[^A-Za-z0-9_]+", "_")
-                .replaceAll("_+", "_");
     }
 
     private String defaultString(String value, String fallback) {

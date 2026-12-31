@@ -14,7 +14,7 @@ import java.util.Map;
 public class RuntimeHostWorkflowEventController {
     private final RuntimeHostWorkflowEventService events;
 
-    @PostMapping("/api/registry/projects/{projectCode}/workflow-run-events")
+    @PostMapping("/internal/runtime/registry/projects/{projectCode}/workflow-run-events")
     public ResponseEntity<?> record(@PathVariable String projectCode, @RequestBody JsonNode body) {
         try { return ResponseEntity.ok(events.record(projectCode, body)); }
         catch (IllegalArgumentException invalid) {

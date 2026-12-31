@@ -3,9 +3,7 @@ package com.enterprise.ai.model.runtime;
 import com.enterprise.ai.model.service.ChatResponse;
 import com.enterprise.ai.model.service.ModelStreamEvent;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
@@ -14,40 +12,31 @@ import java.util.function.Consumer;
  */
 public final class OpenAiCompatibleStreamParser {
 
-    private final ObjectMapper objectMapper;
-    private final OpenAiToolCallStreamAggregator toolCalls;
+    private final OpenAiToolCallStreamAggregator toolCalls = new OpenAiToolCallStreamAggregator();
     private String finishReason;
+    private boolean usageSeen;
 
-    public OpenAiCompatibleStreamParser(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
-        this.toolCalls = new OpenAiToolCallStreamAggregator(objectMapper);
+    boolean usageSeen() {
+        return usageSeen;
     }
 
     public String finishReason() {
         return finishReason;
     }
 
-    /**
-     * 解析单个 data JSON，向 sink 发出结构化事件。返回本 chunk 产生的事件（便于单测）。
-     */
-    public List<ModelStreamEvent> acceptChunk(JsonNode root, Consumer<ModelStreamEvent> sink) {
-        List<ModelStreamEvent> emitted = new ArrayList<>();
-        JsonNode choice = firstChoice(root);
+    public void acceptChunk(JsonNode root, Consumer<ModelStreamEvent> sink) {
+        JsonNode choice = root.path("choices").path(0);
         JsonNode delta = choice.path("delta");
         if (delta.hasNonNull("reasoning_content")) {
             String reasoning = delta.get("reasoning_content").asText("");
             if (!reasoning.isEmpty()) {
-                ModelStreamEvent event = ModelStreamEvent.reasoningDelta(reasoning);
-                emitted.add(event);
-                sink.accept(event);
+                sink.accept(ModelStreamEvent.reasoningDelta(reasoning));
             }
         }
         if (delta.hasNonNull("content")) {
             String content = delta.get("content").asText("");
             if (!content.isEmpty()) {
-                ModelStreamEvent event = ModelStreamEvent.contentDelta(content);
-                emitted.add(event);
-                sink.accept(event);
+                sink.accept(ModelStreamEvent.contentDelta(content));
             }
         }
         JsonNode toolCallNodes = delta.path("tool_calls");
@@ -55,9 +44,7 @@ public final class OpenAiCompatibleStreamParser {
             for (JsonNode toolCallNode : toolCallNodes) {
                 ModelStreamEvent.ToolCallDelta toolDelta = toolCalls.accept(toolCallNode);
                 if (toolDelta != null) {
-                    ModelStreamEvent event = ModelStreamEvent.toolCallDelta(toolDelta);
-                    emitted.add(event);
-                    sink.accept(event);
+                    sink.accept(ModelStreamEvent.toolCallDelta(toolDelta));
                 }
             }
         }
@@ -67,16 +54,27 @@ public final class OpenAiCompatibleStreamParser {
                 finishReason = reason.trim();
             }
         }
-        if (root.has("usage") && !root.get("usage").isNull()) {
-            ModelStreamEvent event = ModelStreamEvent.usage(parseUsage(root));
-            emitted.add(event);
-            sink.accept(event);
+        var usage = parseUsage(root);
+        if (usage != null) {
+            usageSeen = true;
+            sink.accept(ModelStreamEvent.usage(usage));
         }
-        return emitted;
+    }
+
+    private static Integer cachedInputTokens(JsonNode usage) {
+        var cached = usage.path("prompt_tokens_details").path("cached_tokens");
+        if (cached.isMissingNode()) cached = usage.path("input_tokens_details").path("cached_tokens");
+        if (!cached.isIntegralNumber() || !cached.canConvertToInt() || cached.intValue() < 0) return null;
+        return cached.intValue();
     }
 
     public static ChatResponse.Usage parseUsage(JsonNode root) {
         JsonNode usage = root.path("usage");
+        // An absent or incomplete bill cannot be recorded as zero consumption.
+        for (String field : List.of("prompt_tokens", "completion_tokens")) {
+            JsonNode count = usage.path(field);
+            if (!count.isIntegralNumber() || !count.canConvertToInt() || count.intValue() < 0) return null;
+        }
         Integer reasoningTokens = null;
         JsonNode details = usage.path("completion_tokens_details");
         if (details.has("reasoning_tokens") && !details.get("reasoning_tokens").isNull()) {
@@ -85,22 +83,12 @@ public final class OpenAiCompatibleStreamParser {
             reasoningTokens = usage.get("reasoning_tokens").asInt();
         }
         return ChatResponse.Usage.builder()
-                .promptTokens(usage.path("prompt_tokens").asInt(0))
-                .completionTokens(usage.path("completion_tokens").asInt(0))
+                .promptTokens(usage.path("prompt_tokens").intValue())
+                .completionTokens(usage.path("completion_tokens").intValue())
                 .totalTokens(usage.path("total_tokens").asInt(0))
                 .reasoningTokens(reasoningTokens)
+                .cachedInputTokens(cachedInputTokens(usage))
                 .build();
     }
 
-    private JsonNode firstChoice(JsonNode root) {
-        JsonNode choices = root.path("choices");
-        return choices.isArray() && !choices.isEmpty() ? choices.get(0) : objectMapper.createObjectNode();
-    }
-
-    /** 测试辅助：从 JSON 字符串解析。 */
-    public List<ModelStreamEvent> acceptChunkJson(String json) throws Exception {
-        List<ModelStreamEvent> events = new ArrayList<>();
-        acceptChunk(objectMapper.readTree(json), events::add);
-        return events;
-    }
 }

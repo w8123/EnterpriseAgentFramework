@@ -77,11 +77,8 @@ public class HttpApiDocumentFetcher {
         this.consoleAllowlist = consoleAllowlist == null ? List::of : consoleAllowlist;
     }
 
-    public Fetched fetch(String rawUrl, String authorization) {
-        return fetch(rawUrl, authorization, null);
-    }
-
     public Fetched fetch(String rawUrl, String authorization, String projectCode) {
+        if (!StringUtils.hasText(projectCode)) throw new IllegalArgumentException("项目缺少项目编码");
         URI first = parse(rawUrl);
         try {
             return download(first, authorization, projectCode);
@@ -99,11 +96,8 @@ public class HttpApiDocumentFetcher {
      * Reads a JSON API response (Dify app info, n8n workflow list) with the given headers. Same host checks as
      * documents; the headers are only sent to the host the person typed.
      */
-    public Fetched fetchJson(String rawUrl, Map<String, String> headers) {
-        return fetchJson(rawUrl, headers, null);
-    }
-
     public Fetched fetchJson(String rawUrl, Map<String, String> headers, String projectCode) {
+        if (!StringUtils.hasText(projectCode)) throw new IllegalArgumentException("项目缺少项目编码");
         try {
             return download(parse(rawUrl), headers, projectCode);
         } catch (HtmlPage page) {

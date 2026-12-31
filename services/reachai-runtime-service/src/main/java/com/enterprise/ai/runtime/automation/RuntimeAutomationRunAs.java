@@ -9,72 +9,85 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
-/**
- * An Automation runs as the employee who authorized its pinned version, in that person's account of the
- * target business system. Control re-checks the runtime user mapping and the business account before
- * every run. An unresolved identity is reported as a service account. Employee-only versions
- * stop before dispatch, while other versions may run with the service account's permissions.
- */
+import java.util.Objects;
+
+/** Explicit unattended delegation. A failed check never changes which principal is used. */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 class RuntimeAutomationRunAs {
-
     static final String SERVICE_ACCOUNT = "SERVICE_ACCOUNT";
     static final String EMPLOYEE = "EMPLOYEE";
+    static final String DENIED = "DENIED";
 
     private final RuntimeControlCatalogClient controlClient;
 
     Decision decide(RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
-        WorkflowExecutionIdentity serviceAccount = WorkflowExecutionIdentity.fromAutomation(
-                automation.getTenantId(), automation.getProjectId(), automation.getProjectCode(),
-                version.getPrincipalId());
+        if (!pinned(version)) return denied("AUTOMATION_REAUTHORIZE_REQUIRED");
+        Decision decision = resolve(automation, version);
+        if (decision.identity() != null && !Objects.equals(version.getPrincipalId(), principal(automation, decision))) {
+            return denied("AUTOMATION_ACCOUNT_CHANGED");
+        }
+        return decision;
+    }
+
+    static boolean pinned(RuntimeAutomationVersionEntity version) {
+        if (version == null || !StringUtils.hasText(authorizedBy(version)) || !StringUtils.hasText(version.getPrincipalId())) {
+            return false;
+        }
+        return Boolean.TRUE.equals(version.getRequireEmployee()) ? EMPLOYEE.equals(version.getPrincipalType())
+                : Boolean.FALSE.equals(version.getRequireEmployee()) && SERVICE_ACCOUNT.equals(version.getPrincipalType());
+    }
+
+    static String principal(RuntimeAutomationEntity plan, Decision decision) {
+        if (SERVICE_ACCOUNT.equals(decision.mode())) return "automation:" + plan.getAutomationKey();
+        return "employee:" + RuntimeAutomationWebhookSupport.sha256Hex(String.join("\n",
+                plan.getTenantId(), plan.getProjectCode(), decision.externalUserId()));
+    }
+
+    Decision resolve(RuntimeAutomationEntity automation, RuntimeAutomationVersionEntity version) {
         String actor = authorizedBy(version);
         if (!StringUtils.hasText(actor) || !StringUtils.hasText(automation.getProjectCode())) {
-            return new Decision(serviceAccount, SERVICE_ACCOUNT, "AUTOMATION_RUN_AS_INVALID", null);
+            return denied("AUTOMATION_RUN_AS_INVALID");
         }
+        boolean employee = Boolean.TRUE.equals(version.getRequireEmployee());
         AutomationRunAsResolution resolution;
         try {
             resolution = controlClient.resolveAutomationRunAs(new AutomationRunAsRequest(
-                    automation.getTenantId(), actor, automation.getProjectId(),
-                    automation.getProjectCode()));
+                    automation.getTenantId(), actor, automation.getProjectId(), automation.getProjectCode(),
+                    version.getTargetType(), employee ? EMPLOYEE : SERVICE_ACCOUNT));
         } catch (RuntimeException unavailable) {
             log.warn("[Automation] run-as lookup failed for {}: {}",
                     automation.getAutomationKey(), unavailable.getClass().getSimpleName());
-            return new Decision(serviceAccount, SERVICE_ACCOUNT, "AUTOMATION_RUN_AS_UNAVAILABLE", null);
+            return denied("AUTOMATION_RUN_AS_UNAVAILABLE");
         }
-        if (resolution == null || !resolution.resolved() || !StringUtils.hasText(resolution.externalUserId())) {
-            return new Decision(serviceAccount, SERVICE_ACCOUNT,
-                    resolution == null ? "AUTOMATION_RUN_AS_UNAVAILABLE" : resolution.code(), null);
+        if (resolution == null) return denied("AUTOMATION_RUN_AS_UNAVAILABLE");
+        if (!resolution.resolved() && !"SERVICE_AUTHORIZED".equals(resolution.code())) return denied(resolution.code());
+        if (!Objects.equals(automation.getTenantId(), resolution.tenantId())) return denied("AUTOMATION_RUN_AS_INVALID");
+        if (!employee && "SERVICE_AUTHORIZED".equals(resolution.code())) {
+            return new Decision(WorkflowExecutionIdentity.fromAutomation(
+                    automation.getTenantId(), automation.getProjectId(), automation.getProjectCode(),
+                    version.getPrincipalId()), SERVICE_ACCOUNT, resolution.code(), null);
         }
-        WorkflowExecutionIdentity employee = WorkflowExecutionIdentity.fromAutomationEmployee(
-                StringUtils.hasText(resolution.tenantId()) ? resolution.tenantId() : automation.getTenantId(),
-                automation.getProjectId(), automation.getProjectCode(), resolution.externalUserId(),
-                resolution.roles());
-        return new Decision(employee, EMPLOYEE, resolution.code(), resolution.externalUserId());
+        if (!employee || !resolution.resolved() || !StringUtils.hasText(resolution.externalUserId())) {
+            return denied("AUTOMATION_RUN_AS_INVALID");
+        }
+        return new Decision(WorkflowExecutionIdentity.fromAutomationEmployee(
+                resolution.tenantId(), automation.getProjectId(), automation.getProjectCode(), resolution.externalUserId(),
+                resolution.roles()), EMPLOYEE, resolution.code(), resolution.externalUserId());
+    }
+
+    private static Decision denied(String reason) {
+        return new Decision(null, DENIED, reason, null);
     }
 
     static String authorizedBy(RuntimeAutomationVersionEntity version) {
-        // Preserve the effective identity of versions predating explicit authorization.
-        return StringUtils.hasText(version.getRunAsUserId()) ? version.getRunAsUserId() : version.getCreatedBy();
+        return version.getRunAsUserId();
     }
 
-    /** Plain-language reason a service-account run could not act as an employee. */
     static String serviceAccountHint(String reason) {
-        String why = switch (reason == null ? "" : reason) {
-            case "AUTOMATION_RUN_AS_NO_MAPPING" ->
-                    "该版本的执行授权人，在这个业务系统里还没有「运行时用户映射」";
-            case "AUTOMATION_RUN_AS_AMBIGUOUS" ->
-                    "该版本的执行授权人，在这个业务系统里映射了不止一个账号，无法确定用哪一个";
-            case "AUTOMATION_RUN_AS_ACCOUNT_INACTIVE" ->
-                    "该版本的执行授权人映射的业务账号已停用或未同步";
-            case "AUTOMATION_RUN_AS_UNAVAILABLE" -> "运行时暂时查不到运行身份";
-            default -> "这个自动化没有可用的员工身份";
-        };
-        return "这一步需要员工身份，但本次自动化只能用服务账号运行：" + why
-                + "。请平台管理员在「身份与权限 → 运行时用户映射」里为他绑定业务系统账号，或由有账号的维护人显式重新授权并启用新版本。";
+        return "此计划仅使用服务账号，不能以员工身份执行。请核对目标是否支持无人值守运行。";
     }
 
-    record Decision(WorkflowExecutionIdentity identity, String mode, String reason, String externalUserId) {
-    }
+    record Decision(WorkflowExecutionIdentity identity, String mode, String reason, String externalUserId) {}
 }

@@ -135,13 +135,23 @@ class SandboxAdminControllerTest {
                 {"backend":"opensandbox","revision":7,
                  "workers":[{"id":"default","status":"UP","image":"team/full:v1",
                              "components":[{"id":"python","available":true}]}],
-                 "environments":[{"id":"custom","worker":"default","lang":["python"],"image":"team/other:v2"}],
+                 "environments":[
+                   {"id":"custom","worker":"default","lang":["python"],"image":"team/other:v2"},
+                   {"id":"published","worker":"default","name":"已发布办公环境","version":2,
+                    "lang":["python","node"],"required":["openpyxl"],"image":"team/office:v1",
+                    "verifiedImage":"team/office:v1","verifiedComponents":["python","openpyxl"]}
+                 ],
                  "imageInspections":[{"worker":"default","image":"team/full:v1",
                                      "components":[{"id":"python","available":true}]}]}
                 """;
         mvc.perform(get("/api/sandbox/options").requestAttr(SESSION, session("GLOBAL")))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.environments[0].ready").value(false))
-                .andExpect(jsonPath("$.data.environments[0].components").isEmpty());
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.environments[0].ready").value(false))
+                .andExpect(jsonPath("$.data.environments[0].components").isEmpty())
+                .andExpect(jsonPath("$.data.environments[1].ready").value(true))
+                .andExpect(jsonPath("$.data.environments[1].lang[0]").value("python"))
+                .andExpect(jsonPath("$.data.environments[1].lang.length()").value(1))
+                .andExpect(jsonPath("$.data.environments[1].components[1]").value("openpyxl"));
         mvc.perform(post("/api/sandbox/probe-image").requestAttr(SESSION, session("PROJECT"))
                 .contentType(MediaType.APPLICATION_JSON).content("{}")).andExpect(status().isForbidden());
         mvc.perform(post("/api/sandbox/probe-image").requestAttr(SESSION, session("GLOBAL"))
@@ -165,6 +175,7 @@ class SandboxAdminControllerTest {
                         """)).andExpect(status().isOk());
         var body = mapper.readTree(captured.get());
         assertEquals("42", body.path("actor").asText());
+        assertEquals("alice", body.path("actorName").asText());
         assertEquals("ENVIRONMENT", body.path("action").asText());
         assertFalse(body.path("payload").has("actor"));
         assertEquals("办公增强环境", body.at("/payload/environment/name").asText());

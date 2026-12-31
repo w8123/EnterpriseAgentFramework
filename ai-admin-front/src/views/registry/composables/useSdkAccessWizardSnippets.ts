@@ -28,7 +28,7 @@ export function useSdkAccessWizardSnippets(
   registry:
     enabled: true
     url: \${REACHAI_REGISTRY_URL:${registryPublicUrl.value}}
-    app-key: ${JSON.stringify(deps.project.value?.registryAppKey || 'your-app-key')}
+    app-key: "your-app-key"
     app-secret: \${REACHAI_REGISTRY_APP_SECRET}
   project:
     code: ${JSON.stringify(deps.project.value?.projectCode || deps.projectCode.value)}
@@ -36,12 +36,11 @@ export function useSdkAccessWizardSnippets(
     base-url: ${JSON.stringify(deps.project.value?.baseUrl || 'https://business.example.com')}
     # 必须填写 ReachAI 服务端实际可访问的业务系统地址；localhost 仅适用于同机、同网络命名空间联调。
     context-path: ${JSON.stringify(deps.project.value?.contextPath || '')}
-    environment: ${JSON.stringify(deps.project.value?.environment || 'dev')}
+    environment: ${JSON.stringify(deps.project.value?.environment || 'default')}
   capability:
     scan-beans: true
     scan-mode: ANNOTATED_ONLY
-    # ANNOTATED_ONLY 只同步 @ReachCapability 业务方法；要把 Controller 接口同步为 HTTP API，
-    # 改为 ALL_CONTROLLERS 并用 scan-packages 限定包名。注解模式注册后自动同步，手动回调可在项目内触发。`)
+    sync-on-startup: false`)
 
   const highlightedStarterApplicationSnippet = computed(() =>
     highlightYamlCode(starterApplicationSnippet.value),

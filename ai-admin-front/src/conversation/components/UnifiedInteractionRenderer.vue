@@ -1,16 +1,27 @@
 <template>
   <div
+    v-if="inputReceipt"
+    class="reachai-interaction__receipt"
+    data-reachai-part="interaction-receipt"
+    :class="{ 'is-submitted': inputReceipt.detail }"
+    :role="state === 'failed' ? 'alert' : 'status'"
+  >
+    <span>{{ inputReceipt.label }}</span><strong v-if="inputReceipt.detail"> · {{ inputReceipt.detail }}</strong>
+  </div>
+  <div
+    v-else
     ref="rootEl"
     class="reachai-interaction"
+    :data-reachai-part="kind === 'confirm' ? 'confirm-card' : 'a2ui-card'"
     :class="[
       `reachai-interaction--${kind}`,
       `reachai-interaction--${state}`,
       { 'is-disabled': isDisabled },
     ]"
     role="region"
-    :aria-label="request.title || request.component || 'interaction'"
+    :aria-label="surfaceBusy ? stateLabel : request.title || request.component || 'interaction'"
   >
-    <header v-if="request.title || request.missing?.length" class="reachai-interaction__header">
+    <header v-if="!surfaceBusy && (request.title || request.missing?.length)" class="reachai-interaction__header">
       <strong v-if="request.title">{{ request.title }}</strong>
       <span v-if="request.missing?.length" class="reachai-interaction__badge">待补充 {{ request.missing.length }} 项</span>
     </header>
@@ -21,16 +32,52 @@
       data-testid="approval-pending-markdown-body"
       v-html="renderedMessageMarkdown"
     />
-    <p v-else-if="request.message && kind !== 'form' && kind !== 'confirm'" class="reachai-interaction__message">{{ request.message }}</p>
+    <p
+      v-else-if="!surfaceBusy && request.message && (kind !== 'form' || workflowInput) && kind !== 'confirm' && ((kind !== 'a2ui' && !workflow) || request.title !== request.message)"
+      class="reachai-interaction__message"
+    >{{ request.message }}</p>
 
     <div v-if="stateLabel" class="reachai-interaction__state" aria-live="polite">{{ stateLabel }}</div>
 
+    <template v-if="kind === 'a2ui'">
+      <A2uiSurface
+        :request="request"
+        :disabled="isDisabled"
+        :busy="surfaceBusy"
+        :retry-result="state === 'failed' ? result : undefined"
+        @submit="submit"
+        @cancel="emitCancel"
+      />
+      <div v-if="canPickAttachment" class="reachai-interaction__actions">
+        <button type="button" class="is-primary" data-reachai-part="attachment-picker"
+          @click="picker?.open(request.interactionId)">选择或上传办公文件</button>
+      </div>
+    </template>
     <!-- host-registered custom renderer -->
     <component
-      v-if="customComponent"
+      v-else-if="customComponent"
       :is="customComponent"
       class="reachai-interaction__custom-host"
     />
+    <A2uiSurface v-else-if="workflow?.kind === 'display'" :request="request" disabled />
+    <form
+      v-else-if="workflowInput"
+      class="reachai-interaction__form reachai-surface"
+      :data-surface-id="surfaceBusy ? undefined : workflowInput.surface.id"
+      novalidate
+      @submit.prevent="workflowInput?.kind === 'form' && submitForm('submit')"
+    >
+      <A2uiSurfaceNode
+        v-if="!surfaceBusy"
+        :node="workflowInput.surface.content"
+        :values="workflowValues"
+        :disabled="isDisabled"
+        :missing="invalidFieldKey || undefined"
+        :workflow="{ fields: request.fields, selectedId: selectedWorkflowChoice, errorId: validationErrorId }"
+        @activate="activateWorkflowButton"
+        @edit="editWorkflowField"
+      />
+    </form>
 
     <!-- form / text_question -->
     <form
@@ -39,143 +86,83 @@
       novalidate
       @submit.prevent="submitForm('submit')"
     >
-      <label v-for="(field, fieldIndex) in request.fields || []" :key="field.key" class="reachai-interaction__field">
-        <span>{{ field.label }}<em v-if="field.required">*</em></span>
-        <input
-          v-if="field.type === 'boolean'"
-          v-model="formValues[field.key]"
-          type="checkbox"
-          :disabled="isDisabled"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-        />
-        <input
-          v-else-if="field.type === 'number' || field.type === 'integer'"
-          v-model.number="formValues[field.key]"
-          type="number"
-          :step="field.type === 'integer' ? '1' : 'any'"
-          :disabled="isDisabled"
-          :placeholder="field.placeholder"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-        />
-        <!-- Embed SDK intentionally accepts browser/OS-owned popup geometry for this native variant. -->
-        <select
-          v-else-if="isSelectField(field)"
-          :value="selectDisplayValue(field)"
-          :multiple="field.type === 'multi_select'"
-          :disabled="isDisabled"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-          @change="onSelectChange(field, $event)"
-        >
-          <option v-for="opt in field.options || []" :key="String(opt.value)" :value="opt.value">
-            {{ opt.label }}
-          </option>
-        </select>
-        <input
-          v-else-if="field.type === 'date'"
-          v-model="formValues[field.key]"
-          type="date"
-          :disabled="isDisabled"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-        />
-        <div v-else-if="field.type === 'file' || field.type === 'upload'" class="reachai-interaction__file-field">
-          <div class="reachai-interaction__file-row">
-            <label
-              class="reachai-interaction__file-trigger"
-              :class="{ 'is-disabled': isDisabled }"
-            >
-              <span>{{ uploadedFileLabels[field.key] ? '更换本地文件' : '选择本地文件' }}</span>
-              <input
-                type="file"
-                class="reachai-interaction__file-native"
+      <A2uiBoundField
+        v-for="(field, fieldIndex) in request.fields || []"
+        :key="field.key" v-model="formValues[field.key]" :field="field" :index="fieldIndex"
+        :projection="localForm"
+        :disabled="isDisabled" :invalid="fieldInvalid(field)" :error-id="validationErrorId"
+      >
+        <label class="reachai-interaction__field">
+          <span>{{ field.label }}<em v-if="field.required">*</em></span>
+          <div v-if="field.type === 'file' || field.type === 'upload'" class="reachai-interaction__file-field">
+            <div class="reachai-interaction__file-row">
+              <label
+                class="reachai-interaction__file-trigger"
+                :class="{ 'is-disabled': isDisabled }"
+              >
+                <span>{{ uploadedFileLabels[field.key] ? '更换本地文件' : '选择本地文件' }}</span>
+                <input
+                  type="file"
+                  class="reachai-interaction__file-native"
+                  :disabled="isDisabled"
+                  @change="onFileFieldChange(field, $event)"
+                />
+              </label>
+              <span v-if="uploadedFileLabels[field.key]" class="reachai-interaction__file-chip">
+                {{ uploadedFileLabels[field.key] }}
+              </span>
+              <span v-else-if="isInlineDataUri(formValues[field.key])" class="reachai-interaction__file-chip">
+                {{ describeInlineDataUri(formValues[field.key]) }}
+              </span>
+              <button
+                v-if="uploadedFileLabels[field.key] || formValues[field.key]"
+                type="button"
+                class="reachai-interaction__file-clear"
                 :disabled="isDisabled"
-                @change="onFileFieldChange(field, $event)"
-              />
-            </label>
-            <span v-if="uploadedFileLabels[field.key]" class="reachai-interaction__file-chip">
-              {{ uploadedFileLabels[field.key] }}
-            </span>
-            <span v-else-if="isInlineDataUri(formValues[field.key])" class="reachai-interaction__file-chip">
-              {{ describeInlineDataUri(formValues[field.key]) }}
-            </span>
-            <button
-              v-if="uploadedFileLabels[field.key] || formValues[field.key]"
-              type="button"
-              class="reachai-interaction__file-clear"
+                @click="clearFileField(field.key)"
+              >
+                清除
+              </button>
+            </div>
+            <input
+              v-if="!isInlineDataUri(formValues[field.key])"
+              :value="String(formValues[field.key] ?? '')"
+              type="text"
               :disabled="isDisabled"
-              @click="clearFileField(field.key)"
-            >
-              清除
-            </button>
+              :placeholder="field.placeholder || '或粘贴文件/图片链接（支持 PDF / Word / Excel / 图片 / 文本）'"
+              :aria-required="field.required || undefined"
+              :aria-invalid="fieldInvalid(field) || undefined"
+              :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
+              :data-interaction-field-index="fieldIndex"
+              @input="formValues[field.key] = ($event.target as HTMLInputElement).value"
+            />
           </div>
-          <input
-            v-if="!isInlineDataUri(formValues[field.key])"
-            :value="String(formValues[field.key] ?? '')"
-            type="text"
-            :disabled="isDisabled"
-            :placeholder="field.placeholder || '或粘贴文件/图片链接（支持 PDF / Word / Excel / 图片 / 文本）'"
-            :aria-required="field.required || undefined"
-            :aria-invalid="fieldInvalid(field) || undefined"
-            :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-            :data-interaction-field-index="fieldIndex"
-            @input="formValues[field.key] = ($event.target as HTMLInputElement).value"
-          />
-        </div>
-        <textarea
-          v-else-if="field.type === 'textarea' || field.type === 'object' || field.type === 'array'"
-          class="resize-none"
-          :value="String(formValues[field.key] ?? '')"
-          rows="3"
-          :disabled="isDisabled"
-          :placeholder="field.placeholder"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-          @input="formValues[field.key] = ($event.target as HTMLTextAreaElement).value"
-        />
-        <input
-          v-else
-          :value="String(formValues[field.key] ?? '')"
-          type="text"
-          :disabled="isDisabled"
-          :placeholder="field.placeholder"
-          :aria-required="field.required || undefined"
-          :aria-invalid="fieldInvalid(field) || undefined"
-          :aria-describedby="fieldInvalid(field) ? validationErrorId : undefined"
-          :data-interaction-field-index="fieldIndex"
-          @input="formValues[field.key] = ($event.target as HTMLInputElement).value"
-        />
-      </label>
+        </label>
+      </A2uiBoundField>
       <div v-if="showActionButtons" class="reachai-interaction__actions">
-        <button type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
-        <button type="submit" class="is-primary" :disabled="isDisabled">提交</button>
+        <A2uiBoundButton :index="0" label="取消" :disabled="isDisabled" @activate="emitCancel" />
+        <A2uiBoundButton :index="1" label="提交" submit primary :disabled="isDisabled" />
       </div>
     </form>
 
     <!-- confirm -->
     <div v-else-if="kind === 'confirm'" class="reachai-interaction__confirm">
+      <div v-if="supervisorReview" class="reachai-interaction__scope">
+        <strong>本人确认</strong>
+        <span v-if="riskLabel">{{ riskLabel }}</span>
+      </div>
       <div
         class="reachai-interaction__confirm-message reachai-interaction__markdown"
         data-testid="confirm-markdown-body"
         v-html="renderedConfirmMessage"
       />
+      <ApprovalComparison v-if="supervisorReview && !approvalBlocked" flattened
+        :args="supervisorReview.arguments" :comparison-keys="supervisorReview.comparisonKeys" />
       <p v-if="request.extension?.approvalBlocked === true" role="status">操作内容未能完整展示，不能确认执行。请缩小操作范围，或在业务页面核对并操作。</p>
       <div v-if="showActionButtons" class="reachai-interaction__actions">
-        <button type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
-        <button type="button" :disabled="isDisabled" @click="submit('reject', { confirm: false })">拒绝</button>
-        <button type="button" class="is-primary" :disabled="isDisabled || request.extension?.approvalBlocked === true" @click="submit('confirm', { confirm: true })">确认</button>
+        <A2uiBoundButton :index="0" label="取消" :disabled="isDisabled" @activate="emitCancel" />
+        <A2uiBoundButton :index="2" label="拒绝" :disabled="isDisabled" @activate="submit('reject', { confirm: false })" />
+        <A2uiBoundButton :index="3" label="确认" primary :disabled="isDisabled || approvalBlocked" @activate="submit('confirm', { confirm: true })" />
       </div>
     </div>
 
@@ -184,16 +171,21 @@
       <p class="reachai-interaction__approval-status" aria-live="polite">{{ approvalText }}</p>
       <p v-if="approvalComment" class="reachai-interaction__approval-comment">意见：{{ approvalComment }}</p>
       <div v-if="state === 'waiting' && !approvalSettled" class="reachai-interaction__actions">
-        <button v-if="!approvalFetcher" type="button" :disabled="isDisabled" @click="submit('continue', {})">刷新进度</button>
-        <button type="button" :disabled="isDisabled || approvalContinuing" @click="emitCancel">撤回</button>
+        <A2uiBoundButton :index="4" label="刷新进度" v-if="!approvalFetcher" :disabled="isDisabled" @activate="submit('continue', {})" />
+        <A2uiBoundButton :index="5" label="撤回" :disabled="isDisabled || approvalContinuing" @activate="emitCancel" />
       </div>
     </div>
 
     <!-- select / choice / multi_select -->
-    <div v-else-if="kind === 'select'" class="reachai-interaction__choice">
-      <label v-for="opt in choiceOptions" :key="String(opt.value)" class="reachai-interaction__option">
+    <div v-else-if="kind === 'select'" class="reachai-interaction__choice" :data-catalog-component="choicePicker?.component">
+      <label
+        v-for="(opt, i) in choiceOptions"
+        :key="choicePicker?.options[i].value"
+        class="reachai-interaction__option"
+        :class="{ 'is-selected': isChoiceOptionSelected(opt.value) }"
+      >
         <input
-          v-if="request.component === 'multi_select'"
+          v-if="choicePicker?.variant === 'multipleSelection'"
           v-model="multiChoice"
           type="checkbox"
           :value="opt.value"
@@ -208,13 +200,13 @@
           :disabled="isDisabled"
         />
         <span class="reachai-interaction__option-copy">
-          <span>{{ opt.label }}</span>
+          <span>{{ choicePicker?.options[i].label }}</span>
           <small v-if="opt.description" class="reachai-interaction__option-desc">{{ opt.description }}</small>
         </span>
       </label>
       <div v-if="showActionButtons" class="reachai-interaction__actions">
-        <button type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
-        <button type="button" class="is-primary" :disabled="isDisabled" @click="submitChoice">选择</button>
+        <A2uiBoundButton :index="0" label="取消" :disabled="isDisabled" @activate="emitCancel" />
+        <A2uiBoundButton :index="6" label="选择" primary :disabled="isDisabled" @activate="submitChoice" />
       </div>
     </div>
 
@@ -310,27 +302,6 @@
       </button>
     </div>
 
-    <!-- page_action -->
-    <div v-else-if="kind === 'page_action'" class="reachai-interaction__page-action">
-      <p>{{ pageActionTitle }}</p>
-      <dl>
-        <div><dt>actionKey</dt><dd>{{ pageActionRequest.actionKey || '-' }}</dd></div>
-        <div><dt>requestId</dt><dd>{{ pageActionRequest.requestId || request.interactionId || '-' }}</dd></div>
-        <div><dt>args</dt><dd>{{ stringify(pageActionRequest.args || {}) }}</dd></div>
-      </dl>
-      <div class="reachai-interaction__actions">
-        <button v-if="pageActionRequest.confirm" type="button" :disabled="isDisabled" @click="emitCancel">取消</button>
-        <button
-          type="button"
-          class="is-primary"
-          :disabled="isDisabled"
-          @click="submit('page_action_ack', { requestId: pageActionRequest.requestId, actionKey: pageActionRequest.actionKey })"
-        >
-          已收到
-        </button>
-      </div>
-    </div>
-
     <!-- custom safe fallback -->
     <div v-else class="reachai-interaction__custom">
       <p class="reachai-interaction__warn">
@@ -344,14 +315,14 @@
     </div>
 
     <p
-      v-if="validationError || errorMessage"
+      v-if="!surfaceBusy && (validationError || errorMessage)"
       :id="validationErrorId"
       class="reachai-interaction__error"
       role="alert"
     >
       {{ validationError || errorMessage }}
     </p>
-    <div v-if="state === 'failed' && retryable !== false" class="reachai-interaction__actions">
+    <div v-if="kind !== 'a2ui' && !workflowInput && state === 'failed' && retryable !== false" class="reachai-interaction__actions">
       <button type="button" class="is-primary" @click="retryLast">重试</button>
     </div>
   </div>
@@ -360,18 +331,29 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch, type Component } from 'vue'
 import { APPROVAL_STATUS_FETCHER } from '../core/approvalStatusContext'
+import { ATTACHMENT_PICKER } from '../core/attachmentPicker'
 import type { ApprovalStatusView } from '../transports/transportTypes'
-import type { InteractionRenderState, UiFieldPayload, UiRequestV1, UiActionPayload } from '../core/conversationTypes'
+import type { ConversationInteractionBlock, InteractionRenderState, UiFieldPayload, UiRequestV1, UiActionPayload } from '../core/conversationTypes'
 import {
   getCustomInteractionRenderer,
   resolveRendererKind,
 } from '../renderers/interactionRegistry'
 import { buildListCardPresentation } from '../renderers/listCardPresentation'
 import { renderSafeMarkdown } from '@/utils/safeMarkdown'
+import A2uiBoundButton from './A2uiBoundButton.vue'
+import ApprovalComparison from './ApprovalComparison.vue'
+import A2uiBoundField from './A2uiBoundField.vue'
+import { boundForm, catalogInput } from '../renderers/boundCatalog'
+import A2uiSurface from './A2uiSurface.vue'
+import A2uiSurfaceNode from './A2uiSurfaceNode.vue'
+import { parseSurface, surfaceSubmission, type SurfaceButton } from '../renderers/a2ui'
+import { selectionSummary } from '../renderers/typedInput'
+import { workflowProjection } from '../renderers/workflowA2ui'
 
 const props = defineProps<{
   request: UiRequestV1
   state?: InteractionRenderState
+  result?: ConversationInteractionBlock['result']
   errorMessage?: string
   retryable?: boolean
   disabled?: boolean
@@ -380,11 +362,72 @@ const props = defineProps<{
 const emit = defineEmits<{
   submit: [action: string, values: Record<string, unknown>]
   cancel: []
-  action: [action: string, values: Record<string, unknown>]
 }>()
 
 const kind = computed(() => resolveRendererKind(props.request.component))
+const approvalBlocked = computed(() => props.request.extension?.approvalBlocked === true)
+const supervisorReview = computed(() => {
+  const { data, extension } = props.request
+  if (kind.value === 'confirm' && extension?.kind === 'SUPERVISOR_POLICY_APPROVAL'
+    && data && typeof data === 'object' && !Array.isArray(data)) return data as Record<string, unknown>
+})
+const riskLabel = computed(() => {
+  const review = supervisorReview.value
+  if (review?.pageEffect === 'PAGE_LOCAL_DRAFT') return '页面草稿'
+  switch (review?.riskLevel) {
+    case 'IRREVERSIBLE': return '不可逆操作'
+    case 'WRITE': return '写入操作'
+    case 'READ': return '读取操作'
+    default: return ''
+  }
+})
+const picker = inject(ATTACHMENT_PICKER, undefined)
+const canPickAttachment = computed(() => {
+  const r = props.request
+  if (r.type !== 'AGENT_DISPLAY' || r.behavior?.blocking !== false || r.extension?.officeAttachment !== 'session-upload'
+    || r.extension?.surfaceDelta || !picker?.current(r.interactionId)) return false
+  const surface = parseSurface(r)
+  return !!surface && surface !== 'deleted' && surface.id === r.interactionId
+})
+const workflow = computed(() => workflowProjection(props.request, props.request.type === 'PRESENT_OUTPUT'
+  && props.request.extension?.a2ui && kind.value === 'table' ? tableColumns.value : []))
+const workflowInput = computed(() => workflow.value?.kind === 'display' ? undefined : workflow.value)
 const state = computed(() => props.state || 'waiting')
+const isSurfaceInput = computed(() => !!workflowInput.value || (kind.value === 'a2ui' && props.request.type === 'AGENT_INPUT'
+  && props.request.behavior?.blocking === true))
+const surfaceBusy = computed(() => isSurfaceInput.value && state.value === 'submitting')
+const inputReceipt = computed<{ label: string; detail?: string } | undefined>(() => {
+  if (!isSurfaceInput.value) return
+  if (state.value === 'cancelled') return { label: '已取消' }
+  if (state.value === 'expired') return { label: '已过期' }
+  if (state.value === 'failed' && props.retryable === false) {
+    return { label: props.errorMessage || '提交失败' }
+  }
+  if (state.value !== 'resolved') return
+  if (props.result?.action === 'cancel') return { label: '已取消' }
+  const projection = workflowInput.value
+  if (projection) {
+    if (projection.kind === 'choice' && props.result?.action === 'choose') {
+      const option = [...projection.choices.values()].find(item => item.value === props.result?.values?.value)
+      if (option) return { label: '已选择', detail: option.label }
+    }
+    if (projection.kind === 'form' && props.result?.action === 'submit') {
+      const count = Object.keys(projection.surface.fields).filter(key => String(props.result?.values?.[key] ?? '').trim()).length
+      return { label: '已填写', detail: `${count} 项` }
+    }
+    return { label: '已提交' }
+  }
+  const surface = parseSurface(props.request)
+  const submission = surfaceSubmission(surface, props.result)
+  if (surface && surface !== 'deleted' && surface.hints && submission?.fields) {
+    const detail = selectionSummary(surface.hints, submission.fields, submission.choiceLabel)
+    if (detail) return { label: '已选择', detail }
+  }
+  if (submission?.choiceLabel) return { label: '已选择', detail: submission.choiceLabel }
+  if (submission?.fields) return { label: '已填写', detail: `${Object.values(submission.fields).filter(value => value.trim()).length} 项` }
+  // A historical entry may carry just the terminal state, without action data.
+  return { label: '已提交' }
+})
 const isDisabled = computed(() =>
   props.disabled
   || state.value === 'submitting'
@@ -410,6 +453,15 @@ const isReadonlyDisplay = computed(() => {
 const showActionButtons = computed(() => !isReadonlyDisplay.value)
 
 const stateLabel = computed(() => {
+  if (kind.value === 'a2ui' && !isSurfaceInput.value) return ''
+  if (kind.value === 'approval_pending' && state.value === 'resolved') return ''
+  if (kind.value === 'confirm' && state.value === 'resolved') {
+    if (props.result?.action === 'reject') return '已拒绝'
+    if (props.result?.action === 'cancel') return '已取消'
+    if (props.result?.action === 'confirm') return '已确认，执行结果请查看后续回执'
+  }
+  if (props.request.type === 'PRESENT_OUTPUT' && props.request.behavior?.blocking === false && state.value === 'resolved') return ''
+  if (surfaceBusy.value && props.result?.action === 'cancel') return '正在取消…'
   switch (state.value) {
     case 'submitting': return '提交中…'
     case 'resolved': return '已提交'
@@ -421,11 +473,21 @@ const stateLabel = computed(() => {
 })
 
 const formValues = reactive<Record<string, string | number | boolean | string[]>>({})
+const localForm = computed(() => boundForm(props.request.interactionId, props.request.fields || [], formValues).createSurface)
 const uploadedFileLabels = reactive<Record<string, string>>({})
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 const choiceValue = ref<string | number | boolean | null>(null)
 const multiChoice = ref<unknown[]>([])
 const lastSubmit = ref<{ action: string; values: Record<string, unknown> } | null>(null)
+const workflowValues = computed(() => Object.fromEntries(
+  Object.keys(workflowInput.value?.surface.fields || {}).map(key => [key, String(formValues[key] ?? '')]),
+))
+const selectedWorkflowChoice = computed(() => {
+  if (workflowInput.value?.kind !== 'choice') return
+  for (const [id, option] of workflowInput.value.choices) {
+    if (option.value === choiceValue.value) return id
+  }
+})
 
 function normalizeFormPrefill(pre: unknown, field: UiFieldPayload): string | number | boolean | string[] {
   if (pre === undefined || pre === null) {
@@ -440,15 +502,31 @@ function normalizeFormPrefill(pre: unknown, field: UiFieldPayload): string | num
 
 watch(
   () => props.request,
-  (req) => {
+  (req, previous) => {
+    if (req.interactionId !== previous?.interactionId) lastSubmit.value = null
     validationError.value = ''
     invalidFieldKey.value = null
     listExpanded.value = false
+    const projection = req.type === 'COLLECT_INPUT' || req.type === 'USER_CHOICE' ? workflowInput.value : undefined
+    const result = projection && state.value !== 'waiting' ? props.result : undefined
+    const draft = projection?.kind === 'form' && previous?.interactionId === req.interactionId
+      ? { ...formValues } : undefined
     Object.keys(formValues).forEach((k) => delete formValues[k])
     Object.keys(uploadedFileLabels).forEach((k) => delete uploadedFileLabels[k])
     for (const field of req.fields || []) {
-      const pre = req.prefilled?.[field.key]
+      let pre = req.prefilled?.[field.key]
+      if (projection?.kind === 'form') {
+        const restored = result?.action === 'submit' ? result.values?.[field.key] : undefined
+        if (draft && pre === previous?.prefilled?.[field.key] && field.key in draft) pre = draft[field.key]
+        else if (typeof restored === 'string' || typeof restored === 'number' || restored === null) pre = restored
+      }
       formValues[field.key] = normalizeFormPrefill(pre, field)
+    }
+    if (projection?.kind === 'choice') {
+      const selected = result?.action === 'choose' ? result.values?.value
+        : previous?.interactionId === req.interactionId ? choiceValue.value : null
+      choiceValue.value = [...projection.choices.values()].find(option => option.value === selected)?.value ?? null
+      return
     }
     const first = req.fields?.[0]
     const firstKey = first?.key
@@ -479,10 +557,6 @@ watch(
   { immediate: true, deep: true },
 )
 
-function isSelectField(field: UiFieldPayload) {
-  return field.type === 'select' || field.type === 'multi_select' || !!field.options?.length
-}
-
 function formValueMissing(field: UiFieldPayload): boolean {
   const value = formValues[field.key]
   return value === '' || value == null || (Array.isArray(value) && !value.length)
@@ -498,24 +572,6 @@ function focusInteractionField(index: number) {
       ?.querySelector<HTMLElement>(`[data-interaction-field-index="${index}"]`)
       ?.focus()
   })
-}
-
-function selectDisplayValue(field: UiFieldPayload): string | number | readonly string[] | undefined {
-  const value = formValues[field.key]
-  if (field.type === 'multi_select') {
-    return Array.isArray(value) ? value.map(String) : []
-  }
-  if (typeof value === 'string' || typeof value === 'number') return value
-  return value == null ? undefined : String(value)
-}
-
-function onSelectChange(field: UiFieldPayload, event: Event) {
-  const target = event.target as HTMLSelectElement
-  if (field.type === 'multi_select') {
-    formValues[field.key] = Array.from(target.selectedOptions).map((opt) => opt.value)
-  } else {
-    formValues[field.key] = target.value
-  }
 }
 
 function isInlineDataUri(value: unknown): boolean {
@@ -569,6 +625,11 @@ function onFileFieldChange(field: UiFieldPayload, event: Event) {
   reader.readAsDataURL(file)
 }
 
+const choicePicker = computed(() => {
+  const node = catalogInput({ key: 'choice', label: props.request.title || '',
+    type: props.request.component === 'multi_select' ? 'multi_select' : 'select', options: choiceOptions.value }, 0)
+  return node?.component === 'ChoicePicker' ? node : undefined
+})
 const choiceOptions = computed(() => {
   if (props.request.options?.length) return props.request.options
   const field = props.request.fields?.[0]
@@ -648,17 +709,6 @@ const detailItems = computed(() => {
   return Object.entries(source || {}).map(([key, value]) => ({ key, label: key, value }))
 })
 
-const pageActionRequest = computed(() => {
-  const ext = props.request.extension?.pageActionRequest
-  if (ext && typeof ext === 'object') return ext as Record<string, unknown>
-  if (props.request.data && typeof props.request.data === 'object') return props.request.data as Record<string, unknown>
-  return {}
-})
-
-const pageActionTitle = computed(() =>
-  String(pageActionRequest.value.title || props.request.title || '页面动作'),
-)
-
 const renderedMessageMarkdown = computed(() => renderSafeMarkdown(props.request.message || ''))
 const renderedConfirmMessage = computed(() => renderSafeMarkdown(props.request.message || '请确认是否继续。'))
 const renderedDisplayMarkdown = computed(() => {
@@ -720,26 +770,67 @@ function actionButtonPrimary(action: UiActionPayload): boolean {
 }
 
 function submit(action: string, values: Record<string, unknown>) {
-  if (isDisabled.value) return
+  if (isDisabled.value || (action === 'confirm' && approvalBlocked.value)) return
   lastSubmit.value = { action, values }
   emit('submit', action, values)
-  emit('action', action, values)
+}
+
+function activateWorkflowButton(button: SurfaceButton) {
+  const projection = workflowInput.value
+  if (!projection || isDisabled.value) return
+  if (button.name === 'cancel') return emitCancel()
+  const option = projection.choices.get(button.id)
+  if (!option) return
+  choiceValue.value = option.value
+  submitChoice()
+}
+
+function editWorkflowField(key: string, value: string) {
+  const projection = workflowInput.value
+  if (isDisabled.value || projection?.kind !== 'form' || !(key in projection.surface.fields)) return
+  formValues[key] = value
+  if (invalidFieldKey.value === key) {
+    invalidFieldKey.value = null
+    validationError.value = ''
+  }
 }
 
 function submitForm(action: string) {
+  if (isDisabled.value) return
   const fields = props.request.fields || []
+  const values: Record<string, unknown> = { ...formValues }
+  const projected = workflowInput.value?.kind === 'form'
   for (let index = 0; index < fields.length; index += 1) {
     const field = fields[index]
-    if (field?.required && formValueMissing(field)) {
+    const missing = formValueMissing(field) || (projected && !String(values[field.key]).trim())
+    if (field.required && missing) {
       invalidFieldKey.value = field.key
       validationError.value = `请填写必填项：${field.label || field.key}`
       focusInteractionField(index)
       return
     }
+    if (projected && ['number', 'integer', 'int'].includes(field.type)) {
+      const value = missing ? null : Number(values[field.key])
+      const integer = field.type !== 'number'
+      if (value !== null && !(integer ? Number.isSafeInteger(value) : Number.isFinite(value))) {
+        invalidFieldKey.value = field.key
+        validationError.value = `${field.label}请填写有效${integer ? '整数' : '数字'}`
+        focusInteractionField(index)
+        return
+      }
+      values[field.key] = value
+    }
   }
   invalidFieldKey.value = null
   validationError.value = ''
-  submit(action, { ...formValues })
+  submit(action, values)
+}
+
+function isChoiceOptionSelected(value: unknown): boolean {
+  if (choicePicker.value?.variant === 'multipleSelection') {
+    return multiChoice.value.includes(value)
+  }
+  return choiceValue.value !== null && choiceValue.value !== '' && choiceValue.value === value
 }
 
 function submitChoice() {
@@ -773,6 +864,7 @@ const approvalView = ref<ApprovalStatusView | null>(null)
 const approvalContinuing = ref(false)
 let approvalTimer: ReturnType<typeof setTimeout> | null = null
 let approvalStopped = false
+let approvalGeneration = 0
 
 const approvalExtension = computed(() => {
   const ext = props.request.extension as Record<string, unknown> | undefined
@@ -808,6 +900,8 @@ const approvalText = computed(() => {
     case 'CONTINUED_TIMEOUT': return '审批已超时，已按超时分支继续执行'
     case 'WITHDRAWN': return '已撤回'
     case 'EXPIRED': return '审批已超时，这次运行已结束'
+    case 'COMPLETED': return '审批处理已结束，请核对后续执行回执'
+    case 'FAILED': return '审批处理失败，请核对进度'
     default:
       if (state.value === 'cancelled') return '已撤回'
       if (state.value === 'resolved') return '已处理'
@@ -816,6 +910,7 @@ const approvalText = computed(() => {
 })
 
 function stopApprovalPolling() {
+  approvalGeneration++
   approvalStopped = true
   if (approvalTimer) clearTimeout(approvalTimer)
   approvalTimer = null
@@ -825,8 +920,11 @@ async function pollApproval() {
   approvalTimer = null
   const fetcher = approvalFetcher.value
   if (approvalStopped || !fetcher || kind.value !== 'approval_pending' || state.value !== 'waiting') return
-  const view = await fetcher(props.request.interactionId).catch(() => null)
-  if (approvalStopped) return
+  const id = props.request.interactionId
+  const generation = approvalGeneration
+  const response = await fetcher(id).catch(() => null)
+  if (approvalStopped || generation !== approvalGeneration || id !== props.request.interactionId) return
+  const view = response?.interactionId === id ? response : null
   if (view) approvalView.value = view
   const status = String(view?.status || '').toUpperCase()
   if (
@@ -848,11 +946,16 @@ async function pollApproval() {
 }
 
 onMounted(() => {
-  if (kind.value === 'approval_pending' && state.value === 'waiting') void pollApproval()
+  if (kind.value === 'approval_pending' && state.value === 'waiting' && !approvalSettled.value) void pollApproval()
 })
-watch(state, (next) => {
-  if (kind.value !== 'approval_pending') return
-  if (next === 'waiting' && !approvalTimer && !approvalContinuing.value) {
+watch([kind, () => props.request.interactionId, state], ([nextKind, id, next], [previousKind, previousId]) => {
+  if (id !== previousId || nextKind !== previousKind) {
+    stopApprovalPolling()
+    approvalView.value = null
+    approvalContinuing.value = false
+  }
+  if (nextKind !== 'approval_pending') return
+  if (next === 'waiting' && !approvalTimer && !approvalContinuing.value && !approvalSettled.value) {
     approvalStopped = false
     void pollApproval()
   } else if (next !== 'waiting') {
@@ -864,21 +967,50 @@ onBeforeUnmount(stopApprovalPolling)
 function emitCancel() {
   if (isDisabled.value) return
   emit('cancel')
-  emit('action', 'cancel', {})
 }
 
 function retryLast() {
-  if (isDisabled.value) return
-  if (lastSubmit.value) {
-    emit('submit', lastSubmit.value.action, lastSubmit.value.values)
-    emit('action', lastSubmit.value.action, lastSubmit.value.values)
-  }
+  if (lastSubmit.value) submit(lastSubmit.value.action, lastSubmit.value.values)
 }
 </script>
 
 <style scoped>
+.reachai-interaction__receipt {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 22%, var(--reachai-chat-border, #e2e8f0));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 8%, var(--reachai-chat-surface, #ffffff));
+  color: var(--reachai-chat-text-secondary);
+  font-family: var(--reachai-chat-font-family, inherit);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.reachai-interaction__receipt.is-submitted span {
+  color: color-mix(in srgb, var(--reachai-chat-primary) 55%, var(--reachai-chat-text));
+}
+.reachai-interaction__receipt strong {
+  color: var(--reachai-chat-text);
+  font-weight: 600;
+}
+.reachai-interaction__receipt[role="alert"] {
+  border-color: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 32%, transparent);
+  background: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 6%, var(--reachai-chat-surface, #ffffff));
+  color: var(--reachai-chat-danger);
+}
 .reachai-interaction__approval p {
   margin: 0 0 6px;
+}
+.reachai-interaction__scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin-block: 4px 8px;
+  font-size: 13px;
 }
 
 .reachai-interaction__approval-status {
@@ -906,38 +1038,112 @@ function retryLast() {
 }
 .reachai-interaction__header {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 9px;
+  font-size: 13px;
 }
 .reachai-interaction__badge,
 .reachai-interaction__state {
-  font-size: 12px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
   color: var(--reachai-chat-text-muted, #5b6b69);
+}
+.reachai-interaction--confirm {
+  border-color: color-mix(in srgb, var(--reachai-chat-warning, #d97706) 42%, var(--reachai-chat-border, #e2e8f0));
+  background: color-mix(in srgb, var(--reachai-chat-warning, #f59e0b) 6%, var(--reachai-chat-surface, #ffffff));
+}
+.reachai-interaction--confirm p[role="status"] {
+  margin: 8px 0 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--reachai-chat-danger, #b42318) 28%, transparent);
+  background: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 6%, var(--reachai-chat-surface, #ffffff));
+  color: var(--reachai-chat-danger, #b42318);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.reachai-interaction__choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reachai-interaction__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--reachai-chat-border, #e2e8f0);
+  border-radius: 8px;
+  background: var(--reachai-chat-surface, #ffffff);
+  cursor: pointer;
+  transition: border-color 130ms ease, background 130ms ease;
+}
+.reachai-interaction__option:hover {
+  border-color: var(--reachai-chat-primary, #6366f1);
+}
+.reachai-interaction__option.is-selected {
+  border-color: var(--reachai-chat-primary, #6366f1);
+  background: color-mix(in srgb, var(--reachai-chat-primary, #6366f1) 8%, var(--reachai-chat-surface, #ffffff));
+}
+.reachai-interaction__option input {
+  margin: 2px 0 0;
+  accent-color: var(--reachai-chat-primary, #6366f1);
+}
+.reachai-interaction__option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.reachai-interaction__option-desc {
+  color: var(--reachai-chat-text-muted, #64748b);
+  font-size: 11.5px;
+  font-weight: 400;
 }
 .reachai-interaction__field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   margin-bottom: 10px;
-  font-size: 13px;
+  font-size: 12.5px;
+  font-weight: 550;
 }
 .reachai-interaction__field em {
   color: var(--reachai-chat-danger, #b42318);
   margin-left: 2px;
+  font-style: normal;
 }
 .reachai-interaction__field input,
 .reachai-interaction__field select,
 .reachai-interaction__field textarea,
 .reachai-interaction__actions button {
   font: inherit;
-  border: 1px solid var(--reachai-chat-glass-border-soft, var(--reachai-chat-border, #d7e0de));
+  font-weight: 450;
+  border: 1px solid var(--reachai-chat-border-strong, var(--reachai-chat-glass-border-soft, var(--reachai-chat-border, #d7e0de)));
   border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--reachai-chat-glass-control, var(--reachai-chat-surface-muted, #f5f7f7));
+  padding: 7px 10px;
+  background: var(--reachai-chat-glass-control, var(--reachai-chat-surface, #ffffff));
   color: inherit;
   max-width: 100%;
   box-sizing: border-box;
+  transition: border-color 130ms ease, box-shadow 130ms ease, background 130ms ease;
+}
+.reachai-interaction__field input:focus,
+.reachai-interaction__field select:focus,
+.reachai-interaction__field textarea:focus {
+  outline: none;
+  border-color: var(--reachai-chat-primary, #6366f1);
+  box-shadow: 0 0 0 3px rgb(var(--reachai-chat-primary-rgb, 99 102 241) / 0.12);
+}
+.reachai-interaction__field [aria-invalid="true"] {
+  border-color: var(--reachai-chat-danger, #b42318);
+  background: color-mix(in srgb, var(--reachai-chat-danger, #b42318) 4%, var(--reachai-chat-surface, #ffffff));
 }
 .reachai-interaction__field textarea {
   resize: none;
@@ -1001,13 +1207,28 @@ function retryLast() {
 .reachai-interaction__actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: 10px;
+}
+.reachai-interaction__actions button {
+  cursor: pointer;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.reachai-interaction__actions button:hover:not(:disabled) {
+  border-color: var(--reachai-chat-primary, #0f766e);
 }
 .reachai-interaction__actions button.is-primary {
   background: var(--reachai-chat-primary, #0f766e);
   color: var(--reachai-chat-primary-contrast, #fff);
-  border-color: transparent;
+  border-color: var(--reachai-chat-primary, #0f766e);
+  font-weight: 600;
+}
+.reachai-interaction__actions button.is-primary:hover:not(:disabled) {
+  background: var(--reachai-chat-primary-deep, var(--reachai-chat-primary, #0f766e));
+  border-color: var(--reachai-chat-primary-deep, var(--reachai-chat-primary, #0f766e));
 }
 .reachai-interaction__actions button:disabled {
   opacity: 0.55;
@@ -1025,17 +1246,14 @@ function retryLast() {
   text-align: left;
   background: var(--reachai-chat-glass-control, transparent);
 }
-.reachai-interaction__detail dl,
-.reachai-interaction__page-action dl {
+.reachai-interaction__detail dl {
   margin: 0;
 }
-.reachai-interaction__detail dt,
-.reachai-interaction__page-action dt {
+.reachai-interaction__detail dt {
   font-size: 12px;
   color: var(--reachai-chat-text-muted, #5b6b69);
 }
-.reachai-interaction__detail dd,
-.reachai-interaction__page-action dd {
+.reachai-interaction__detail dd {
   margin: 0 0 8px;
   font-size: 13px;
 }

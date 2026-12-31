@@ -96,7 +96,6 @@ export function parseSandboxImageManifest(rawInput) {
   return {
     schema: SANDBOX_MANIFEST_SCHEMA,
     components: orderedSpecs.map((item) => item.id),
-    languageSpecs: orderedSpecs.filter((item) => item.kind === 'language'),
     pythonSpecs: orderedSpecs.filter((item) => item.kind === 'python'),
     nodeSpecs: orderedSpecs.filter((item) => item.kind === 'node'),
     systemSpecs: orderedSpecs.filter((item) => item.kind === 'system'),
@@ -342,7 +341,8 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       );
       return 0;
     }
-    if (arg === '-i' || arg === '--input' || arg === '--manifest' || arg === '--spec') {
+    if (arg === '-i' || arg === '--input') {
+      if (inputPath) throw new SandboxImageManifestError('SANDBOX_CLI_ARGS_INVALID', '重复指定输入清单参数');
       inputPath = requireNextArg(argv, ++i, arg);
     } else if (arg === '-o' || arg === '--output') {
       outputPath = requireNextArg(argv, ++i, arg);

@@ -58,7 +58,7 @@ const emit = defineEmits<{
   (e: 'clear-format'): void
   (e: 'set-align', align: 'left' | 'center' | 'right' | 'justify'): void
   (e: 'set-line-height', lineHeight: number): void
-  (e: 'insert-block', kind: 'paragraph' | 'heading' | 'table' | 'image' | 'pageBreak'): void
+  (e: 'insert-block', kind: 'paragraph' | 'table' | 'image' | 'pageBreak'): void
   (e: 'toggle-find'): void
   (e: 'comment'): void
   (e: 'ask'): void

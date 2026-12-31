@@ -156,9 +156,8 @@ final class ActivityRecorder
             return false;
         }
         try {
-            $answer = $this->registry->post('/api/activity-ingress/projects/' . $this->projectCode . '/events',
+            $data = $this->registry->post('/api/activity-ingress/projects/' . $this->projectCode . '/events',
                 ['sdk' => self::SDK, 'events' => $events], false, true, true, $this->timeoutSeconds);
-            $data = isset($answer['data']) && is_array($answer['data']) ? $answer['data'] : $answer;
             $changed = false;
             if (array_key_exists('enabled', $data) && is_bool($data['enabled'])) {
                 if ($data['enabled'] === false) {

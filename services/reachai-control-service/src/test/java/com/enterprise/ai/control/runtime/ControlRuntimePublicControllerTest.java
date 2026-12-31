@@ -48,12 +48,12 @@ class ControlRuntimePublicControllerTest {
                 .getDeclaredMethod("clearAgentSession", String.class, String.class);
         Method routeEvaluation = ControlRuntimePublicController.class.getDeclaredMethod("routeEvaluation", int.class);
         Method getTrace = ControlRuntimePublicController.class.getDeclaredMethod("getTrace", String.class);
-        Method listRecentTraces = ControlRuntimePublicController.class
-                .getDeclaredMethod("listRecentTraces", String.class, int.class, int.class);
         Method runOpsDetail = ControlRuntimePublicController.class.getDeclaredMethod("runOpsDetail", String.class);
         Method runOpsRecent = ControlRuntimePublicController.class
                 .getDeclaredMethod("runOpsRecent", String.class, String.class, String.class, String.class,
                         String.class, String.class, String.class, int.class, int.class);
+        Method runOpsOverview = ControlRuntimePublicController.class
+                .getDeclaredMethod("runOpsOverview", String.class, int.class);
         Method runOpsDiagnostics = ControlRuntimePublicController.class
                 .getDeclaredMethod("runOpsDiagnostics", String.class, String.class, String.class, String.class,
                         String.class, String.class, String.class, int.class, int.class);
@@ -152,9 +152,6 @@ class ControlRuntimePublicControllerTest {
                 .getDeclaredMethod("submitRuntimeDebugSessionStream", String.class, Map.class);
         Method listHumanApprovals = ControlRuntimePublicController.class
                 .getDeclaredMethod("listHumanApprovals", String.class, String.class, int.class);
-        Method listGuardDecisions = ControlRuntimePublicController.class
-                .getDeclaredMethod("listGuardDecisions", String.class, String.class, String.class, String.class,
-                        String.class, String.class, String.class, int.class);
 
         assertArrayEquals(new String[] {"/api/runtime/agents/execute"},
                 executeAgent.getAnnotation(PostMapping.class).value());
@@ -167,9 +164,9 @@ class ControlRuntimePublicControllerTest {
         assertArrayEquals(new String[] {"/api/runtime/agents/route-evaluation"},
                 routeEvaluation.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/traces/{traceId}"}, getTrace.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/api/traces/recent"}, listRecentTraces.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/{traceId}"}, runOpsDetail.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/recent"}, runOpsRecent.getAnnotation(GetMapping.class).value());
+        assertArrayEquals(new String[] {"/api/runops/overview"}, runOpsOverview.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/diagnostics"}, runOpsDiagnostics.getAnnotation(GetMapping.class).value());
         assertArrayEquals(new String[] {"/api/runops/traces/{traceId}/compare/{candidateTraceId}"},
                 runOpsCompare.getAnnotation(GetMapping.class).value());
@@ -260,41 +257,12 @@ class ControlRuntimePublicControllerTest {
                 submitRuntimeDebugSessionStream.getAnnotation(PostMapping.class).value());
         assertArrayEquals(new String[] {"/api/runtime/interactions/human-approvals"},
                 listHumanApprovals.getAnnotation(GetMapping.class).value());
-        assertArrayEquals(new String[] {"/api/trace-center/guard-decisions"},
-                listGuardDecisions.getAnnotation(GetMapping.class).value());
-    }
-
-    @Test
-    void delegatesTraceCenterGuardDecisionsToRuntimeService() {
-        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
-        ResponseEntity<Object> expected = ResponseEntity.ok(java.util.List.of(Map.of(
-                "traceId", "trace-1",
-                "targetName", "orders.search",
-                "decision", "DENY")));
-        when(runtimeProxyClient.listGuardDecisions("trace-1", "TOOL_ACL", "TOOL", "orders.search",
-                "DENY", null, null, 50)).thenReturn(expected);
-
-        ResponseEntity<Object> response = controller.listGuardDecisions(
-                "trace-1",
-                "TOOL_ACL",
-                "TOOL",
-                "orders.search",
-                "DENY",
-                null,
-                null,
-                50);
-
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertEquals(expected.getBody(), response.getBody());
-        verify(runtimeProxyClient).listGuardDecisions("trace-1", "TOOL_ACL", "TOOL", "orders.search",
-                "DENY", null, null, 50);
     }
 
     @Test
     void delegatesAgentExecutionToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = Map.of("agentId", "agent-1", "input", "hello");
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.status(HttpStatus.ACCEPTED)
                 .body(Map.of("traceId", "trace-1", "status", "RUNNING"));
@@ -309,7 +277,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void dropsClientSuppliedRuntimeDebugTargetKey() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = new LinkedHashMap<>(Map.of("agentId", "agent-1", "input", "hello",
                 ControlRuntimePublicController.DEBUG_CONFIG_VERSION_KEY, 12));
         when(runtimeProxyClient.executeAgent(any())).thenReturn(ResponseEntity.ok(Map.of()));
@@ -322,7 +290,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void debuggingAConfigVersionRequiresConsoleLogin() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = Map.of("agentId", "agent-1", "input", "hello", "debugConfigVersionId", 12);
 
         org.springframework.web.server.ResponseStatusException denied = org.junit.jupiter.api.Assertions.assertThrows(
@@ -336,10 +304,9 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesDetailedAgentExecutionToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = Map.of("agentId", "agent-1", "message", "hello");
-        ResponseEntity<Map<String, Object>> delegated = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_AGENT_EXECUTION_PENDING"));
+        ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of("traceId", "trace-1", "status", "COMPLETED"));
         when(runtimeProxyClient.executeAgentDetailed(request)).thenReturn(delegated);
 
         ResponseEntity<Map<String, Object>> response = controller.executeAgentDetailed(null, request);
@@ -351,7 +318,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesTraceLookupToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
                 "traceId", "trace-1",
                 "status", "SUCCESS"
@@ -365,24 +332,9 @@ class ControlRuntimePublicControllerTest {
     }
 
     @Test
-    void delegatesRecentTraceListToRuntimeService() {
-        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
-        ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
-                "items", java.util.List.of(Map.of("traceId", "trace-1"))
-        ));
-        when(runtimeProxyClient.listRecentTraces("user-1", 7, 10)).thenReturn(delegated);
-
-        ResponseEntity<Map<String, Object>> response = controller.listRecentTraces("user-1", 7, 10);
-
-        assertEquals(delegated, response);
-        verify(runtimeProxyClient).listRecentTraces("user-1", 7, 10);
-    }
-
-    @Test
     void delegatesRouteEvaluationToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
                 "days", 30,
                 "traceCount", 7
@@ -398,7 +350,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesRunOpsDetailToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
                 "summary", Map.of("traceId", "trace-1", "status", "SUCCESS")
         ));
@@ -413,25 +365,25 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesRunOpsRecentToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<List<Map<String, Object>>> delegated = ResponseEntity.ok(
                 List.of(Map.of("traceId", "trace-1")));
         when(runtimeProxyClient.runOpsRecent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14))
+                "demoqa", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14))
                 .thenReturn(delegated);
 
         ResponseEntity<List<Map<String, Object>>> response = controller.runOpsRecent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14);
+                "demoqa", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14);
 
         assertEquals(delegated, response);
         verify(runtimeProxyClient).runOpsRecent(
-                "qmssmp", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14);
+                "demoqa", "SUCCESS", "AGENT", "DEBUG", "agent-1", "user-1", null, 25, 14);
     }
 
     @Test
     void delegatesRunOpsCompareToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
                 "baseline", Map.of("traceId", "baseline"),
                 "candidate", Map.of("traceId", "candidate")
@@ -447,45 +399,29 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesRunOpsDiagnosticsToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Map<String, Object>> delegated = ResponseEntity.ok(Map.of(
                 "failureClusters", java.util.List.of(),
                 "versionComparisons", java.util.List.of()
         ));
         when(runtimeProxyClient.runOpsDiagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14))
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14))
                 .thenReturn(delegated);
 
         ResponseEntity<Map<String, Object>> response = controller.runOpsDiagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
 
         assertEquals(delegated, response);
         verify(runtimeProxyClient).runOpsDiagnostics(
-                "qmssmp", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
-    }
-
-    @Test
-    void delegatesRunOpsReplayToRuntimeService() {
-        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
-        Map<String, Object> request = Map.of("messageOverride", "replay this");
-        ResponseEntity<Map<String, Object>> delegated = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_RUNOPS_REPLAY_PENDING"));
-        when(runtimeProxyClient.runOpsReplay("trace-1", request)).thenReturn(delegated);
-
-        ResponseEntity<Map<String, Object>> response = controller.runOpsReplay("trace-1", request);
-
-        assertEquals(delegated, response);
-        verify(runtimeProxyClient).runOpsReplay("trace-1", request);
+                "demoqa", "FAILED", "AGENT", "EMBED", "agent-1", "user-1", null, 25, 14);
     }
 
     @Test
     void relaysAgentExecutionStreamWithoutFeignBuffering() throws Exception {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, streamProxy);
-        Map<String, Object> request = Map.of("message", "hello");
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).stream(streamProxy).build();
+        Map<String, Object> request = Map.of("agentId", "agent-1", "message", "hello");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> response =
@@ -503,21 +439,21 @@ class ControlRuntimePublicControllerTest {
     void agentSyncWithBearerUsesSignedTrustedGateway() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        when(gateway.executionTarget("a1")).thenReturn(ResponseEntity.ok(Map.of("id", "a1", "projectCode", "orders")));
         PlatformBearerAuthService bearerAuthService = mock(PlatformBearerAuthService.class);
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(42L);
         user.setStatus("ACTIVE");
         when(bearerAuthService.resolveBearerPrincipal("Bearer tok")).thenReturn(Optional.of(PlatformPrincipal.fromUser(user)));
-        when(gateway.executeTrusted(any(), eq("AGENT"), eq("42")))
+        when(gateway.executeTrusted(any(), eq("AGENT"), eq("mapped-42")))
                 .thenReturn(ResponseEntity.ok(Map.of("success", true, "answer", "ok")));
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, null, gateway, bearerAuthService);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).execution(gateway).auth(bearerAuthService).build();
 
         ResponseEntity<Map<String, Object>> response = controller.executeAgent(
                 "Bearer tok", Map.of("agentId", "a1", "message", "hi", "userId", "attacker"));
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
-        verify(gateway).executeTrusted(any(), eq("AGENT"), eq("42"));
+        verify(gateway).executeTrusted(any(), eq("AGENT"), eq("mapped-42"));
         verify(runtimeProxyClient, never()).executeAgent(any());
     }
 
@@ -526,6 +462,7 @@ class ControlRuntimePublicControllerTest {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        when(gateway.executionTarget("a1")).thenReturn(ResponseEntity.ok(Map.of("id", "a1", "projectCode", "orders")));
         PlatformBearerAuthService bearerAuthService = mock(PlatformBearerAuthService.class);
         PersonalMemoryIdentityResolver identityResolver = mock(PersonalMemoryIdentityResolver.class);
         PlatformUserEntity user = new PlatformUserEntity();
@@ -539,8 +476,7 @@ class ControlRuntimePublicControllerTest {
                 .thenReturn(ResponseEntity.ok(Map.of("success", true)));
         when(gateway.clearTrusted("s1", "AGENT", "default", "runtime-user-42"))
                 .thenReturn(ResponseEntity.noContent().build());
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, streamProxy, gateway, bearerAuthService, identityResolver);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).stream(streamProxy).execution(gateway).auth(bearerAuthService).identities(identityResolver).build();
 
         ResponseEntity<Map<String, Object>> response = controller.executeAgent(
                 "Bearer tok", Map.of("agentId", "a1", "message", "hi"));
@@ -562,22 +498,22 @@ class ControlRuntimePublicControllerTest {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RuntimeAgentStreamProxy streamProxy = mock(RuntimeAgentStreamProxy.class);
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
+        when(gateway.executionTarget("a1")).thenReturn(ResponseEntity.ok(Map.of("id", "a1", "projectCode", "orders")));
         PlatformBearerAuthService bearerAuthService = mock(PlatformBearerAuthService.class);
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(42L);
         user.setStatus("ACTIVE");
         when(bearerAuthService.resolveBearerPrincipal("Bearer tok")).thenReturn(Optional.of(PlatformPrincipal.fromUser(user)));
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, streamProxy, gateway, bearerAuthService);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).stream(streamProxy).execution(gateway).auth(bearerAuthService).build();
         Map<String, Object> request = Map.of("agentId", "a1", "message", "hello");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
 
         controller.executeAgentStream("Bearer tok", request).getBody().writeTo(output);
 
-        verify(gateway).streamTrusted(eq(Map.of("agentId", "a1", "message", "hello", "userId", "42",
+        verify(gateway).streamTrusted(eq(Map.of("agentId", "a1", "message", "hello", "userId", "mapped-42",
                 "tenantId", "default", "roles", List.of(),
-                "metadata", Map.of("tenantId", "default", "roles", List.of(), "userId", "42"))),
-                eq("AGENT"), eq("42"), eq(output), any());
+                "metadata", Map.of("tenantId", "default", "roles", List.of(), "userId", "mapped-42"))),
+                eq("AGENT"), eq("mapped-42"), eq(output), any());
         verify(streamProxy, never()).stream(any(Map.class), any());
     }
 
@@ -585,7 +521,7 @@ class ControlRuntimePublicControllerTest {
     void relaysDebugSessionStreamsWithoutFeignBuffering() throws Exception {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         RuntimeDebugSessionGateway gateway = mock(RuntimeDebugSessionGateway.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         controller.setDebugSessionGateway(gateway);
         Map<String, Object> request = Map.of("targetType", "WORKFLOW_DRAFT");
         when(gateway.streamCreate(request)).thenReturn(ResponseEntity.ok(output -> output.write("create".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
@@ -610,13 +546,12 @@ class ControlRuntimePublicControllerTest {
         PlatformUserEntity user = new PlatformUserEntity();
         user.setId(42L);
         when(bearerAuthService.resolveBearerPrincipal("Bearer tok")).thenReturn(Optional.of(PlatformPrincipal.fromUser(user)));
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, null, gateway, bearerAuthService);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).execution(gateway).auth(bearerAuthService).build();
         ResponseEntity<Void> cleared = ResponseEntity.noContent().build();
-        when(gateway.clearTrusted("s1", "AGENT", "default", "42")).thenReturn(cleared);
+        when(gateway.clearTrusted("s1", "AGENT", "default", "mapped-42")).thenReturn(cleared);
 
         assertEquals(cleared, controller.clearAgentSession("Bearer tok", "s1"));
-        verify(gateway).clearTrusted("s1", "AGENT", "default", "42");
+        verify(gateway).clearTrusted("s1", "AGENT", "default", "mapped-42");
     }
 
     @Test
@@ -625,8 +560,7 @@ class ControlRuntimePublicControllerTest {
         RuntimeTrustedAgentExecutionGateway gateway = mock(RuntimeTrustedAgentExecutionGateway.class);
         PlatformBearerAuthService bearerAuthService = mock(PlatformBearerAuthService.class);
         when(bearerAuthService.resolveBearerPrincipal(null)).thenReturn(Optional.empty());
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(
-                runtimeProxyClient, null, null, gateway, bearerAuthService);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).execution(gateway).auth(bearerAuthService).build();
 
         ResponseEntity<Void> response = controller.clearAgentSession(null, "s1");
 
@@ -637,7 +571,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesGatewayAgentChatToRuntimeChatWithoutRetiredPlatformProxy() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("message", "hello");
         request.put("sessionId", "s1");
@@ -667,7 +601,7 @@ class ControlRuntimePublicControllerTest {
     @SuppressWarnings("unchecked")
     void delegatesGatewayCatalogToRuntimeAgentCatalogWithoutRetiredPlatformProxy() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> visible = new LinkedHashMap<>();
         visible.put("id", "agent-1");
         visible.put("keySlug", "orders-bot");
@@ -702,12 +636,12 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowCrudToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = Map.of("keySlug", "orders", "name", "Orders");
         ResponseEntity<Object> list = ResponseEntity.ok(java.util.List.of(request));
         ResponseEntity<Object> created = ResponseEntity.status(HttpStatus.CREATED).body(request);
         ResponseEntity<Object> updated = ResponseEntity.ok(request);
-        ResponseEntity<Object> found = ResponseEntity.ok(request);
+        ResponseEntity<Object> found = ResponseEntity.ok(Map.of("id", "wf-1", "keySlug", "orders"));
         ResponseEntity<Object> deleted = ResponseEntity.noContent().build();
         when(runtimeProxyClient.listWorkflows(
                 7L, "orders", "GENERAL", "USER", "DRAFT")).thenReturn(list);
@@ -717,6 +651,10 @@ class ControlRuntimePublicControllerTest {
         when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(found);
         when(runtimeProxyClient.updateWorkflow("wf-1", request)).thenReturn(updated);
         when(runtimeProxyClient.deleteWorkflow("wf-1")).thenReturn(deleted);
+        var lifecycle = mock(WorkflowExternalApiAccessService.class);
+        controller.setWorkflowExternalApiAccessService(lifecycle);
+        when(lifecycle.deleteWorkflow(eq("wf-1"), any())).thenAnswer(invocation ->
+                invocation.<java.util.function.Supplier<ResponseEntity<Object>>>getArgument(1).get());
 
         assertEquals(list, controller.listWorkflows(
                 7L, "orders", "GENERAL", "USER", "DRAFT"));
@@ -731,7 +669,7 @@ class ControlRuntimePublicControllerTest {
         verify(runtimeProxyClient).searchWorkflows(
                 7L, "orders", "GENERAL", "USER", "DRAFT", "order", 1, 20);
         verify(runtimeProxyClient).createWorkflow(request);
-        verify(runtimeProxyClient).getWorkflow("wf-1");
+        verify(runtimeProxyClient, times(3)).getWorkflow("wf-1");
         verify(runtimeProxyClient).updateWorkflow("wf-1", request);
         verify(runtimeProxyClient).deleteWorkflow("wf-1");
     }
@@ -739,7 +677,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowGraphNodeTypesToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         ResponseEntity<Object> delegated = ResponseEntity.ok(java.util.List.of(Map.of("type", "LLM")));
         when(runtimeProxyClient.graphNodeTypes()).thenReturn(delegated);
 
@@ -752,7 +690,9 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowRuntimeValidationToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
+        when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectId", 7L, "projectCode", "orders")));
         Map<String, Object> request = Map.of("workflowId", "wf-1");
         ResponseEntity<Object> delegated = ResponseEntity.ok(Map.of("valid", true));
         when(runtimeProxyClient.validateWorkflowRuntime(request)).thenReturn(delegated);
@@ -766,7 +706,9 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowStudioStateAndSaveToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
+        when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectId", 7L, "projectCode", "orders")));
         Map<String, Object> request = Map.of("graphSpecJson", "{}");
         ResponseEntity<Object> state = ResponseEntity.ok(Map.of("workflowId", "wf-1"));
         ResponseEntity<Object> saved = ResponseEntity.ok(Map.of("id", "wf-1"));
@@ -782,12 +724,12 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowStudioDebugToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
+        when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectId", 7L, "projectCode", "orders")));
         Map<String, Object> request = Map.of("workflowId", "wf-1", "nodeId", "n1");
-        ResponseEntity<Object> node = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_WORKFLOW_STUDIO_DEBUG_PENDING"));
-        ResponseEntity<Object> run = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_WORKFLOW_STUDIO_DEBUG_PENDING"));
+        ResponseEntity<Object> node = ResponseEntity.ok(Map.of("nodeId", "n1", "status", "COMPLETED"));
+        ResponseEntity<Object> run = ResponseEntity.ok(Map.of("workflowId", "wf-1", "status", "COMPLETED"));
         when(runtimeProxyClient.debugWorkflowNode(request)).thenReturn(node);
         when(runtimeProxyClient.debugWorkflowRun(request)).thenReturn(run);
 
@@ -802,40 +744,40 @@ class ControlRuntimePublicControllerTest {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
         com.enterprise.ai.control.identity.ControlAiCodingAccessGuard aiCodingAccessGuard =
                 mock(com.enterprise.ai.control.identity.ControlAiCodingAccessGuard.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient, aiCodingAccessGuard);
-        Map<String, Object> request = Map.of("projectId", 7L, "instruction", "add guard");
-        ResponseEntity<Object> pending = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_WORKFLOW_AI_CODING_PENDING"));
-        when(runtimeProxyClient.createWorkflowAiCodingWorkflow(request)).thenReturn(pending);
-        when(runtimeProxyClient.workflowAiCodingContext("wf-1")).thenReturn(pending);
-        when(runtimeProxyClient.replaceWorkflowAiCodingResourceBindings("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.validateWorkflowAiCoding("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.patchWorkflowAiCoding("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.runWorkflowAiCoding("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.workflowAiCodingVersions("wf-1")).thenReturn(pending);
-        when(runtimeProxyClient.publishWorkflowAiCoding("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.workflowAiCodingRuns("wf-1", 20, 7)).thenReturn(pending);
-        when(runtimeProxyClient.workflowAiCodingRunDetail("wf-1", "trace-1")).thenReturn(pending);
-        when(runtimeProxyClient.workflowAiCodingPageAssistantCatalog("wf-1")).thenReturn(pending);
-        when(runtimeProxyClient.validateWorkflowAiCodingPageAssistant("wf-1", request)).thenReturn(pending);
-        when(runtimeProxyClient.smokeTestWorkflowAiCodingPageAssistant("wf-1", request)).thenReturn(pending);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).guard(aiCodingAccessGuard).build();
+        Map<String, Object> request = Map.of("projectId", 7L, "keySlug", "orders", "name", "Orders");
+        ResponseEntity<Object> delegated = ResponseEntity.ok(Map.of("workflow",
+                Map.of("id", "wf-1", "projectId", 7L, "keySlug", "orders")));
+        when(runtimeProxyClient.createWorkflowAiCodingWorkflow(request)).thenReturn(delegated);
+        when(runtimeProxyClient.workflowAiCodingContext("wf-1")).thenReturn(delegated);
+        when(runtimeProxyClient.replaceWorkflowAiCodingResourceBindings("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.validateWorkflowAiCoding("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.patchWorkflowAiCoding("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.runWorkflowAiCoding("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.workflowAiCodingVersions("wf-1")).thenReturn(delegated);
+        when(runtimeProxyClient.publishWorkflowAiCoding("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.workflowAiCodingRuns("wf-1", 20, 7)).thenReturn(delegated);
+        when(runtimeProxyClient.workflowAiCodingRunDetail("wf-1", "trace-1")).thenReturn(delegated);
+        when(runtimeProxyClient.workflowAiCodingPageAssistantCatalog("wf-1")).thenReturn(delegated);
+        when(runtimeProxyClient.validateWorkflowAiCodingPageAssistant("wf-1", request)).thenReturn(delegated);
+        when(runtimeProxyClient.smokeTestWorkflowAiCodingPageAssistant("wf-1", request)).thenReturn(delegated);
 
-        assertEquals(pending, controller.createWorkflowAiCodingWorkflow(request, "rac_secret"));
-        assertEquals(pending, controller.workflowAiCodingContext("wf-1"));
-        assertEquals(pending, controller.replaceWorkflowAiCodingResourceBindings("wf-1", request));
-        assertEquals(pending, controller.validateWorkflowAiCoding("wf-1", request));
-        assertEquals(pending, controller.patchWorkflowAiCoding("wf-1", request));
-        assertEquals(pending, controller.runWorkflowAiCoding("wf-1", request));
-        assertEquals(pending, controller.workflowAiCodingVersions("wf-1"));
-        assertEquals(pending, controller.publishWorkflowAiCoding("wf-1", request));
-        assertEquals(pending, controller.workflowAiCodingRuns("wf-1", 20, 7));
-        assertEquals(pending, controller.workflowAiCodingRunDetail("wf-1", "trace-1"));
-        assertEquals(pending, controller.workflowAiCodingPageAssistantCatalog("wf-1"));
-        assertEquals(pending, controller.validateWorkflowAiCodingPageAssistant("wf-1", request));
+        assertEquals(delegated, controller.createWorkflowAiCodingWorkflow(request, "rac_secret"));
+        assertEquals(delegated, controller.workflowAiCodingContext("wf-1"));
+        assertEquals(delegated, controller.replaceWorkflowAiCodingResourceBindings("wf-1", request));
+        assertEquals(delegated, controller.validateWorkflowAiCoding("wf-1", request));
+        assertEquals(delegated, controller.patchWorkflowAiCoding("wf-1", request));
+        assertEquals(delegated, controller.runWorkflowAiCoding("wf-1", request));
+        assertEquals(delegated, controller.workflowAiCodingVersions("wf-1"));
+        assertEquals(delegated, controller.publishWorkflowAiCoding("wf-1", request));
+        assertEquals(delegated, controller.workflowAiCodingRuns("wf-1", 20, 7));
+        assertEquals(delegated, controller.workflowAiCodingRunDetail("wf-1", "trace-1"));
+        assertEquals(delegated, controller.workflowAiCodingPageAssistantCatalog("wf-1"));
+        assertEquals(delegated, controller.validateWorkflowAiCodingPageAssistant("wf-1", request));
         var smokeAccess = mock(RuntimeManagementAccess.class);
         controller.setRuntimeManagementAccess(smokeAccess);
         when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(Map.of("projectCode", "orders")));
-        assertEquals(pending, controller.smokeTestWorkflowAiCodingPageAssistant("wf-1", request, null));
+        assertEquals(delegated, controller.smokeTestWorkflowAiCodingPageAssistant("wf-1", request, null));
         verify(runtimeProxyClient).createWorkflowAiCodingWorkflow(request);
         verify(aiCodingAccessGuard).requireWorkflowCreateAccess(request, "rac_secret");
         verify(runtimeProxyClient).workflowAiCodingContext("wf-1");
@@ -855,34 +797,39 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowVersionOperationsToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         RuntimeWorkflowReleaseGateway releaseGateway = mock(RuntimeWorkflowReleaseGateway.class);
         controller.setWorkflowReleaseGateway(releaseGateway);
+        when(runtimeProxyClient.getWorkflow("wf-1")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectId", 7L, "projectCode", "orders")));
+        var actor = controller.runtimeManagementAccess.require("workflow:publish");
+        when(runtimeProxyClient.workflowWorkingCopy("wf-1")).thenReturn(ResponseEntity.ok(
+                Map.of("id", "wf-1", "projectCode", "orders", "graphSpecJson", "{}")));
         Map<String, Object> request = Map.of("version", "v1.0.0");
-        Map<String, Object> rollbackRequest = Map.of("operator", "bob");
+        Map<String, Object> rollbackRequest = Map.of("reason", "restore");
         ResponseEntity<Object> versions = ResponseEntity.ok(java.util.List.of(Map.of("version", "v1.0.0")));
         ResponseEntity<Object> published = ResponseEntity.ok(Map.of("id", 1L));
         ResponseEntity<Object> validation = ResponseEntity.ok(Map.of("valid", true));
         ResponseEntity<Object> rolled = ResponseEntity.ok(Map.of("id", 1L));
         when(runtimeProxyClient.listWorkflowVersions("wf-1")).thenReturn(versions);
-        when(releaseGateway.publish("wf-1", request, null)).thenReturn(published);
+        when(releaseGateway.publish("wf-1", request, actor)).thenReturn(published);
         when(runtimeProxyClient.validateWorkflowVersion("wf-1")).thenReturn(validation);
-        when(releaseGateway.rollback("wf-1", 1L, rollbackRequest, null)).thenReturn(rolled);
+        when(releaseGateway.rollback("wf-1", 1L, rollbackRequest, actor)).thenReturn(rolled);
 
         assertEquals(versions, controller.listWorkflowVersions("wf-1"));
         assertEquals(published, controller.publishWorkflowVersion("wf-1", request));
         assertEquals(validation, controller.validateWorkflowVersion("wf-1"));
         assertEquals(rolled, controller.rollbackWorkflowVersion("wf-1", 1L, rollbackRequest));
         verify(runtimeProxyClient).listWorkflowVersions("wf-1");
-        verify(releaseGateway).publish("wf-1", request, null);
+        verify(releaseGateway).publish("wf-1", request, actor);
         verify(runtimeProxyClient).validateWorkflowVersion("wf-1");
-        verify(releaseGateway).rollback("wf-1", 1L, rollbackRequest, null);
+        verify(releaseGateway).rollback("wf-1", 1L, rollbackRequest, actor);
     }
 
     @Test
     void pageAssistantSyncUsesTheWorkflowProjectAndTheSessionActor() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         RuntimeManagementAccess access = mock(RuntimeManagementAccess.class);
         RuntimePageAssistantAttachmentGateway gateway = mock(RuntimePageAssistantAttachmentGateway.class);
         controller.setRuntimeManagementAccess(access);
@@ -907,7 +854,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void pageAssistantSyncRejectsAWorkflowWithoutProject() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         RuntimeManagementAccess access = mock(RuntimeManagementAccess.class);
         RuntimePageAssistantAttachmentGateway gateway = mock(RuntimePageAssistantAttachmentGateway.class);
         controller.setRuntimeManagementAccess(access);
@@ -923,12 +870,14 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesWorkflowCredentialOperationsToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         Map<String, Object> request = Map.of("credentialRef", "cred_orders", "name", "Orders API");
         ResponseEntity<Object> list = ResponseEntity.ok(java.util.List.of(request));
         ResponseEntity<Object> created = ResponseEntity.ok(request);
         ResponseEntity<Object> updated = ResponseEntity.ok(request);
         ResponseEntity<Object> deleted = ResponseEntity.noContent().build();
+        when(runtimeProxyClient.getWorkflowCredentialInternal(1L)).thenReturn(ResponseEntity.ok(
+                Map.of("scope", "PROJECT", "projectId", 7L, "projectCode", "orders")));
         when(runtimeProxyClient.listWorkflowCredentials(7L, "orders")).thenReturn(list);
         when(runtimeProxyClient.createWorkflowCredential(request)).thenReturn(created);
         when(runtimeProxyClient.updateWorkflowCredential(1L, request)).thenReturn(updated);
@@ -947,7 +896,7 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesAgentCrudToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         RuntimeManagementAccess access = mock(RuntimeManagementAccess.class);
         var actor = mock(PlatformAuthenticatedSession.class);
         when(access.require(PlatformPermissions.AGENT_WRITE)).thenReturn(actor);
@@ -967,6 +916,8 @@ class ControlRuntimePublicControllerTest {
         when(runtimeProxyClient.listAgents(7L, "orders")).thenReturn(list);
         when(runtimeProxyClient.getAgentStatistics(7L, "orders")).thenReturn(statistics);
         when(runtimeProxyClient.createAgent(request)).thenReturn(created);
+        when(access.decorate(actor, "AGENT", created, true)).thenReturn(created);
+        when(access.decorate(actor, "AGENT", found, false)).thenReturn(found);
         when(runtimeProxyClient.getAgent("agent-1")).thenReturn(found);
         when(runtimeProxyClient.updateAgent("agent-1", request)).thenReturn(updated);
         when(runtimeProxyClient.deleteAgent("agent-1")).thenReturn(deleted);
@@ -980,7 +931,7 @@ class ControlRuntimePublicControllerTest {
         verify(runtimeProxyClient).listAgents(7L, "orders");
         verify(runtimeProxyClient).getAgentStatistics(7L, "orders");
         verify(runtimeProxyClient).createAgent(request);
-        verify(access).requireBodyProject(actor, PlatformPermissions.AGENT_WRITE, request);
+        verify(access).requireCreate(actor, PlatformPermissions.AGENT_WRITE, request);
         verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_READ, found);
         verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_WRITE, found);
         verify(access).requireResponseProject(actor, PlatformPermissions.AGENT_DELETE, found);
@@ -996,21 +947,20 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesRuntimeDebugSessionsToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
         RuntimeDebugSessionGateway gateway = mock(RuntimeDebugSessionGateway.class);
         controller.setDebugSessionGateway(gateway);
         Map<String, Object> request = Map.of("targetType", "WORKFLOW_DRAFT");
-        ResponseEntity<Object> pending = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_DEBUG_SESSION_PENDING"));
-        when(gateway.create(request)).thenReturn(pending);
-        when(gateway.get("s1")).thenReturn(pending);
-        when(gateway.submit("s1", request)).thenReturn(pending);
-        when(gateway.cancel("s1")).thenReturn(pending);
+        ResponseEntity<Object> delegated = ResponseEntity.ok(Map.of("id", "s1", "status", "RUNNING"));
+        when(gateway.create(request)).thenReturn(delegated);
+        when(gateway.get("s1")).thenReturn(delegated);
+        when(gateway.submit("s1", request)).thenReturn(delegated);
+        when(gateway.cancel("s1")).thenReturn(delegated);
 
-        assertEquals(pending, controller.createRuntimeDebugSession(request));
-        assertEquals(pending, controller.getRuntimeDebugSession("s1"));
-        assertEquals(pending, controller.submitRuntimeDebugSession("s1", request));
-        assertEquals(pending, controller.cancelRuntimeDebugSession("s1"));
+        assertEquals(delegated, controller.createRuntimeDebugSession(request));
+        assertEquals(delegated, controller.getRuntimeDebugSession("s1"));
+        assertEquals(delegated, controller.submitRuntimeDebugSession("s1", request));
+        assertEquals(delegated, controller.cancelRuntimeDebugSession("s1"));
         verify(gateway).create(request);
         verify(gateway).get("s1");
         verify(gateway).submit("s1", request);
@@ -1020,13 +970,48 @@ class ControlRuntimePublicControllerTest {
     @Test
     void delegatesAgentInteractionsToRuntimeService() {
         RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
-        ControlRuntimePublicController controller = new ControlRuntimePublicController(runtimeProxyClient);
-        ResponseEntity<Object> pending = ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
-                .body(Map.of("code", "RUNTIME_AGENT_INTERACTION_PENDING"));
-        when(runtimeProxyClient.listHumanApprovals("agent-7", "user-1", 25)).thenReturn(pending);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
+        ResponseEntity<Object> delegated = ResponseEntity.ok(List.of(Map.of("id", 1L, "status", "PENDING")));
+        when(runtimeProxyClient.listHumanApprovals("agent-7", "user-1", 25)).thenReturn(delegated);
 
-        assertEquals(pending, controller.listHumanApprovals("agent-7", "user-1", 25));
+        assertEquals(delegated, controller.listHumanApprovals("agent-7", "user-1", 25));
         verify(runtimeProxyClient).listHumanApprovals("agent-7", "user-1", 25);
+    }
+
+    @org.junit.jupiter.api.Test
+    void runOpsOverviewEnforcesGlobalOrProjectScopedGrants() {
+        RuntimeProxyClient runtimeProxyClient = mock(RuntimeProxyClient.class);
+        ControlRuntimePublicController controller = new RuntimeControllerFixture(runtimeProxyClient).build();
+        RuntimeManagementAccess access = mock(RuntimeManagementAccess.class);
+        controller.setRuntimeManagementAccess(access);
+
+        ResponseEntity<Map<String, Object>> ok = ResponseEntity.ok(Map.of("totalRuns", 240));
+        when(runtimeProxyClient.runOpsOverview(null, 7)).thenReturn(ok);
+        when(runtimeProxyClient.runOpsOverview(List.of("ERP", "CRM"), 30)).thenReturn(ok);
+        when(runtimeProxyClient.runOpsOverview(List.of("ERP"), 1)).thenReturn(ok);
+
+        PlatformAuthenticatedSession globalSession = new PlatformAuthenticatedSession(
+                null, "s-global", null, List.of(), List.of(PlatformPermissions.RUNOPS_READ),
+                List.of(new com.enterprise.ai.control.identity.PlatformPermissionGrant(
+                        PlatformPermissions.RUNOPS_READ, "GLOBAL", "*")));
+        when(access.require(PlatformPermissions.RUNOPS_READ)).thenReturn(globalSession);
+        assertEquals(ok, controller.runOpsOverview(null, 7));
+        verify(runtimeProxyClient).runOpsOverview(null, 7);
+
+        PlatformAuthenticatedSession projectSession = new PlatformAuthenticatedSession(
+                null, "s-project", null, List.of(), List.of(PlatformPermissions.RUNOPS_READ),
+                List.of(
+                        new com.enterprise.ai.control.identity.PlatformPermissionGrant(
+                                PlatformPermissions.RUNOPS_READ, "PROJECT", "ERP"),
+                        new com.enterprise.ai.control.identity.PlatformPermissionGrant(
+                                PlatformPermissions.RUNOPS_READ, "PROJECT", "CRM")));
+        when(access.require(PlatformPermissions.RUNOPS_READ)).thenReturn(projectSession);
+        assertEquals(ok, controller.runOpsOverview(null, 30));
+        verify(runtimeProxyClient).runOpsOverview(List.of("ERP", "CRM"), 30);
+
+        when(access.requireProject(PlatformPermissions.RUNOPS_READ, null, "ERP")).thenReturn(projectSession);
+        assertEquals(ok, controller.runOpsOverview("ERP", 1));
+        verify(runtimeProxyClient).runOpsOverview(List.of("ERP"), 1);
     }
 
     @org.junit.jupiter.api.Test

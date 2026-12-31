@@ -69,9 +69,7 @@ public record RuntimeEvalExecutionContext(Mode mode,
 
     public enum Mode {
         NONE,
-        TRACE_SCORE,
-        READ_ONLY_EXECUTION,
-        SANDBOX_INTEGRATION
+        READ_ONLY_EXECUTION
     }
 
     private static String normalized(String value) {

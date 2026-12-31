@@ -40,22 +40,24 @@ public class MybatisA2aPrincipalRepository implements A2aPrincipalRepository {
 
     @Override
     public Optional<A2aPrincipal> findActiveByCredential(long credentialId, long trustProfileId) {
-        return Optional.ofNullable(mapper.selectOne(Wrappers.<A2aPrincipalEntity>lambdaQuery()
-                        .eq(A2aPrincipalEntity::getCredentialId, credentialId)
-                        .eq(A2aPrincipalEntity::getTrustProfileId, trustProfileId)
-                        .eq(A2aPrincipalEntity::getStatus, A2aPrincipalStatus.ACTIVE.name())
-                        .last("LIMIT 1")))
-                .map(this::toDomain);
+        return uniqueActive(Wrappers.<A2aPrincipalEntity>lambdaQuery()
+                .eq(A2aPrincipalEntity::getCredentialId, credentialId), trustProfileId);
     }
 
     @Override
     public Optional<A2aPrincipal> findActiveAnonymous(long trustProfileId) {
-        return Optional.ofNullable(mapper.selectOne(Wrappers.<A2aPrincipalEntity>lambdaQuery()
-                        .isNull(A2aPrincipalEntity::getCredentialId)
-                        .eq(A2aPrincipalEntity::getTrustProfileId, trustProfileId)
-                        .eq(A2aPrincipalEntity::getStatus, A2aPrincipalStatus.ACTIVE.name())
-                        .last("LIMIT 1")))
-                .map(this::toDomain);
+        return uniqueActive(Wrappers.<A2aPrincipalEntity>lambdaQuery()
+                .isNull(A2aPrincipalEntity::getCredentialId), trustProfileId);
+    }
+
+    private Optional<A2aPrincipal> uniqueActive(
+            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<A2aPrincipalEntity> query,
+            long trustProfileId) {
+        var matches = mapper.selectList(query
+                .eq(A2aPrincipalEntity::getTrustProfileId, trustProfileId)
+                .eq(A2aPrincipalEntity::getStatus, A2aPrincipalStatus.ACTIVE.name())
+                .last("LIMIT 2"));
+        return matches.size() == 1 ? Optional.of(toDomain(matches.get(0))) : Optional.empty();
     }
 
     @Override
@@ -108,11 +110,12 @@ public class MybatisA2aPrincipalRepository implements A2aPrincipalRepository {
     }
 
     @Override
-    public void rebindCredential(long oldCredentialId, long newCredentialId) {
+    public void rebindCredential(long oldCredentialId, long newCredentialId, String authenticatedSubject) {
         mapper.update(null, Wrappers.<A2aPrincipalEntity>lambdaUpdate()
                 .eq(A2aPrincipalEntity::getCredentialId, oldCredentialId)
                 .eq(A2aPrincipalEntity::getStatus, A2aPrincipalStatus.ACTIVE.name())
                 .set(A2aPrincipalEntity::getCredentialId, newCredentialId)
+                .set(A2aPrincipalEntity::getAuthenticatedSubject, authenticatedSubject)
                 .setSql("version = version + 1"));
     }
 

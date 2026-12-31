@@ -4,6 +4,7 @@ import com.enterprise.ai.control.client.model.ControlModelCatalogClient;
 import com.enterprise.ai.control.identity.PlatformAuthAuditService;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformPermissions;
+import com.enterprise.ai.control.identity.ResourceAccessService;
 import com.enterprise.ai.control.mcp.api.management.McpHubManagementAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,6 +39,7 @@ public class ActivityConsoleController {
     private final McpHubManagementAccess access;
     private final PlatformAuthAuditService auditService;
     private ControlModelCatalogClient modelCatalogClient;
+    private ResourceAccessService resources;
 
     public ActivityConsoleController(ActivityService service, ActivityInsightService insightService,
                                      McpHubManagementAccess access, PlatformAuthAuditService auditService) {
@@ -47,9 +49,10 @@ public class ActivityConsoleController {
         this.auditService = auditService;
     }
 
-    @Autowired(required = false)
-    void setModelCatalogClient(ControlModelCatalogClient modelCatalogClient) {
+    @Autowired
+    void setModelAccess(ControlModelCatalogClient modelCatalogClient, ResourceAccessService resources) {
         this.modelCatalogClient = modelCatalogClient;
+        this.resources = resources;
     }
 
     @GetMapping
@@ -131,12 +134,13 @@ public class ActivityConsoleController {
     }
 
     private PlatformAuthenticatedSession manager(HttpServletRequest request, String projectCode) {
+        access.requireScoped(request, McpHubManagementAccess.READ, projectCode);
         return access.requireAnyScoped(request, projectCode,
                 McpHubManagementAccess.MANAGE_WRITE_APPROVALS,
                 McpHubManagementAccess.MANAGE_EMPLOYEE_CONNECTIONS);
     }
 
-    private void authorizeModelForProject(PlatformAuthenticatedSession session, String project, String modelInstanceId) {
+    void authorizeModelForProject(PlatformAuthenticatedSession session, String project, String modelInstanceId) {
         if (!StringUtils.hasText(modelInstanceId)) {
             return;
         }
@@ -148,22 +152,21 @@ public class ActivityConsoleController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "所选模型不存在");
         }
         if (!owner.getStatusCode().is2xxSuccessful() || owner.getBody() == null
-                || !(owner.getBody().get("data") instanceof Map<?, ?> model)) {
+                || !Integer.valueOf(200).equals(owner.getBody().get("code"))
+                || !(owner.getBody().get("data") instanceof Map<?, ?> model)
+                || !modelInstanceId.trim().equals(model.get("id"))
+                || !"LLM".equals(model.get("modelType")) || !"ACTIVE".equals(model.get("status"))
+                || !model.containsKey("projectCode")) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "无法校验模型归属");
         }
         Object rawProject = model.get("projectCode");
-        String modelProject = rawProject instanceof String s && StringUtils.hasText(s) ? s.trim() : null;
-        if (modelProject != null && !modelProject.equalsIgnoreCase(project)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "不能跨业务系统调用其他项目的私有模型");
-        }
-        boolean wildcard = session.permissions() != null && session.permissions().contains("*");
-        if (wildcard) {
-            return;
-        }
-        boolean canRead = modelProject == null
-                ? session.hasGlobalPermission(PlatformPermissions.MODEL_READ)
-                : session.hasResourcePermission(PlatformPermissions.MODEL_READ, "PROJECT", null, project);
-        if (!canRead) {
+        boolean independent = rawProject == null || rawProject instanceof String s && s.isBlank();
+        boolean allowed = independent
+                ? session.hasGlobalPermission(PlatformPermissions.MODEL_MANAGE)
+                    || resources.allows(session, "MODEL", modelInstanceId.trim(), "USE")
+                : project.equals(rawProject)
+                    && session.hasResourcePermission(PlatformPermissions.MODEL_READ, "PROJECT", null, project);
+        if (!allowed) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "当前账号没有所选模型的使用权限");
         }
     }

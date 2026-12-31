@@ -167,7 +167,8 @@
           </el-table-column>
           <el-table-column label="角色" min-width="160">
             <template #default="{ row }">
-              <div class="tag-list">
+              <span v-if="!hasIdentityDetails(row)" class="muted">映射数据不完整，请刷新</span>
+              <div v-else class="tag-list">
                 <el-tag v-for="role in row.roles" :key="role.id" size="small">
                   {{ formatPlatformRoleLabel(role.roleCode, role.roleName) }}
                 </el-tag>
@@ -176,7 +177,7 @@
           </el-table-column>
           <el-table-column v-if="canManageBusinessUsers" label="操作" width="70">
             <template #default="{ row }">
-              <el-button link type="primary" @click="editIdentity(row)">编辑</el-button>
+              <el-button link type="primary" :disabled="!hasIdentityDetails(row)" @click="editIdentity(row)">编辑</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -199,7 +200,11 @@
               <el-input v-model="identityForm.deptName" placeholder="部门名称" />
             </el-form-item>
             <el-form-item label="角色">
-              <el-input v-model="identityForm.rolesRaw" placeholder="多个角色用逗号分隔，如 admin,operator" />
+              <template v-if="identityKeyChanged">
+                <el-input v-model="newIdentityRoles" placeholder="新身份的角色，留空表示不授权" />
+                <el-checkbox v-model="confirmRebind">确认换绑并撤销原身份的角色</el-checkbox>
+              </template>
+              <el-input v-else v-model="identityForm.rolesRaw" placeholder="多个角色用逗号分隔，如 admin,operator" />
             </el-form-item>
             <el-form-item label="状态">
               <el-select v-model="identityForm.status">
@@ -212,7 +217,12 @@
               </el-select>
             </el-form-item>
             <el-form-item>
-              <el-button :loading="saving" type="primary" @click="saveIdentity">保存映射</el-button>
+              <el-button
+                :loading="saving"
+                :disabled="!identityReady || (identityKeyChanged && !confirmRebind)"
+                type="primary"
+                @click="saveIdentity"
+              >保存映射</el-button>
               <el-button @click="resetIdentityForm">清空</el-button>
             </el-form-item>
           </el-form>
@@ -226,7 +236,7 @@
 import AppDialog from '@/components/common/AppDialog.vue'
 import AppDrawer from '@/components/common/AppDrawer.vue'
 import MemoryIdentityAdmin from './MemoryIdentityAdmin.vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import {
@@ -260,6 +270,7 @@ import type {
 const loading = ref(false)
 const saving = ref(false)
 const identityLoading = ref(false)
+const identityReady = ref(false)
 const users = ref<BusinessUserView[]>([])
 const identities = ref<ExternalIdentityView[]>([])
 const selectedUser = ref<BusinessUserView | null>(null)
@@ -288,6 +299,19 @@ const identityForm = reactive({
   status: 'ACTIVE',
   rolesRaw: '',
 })
+const originalIdentity = computed(() => identityForm.id == null
+  ? undefined : identities.value.find(row => row.id === identityForm.id))
+const identityKeyChanged = computed(() => {
+  const original = originalIdentity.value
+  return !!original && (original.appId !== identityForm.appId.trim()
+    || original.externalUserId !== identityForm.externalUserId.trim())
+})
+const newIdentityRoles = ref('')
+const confirmRebind = ref(false)
+watch(() => [identityForm.id, identityForm.appId, identityForm.externalUserId], () => {
+  newIdentityRoles.value = ''
+  confirmRebind.value = false
+}, { flush: 'sync' })
 
 async function reload() {
   loading.value = true
@@ -359,24 +383,38 @@ async function reloadIdentities() {
   if (!selectedUser.value) return
   const userId = selectedUser.value.id
   const request = ++identityRequest
+  identityReady.value = false
   identityLoading.value = true
   try {
     const { data } = await listBusinessUserIdentities(userId)
-    if (request === identityRequest && selectedUser.value?.id === userId) identities.value = data ?? []
+    if (request === identityRequest && selectedUser.value?.id === userId && Array.isArray(data)) {
+      identities.value = data
+      identityReady.value = true
+    }
   } finally {
     if (request === identityRequest) identityLoading.value = false
   }
 }
 
+function hasIdentityDetails(row: ExternalIdentityView) {
+  const owner = selectedUser.value
+  return !!owner && row.businessUserId === owner.id && row.tenantId === owner.tenantId
+    && Number.isSafeInteger(row.id) && row.id > 0
+    && typeof row.appId === 'string' && !!row.appId.trim()
+    && typeof row.externalUserId === 'string' && !!row.externalUserId.trim()
+    && typeof row.status === 'string' && !!row.status.trim() && Array.isArray(row.roles)
+    && row.roles.every(role => typeof role?.roleCode === 'string' && !!role.roleCode.trim())
+}
+
 function editIdentity(row: ExternalIdentityView) {
-  if (!canManageBusinessUsers.value) return
+  if (!canManageBusinessUsers.value || !identityReady.value || !hasIdentityDetails(row)) return
   identityForm.id = row.id
   identityForm.appId = row.appId
   identityForm.externalUserId = row.externalUserId
   identityForm.externalUserName = row.externalUserName
   identityForm.deptId = row.deptId || ''
   identityForm.deptName = row.deptName || ''
-  identityForm.status = row.status || 'ACTIVE'
+  identityForm.status = row.status
   identityForm.rolesRaw = row.roles.map((role) => role.roleCode).join(',')
 }
 
@@ -392,23 +430,36 @@ function resetIdentityForm() {
 }
 
 async function saveIdentity() {
-  if (!canManageBusinessUsers.value || !selectedUser.value) return
-  if (!identityForm.appId || !identityForm.externalUserId) {
+  if (!canManageBusinessUsers.value || !selectedUser.value || !identityReady.value || saving.value) return
+  const original = originalIdentity.value
+  if (identityForm.id != null && (!original || !hasIdentityDetails(original))) return
+  if (identityKeyChanged.value && !confirmRebind.value) return
+  const appId = identityForm.appId.trim()
+  const externalUserId = identityForm.externalUserId.trim()
+  if (!appId || !externalUserId) {
     ElMessage.warning('请填写应用 ID 和外部用户 ID')
+    return
+  }
+  if (identities.value.some(row => row.id !== identityForm.id && row.appId === appId && row.externalUserId === externalUserId)) {
+    ElMessage.warning('该外部身份已有映射，请直接编辑对应记录')
     return
   }
   const body: ExternalIdentityCommand = {
     id: identityForm.id,
-    appId: identityForm.appId,
-    externalUserId: identityForm.externalUserId,
+    appId,
+    externalUserId,
     externalUserName: identityForm.externalUserName,
     deptId: identityForm.deptId,
     deptName: identityForm.deptName,
     status: identityForm.status,
-    roles: identityForm.rolesRaw
-      .split(/[,，\s]+/)
-      .map((role) => role.trim())
-      .filter(Boolean),
+  }
+  const raw = identityKeyChanged.value ? newIdentityRoles.value : identityForm.rolesRaw
+  const codes = new Set(raw.split(/[,，\s]+/).filter(Boolean))
+  const previous = original ? original.roles.map(role => role.roleCode) : []
+  const rolesChanged = raw !== previous.join(',')
+    && (codes.size !== previous.length || previous.some(code => !codes.has(code)))
+  if (identityKeyChanged.value || rolesChanged) {
+    body.roles = [...codes]
   }
   saving.value = true
   try {

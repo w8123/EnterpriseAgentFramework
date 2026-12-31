@@ -34,7 +34,6 @@ final class RuntimeRunOpsFailurePolicy {
     }
 
     static boolean isToolFailure(RuntimeRunOpsViews.RuntimeRunOpsToolCallView tool) {
-        if (!StringUtils.hasText(tool.status())) return !tool.success();
         if ("UNKNOWN".equals(tool.status())) return false;
         return isSpanFailureStatus(tool.status());
     }

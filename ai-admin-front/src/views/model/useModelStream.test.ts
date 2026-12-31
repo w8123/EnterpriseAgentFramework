@@ -56,7 +56,7 @@ describe('useModelStream lifecycle and concurrency hardening', () => {
     const secondTerminals: string[] = []
 
     const firstRun = stream.start(
-      { messages: [{ role: 'user', content: 'first' }] },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'first' }] },
       { onTerminal: (s) => firstTerminals.push(s.terminal || '') },
     )
 
@@ -68,7 +68,7 @@ describe('useModelStream lifecycle and concurrency hardening', () => {
 
     // Start second stream before first stream finishes
     const secondRun = stream.start(
-      { messages: [{ role: 'user', content: 'second' }] },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'second' }] },
       { onTerminal: (s) => secondTerminals.push(s.terminal || '') },
     )
 
@@ -90,11 +90,11 @@ describe('useModelStream lifecycle and concurrency hardening', () => {
     await secondRun
 
     expect(stream.isStreaming.value).toBe(false)
-    expect(stream.content.value).toBe('NEW')
+    expect(stream.state.value.content).toBe('NEW')
     expect(secondTerminals).toEqual(['completed'])
   })
 
-  it('silently aborts in-flight stream on Vue EffectScope disposal without invoking onError or onTerminal', async () => {
+  it('silently aborts in-flight stream on Vue EffectScope disposal without invoking onTerminal', async () => {
     let capturedSignal: AbortSignal | undefined
     vi.stubGlobal(
       'fetch',
@@ -108,14 +108,13 @@ describe('useModelStream lifecycle and concurrency hardening', () => {
       }),
     )
 
-    const onError = vi.fn()
     const onTerminal = vi.fn()
     const scope = effectScope()
     const stream = scope.run(() => useModelStream())!
 
     const pending = stream.start(
-      { messages: [{ role: 'user', content: 'long reasoning' }] },
-      { onError, onTerminal },
+      { modelInstanceId: 'model-1', messages: [{ role: 'user', content: 'long reasoning' }] },
+      { onTerminal },
     )
     await Promise.resolve()
     expect(capturedSignal?.aborted).toBe(false)
@@ -126,7 +125,7 @@ describe('useModelStream lifecycle and concurrency hardening', () => {
 
     expect(capturedSignal?.aborted).toBe(true)
     expect(stream.isStreaming.value).toBe(false)
-    expect(onError).not.toHaveBeenCalled()
+    expect(stream.state.value.errorMessage).toBeFalsy()
     expect(onTerminal).not.toHaveBeenCalled()
   })
 })

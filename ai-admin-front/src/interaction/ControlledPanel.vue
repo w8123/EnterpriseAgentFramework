@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import A2uiBoundField from '../conversation/components/A2uiBoundField.vue'
+import A2uiBoundButton from '../conversation/components/A2uiBoundButton.vue'
+import A2uiResultTable from '../conversation/components/A2uiResultTable.vue'
 import { ref, watch } from 'vue'
 import { inputValues, type UiNode, type UiReply } from './controlledUi'
 const props = defineProps<{ items: UiNode[]; state?: UiReply['values']; disabled?: boolean }>()
@@ -30,6 +33,12 @@ watch(
       <label v-else-if="item.type === 'progress'"
         >{{ item.label }} <progress max="100" :value="Number(item.value)"
       /></label>
+      <A2uiResultTable
+        v-else-if="item.type === 'table' && item.columns && item.rows?.length && item.columns.length <= 6
+          && item.rows.length <= 48 && item.rows.every(row => row.length === item.columns?.length)"
+        chart-disabled
+        :table="{ headers: item.columns, rows: item.rows, numeric: item.columns.map(() => false), total: undefined }"
+      />
       <div v-else-if="item.type === 'table'" class="grid">
         <table>
           <thead>
@@ -44,27 +53,17 @@ watch(
           </tbody>
         </table>
       </div>
-      <label v-else-if="item.key"
-        >{{ item.label }}
-        <select v-if="item.type === 'select'" v-model="fields[item.key]" :disabled="disabled">
-          <option v-for="v in item.options" :key="v">{{ v }}</option>
-        </select>
-        <input
-          v-else-if="item.type === 'checkbox'"
-          v-model="fields[item.key]"
-          type="checkbox"
-          :disabled="disabled"
-        />
-        <input v-else v-model="fields[item.key]" maxlength="1024" :disabled="disabled" />
-      </label>
-      <button
-        v-else-if="item.type === 'button'"
-        type="button"
-        :disabled="disabled"
-        @click="emit('reply', { message: String(item.value), values: { ...fields } })"
-      >
-        {{ item.label }}
-      </button>
+      <A2uiBoundField
+        v-else-if="item.key" :index="i" :disabled="disabled" :maxlength="1024"
+        :field="{ key: item.key, label: item.label || '', type: item.type === 'checkbox' ? 'boolean' : item.type,
+          options: item.options?.map(value => ({ label: value, value })) }"
+        :model-value="fields[item.key]"
+        @update:model-value="value => { if (item.key && !Array.isArray(value)) fields[item.key] = value }"
+      />
+      <A2uiBoundButton
+        v-else-if="item.type === 'button'" :label="item.label || ''" :index="i" :disabled="disabled"
+        @activate="emit('reply', { message: String(item.value), values: { ...fields } })"
+      />
     </template>
   </div>
 </template>
@@ -99,8 +98,6 @@ label {
   align-items: center;
   flex-wrap: wrap;
 }
-input:not([type='checkbox']),
-select,
 button,
 .notice {
   font: inherit;

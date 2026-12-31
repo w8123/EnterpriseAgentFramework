@@ -7,26 +7,6 @@ import java.util.Locale;
 
 public final class AiCodingTaskValues {
 
-    public static String normalizeClientProvider(
-            String expectedProvider,
-            String suppliedProvider,
-            String field) {
-        if (!StringUtils.hasText(suppliedProvider)) {
-            return expectedProvider;
-        }
-        String provider = AiCodingTaskValues.requiredEnum(
-                ExecutorProvider.class,
-                suppliedProvider,
-                field).name();
-        if (!expectedProvider.equals(provider)) {
-            throw new IllegalArgumentException(
-                    field + " must match task executorProvider");
-        }
-        return provider;
-    }
-
-
-
     public static final String PROTOCOL_VERSION = "v1";
     public static final String TASK_CONTEXT_SCHEMA = "reachai.ai-coding.task-context.v1";
     public static final String EVENT_SCHEMA = "reachai.ai-coding.event.v1";
@@ -45,7 +25,6 @@ public final class AiCodingTaskValues {
     public static final int ARTIFACT_KEY_MAX_CHARACTERS = 128;
     public static final int CONTRACT_KEY_MAX_CHARACTERS = 128;
     public static final int CONTRACT_VERSION_MAX_CHARACTERS = 32;
-    public static final int CLIENT_SESSION_REF_MAX_CHARACTERS = 256;
     public static final int QUESTION_OPTION_MAX_CHARACTERS = 1000;
     public static final int QUESTION_OPTION_MAX_COUNT = 20;
     public static final int TEXT_MAX_UTF8_BYTES = 60_000;
@@ -63,6 +42,13 @@ public final class AiCodingTaskValues {
         CURSOR,
         TRAE,
         CLAUDE_CODE,
+        WORKBUDDY,
+        GEMINI_CLI,
+        OPENCLAW,
+        HERMES_AGENT,
+        ANTIGRAVITY,
+        WINDSURF,
+        GITHUB_COPILOT,
         OTHER
     }
 
@@ -137,7 +123,6 @@ public final class AiCodingTaskValues {
 
     public enum ArtifactProcessingStatus {
         RECEIVED,
-        VALIDATED,
         APPLIED,
         REJECTED
     }

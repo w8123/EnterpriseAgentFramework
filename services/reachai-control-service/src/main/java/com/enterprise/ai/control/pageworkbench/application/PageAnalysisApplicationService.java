@@ -10,8 +10,6 @@ import com.enterprise.ai.control.pageworkbench.persistence.PageAnalysisFindingMa
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageEntity;
 import com.enterprise.ai.control.pageworkbench.persistence.ProjectPageMapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -22,6 +20,12 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.firstText;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.readNode;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.readStringList;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.requireText;
+import static com.enterprise.ai.control.pageworkbench.application.PageMetadata.textOrNull;
 
 @Service
 @RequiredArgsConstructor
@@ -63,7 +67,7 @@ public class PageAnalysisApplicationService {
             throw new IllegalArgumentException("analysis finding not found: " + findingId);
         }
         finding.setStatus(next.name());
-        finding.setReviewedBy(textOrNull(reviewedBy));
+        finding.setReviewedBy(requireText(reviewedBy, "reviewedBy"));
         finding.setReviewedAt(LocalDateTime.now());
         finding.setUpdatedAt(LocalDateTime.now());
         findingMapper.updateById(finding);
@@ -250,9 +254,9 @@ public class PageAnalysisApplicationService {
                 entity.getWriteScope(),
                 entity.getImplementationReference(),
                 entity.getAcceptanceCriteria(),
-                readStringList(entity.getRelatedPagesJson()),
-                readNode(entity.getEvidenceJson()),
-                readNode(entity.getCodeReferencesJson()),
+                readStringList(objectMapper, entity.getRelatedPagesJson()),
+                readNode(objectMapper, entity.getEvidenceJson()),
+                readNode(objectMapper, entity.getCodeReferencesJson()),
                 entity.getStatus(),
                 entity.getReviewedBy(),
                 entity.getReviewedAt(),
@@ -266,43 +270,5 @@ public class PageAnalysisApplicationService {
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException("analysis value is not JSON serializable", ex);
         }
-    }
-
-    private JsonNode readNode(String json) {
-        if (!StringUtils.hasText(json)) {
-            return objectMapper.createObjectNode();
-        }
-        try {
-            return objectMapper.readTree(json);
-        } catch (JsonProcessingException ex) {
-            return objectMapper.createObjectNode();
-        }
-    }
-
-    private List<String> readStringList(String json) {
-        if (!StringUtils.hasText(json)) {
-            return List.of();
-        }
-        try {
-            return objectMapper.readValue(json, new TypeReference<>() {
-            });
-        } catch (JsonProcessingException ex) {
-            return List.of();
-        }
-    }
-
-    private static String requireText(String value, String field) {
-        if (!StringUtils.hasText(value)) {
-            throw new IllegalArgumentException(field + " is required");
-        }
-        return value.trim();
-    }
-
-    private static String firstText(String value, String fallback) {
-        return StringUtils.hasText(value) ? value.trim() : fallback;
-    }
-
-    private static String textOrNull(String value) {
-        return StringUtils.hasText(value) ? value.trim() : null;
     }
 }

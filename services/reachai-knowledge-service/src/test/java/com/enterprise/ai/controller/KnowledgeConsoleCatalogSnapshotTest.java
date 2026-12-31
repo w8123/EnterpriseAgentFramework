@@ -26,7 +26,7 @@ class KnowledgeConsoleCatalogSnapshotTest {
             db.jdbc().update("INSERT INTO knowledge_base(id,name,code,status,vector_collection_name,workspace_id,project_code,scope) VALUES (7,'old-content','kb',1,'physical','team','orders','PROJECT')");
             var knowledge = mock(KnowledgeService.class);
             var scopes = mock(DocumentImportJobService.class);
-            when(scopes.describeKnowledgeBaseScope("kb")).thenAnswer(call -> new DocumentImportResourceScope("team",
+            when(scopes.describeKnowledgeBaseScope("kb")).thenAnswer(call -> new DocumentImportResourceScope(7L, "team",
                     db.jdbc().queryForObject("SELECT project_code FROM knowledge_base WHERE id=7", String.class), "PROJECT"));
             when(knowledge.getFilesByKbCode("kb")).thenAnswer(call -> {
                 // A different physical connection commits a move after the scope read but before the content read.
@@ -37,7 +37,8 @@ class KnowledgeConsoleCatalogSnapshotTest {
                 file.setFileName(db.jdbc().queryForObject("SELECT name FROM knowledge_base WHERE id=7", String.class));
                 return List.of(file);
             });
-            var controller = new KnowledgeConsoleCatalogController(knowledge, scopes, mock(KnowledgeDependencyInfoContributor.class));
+            var controller = new KnowledgeConsoleCatalogController(knowledge, scopes, mock(KnowledgeDependencyInfoContributor.class),
+                mock(com.enterprise.ai.external.ExternalKnowledgeService.class));
             var proxy = new ProxyFactory(controller);
             proxy.addAdvice(new TransactionInterceptor(new DataSourceTransactionManager(db.jdbc().getDataSource()), new AnnotationTransactionAttributeSource()));
             var transactional = (KnowledgeConsoleCatalogController) proxy.getProxy();
@@ -45,6 +46,7 @@ class KnowledgeConsoleCatalogSnapshotTest {
             request.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE, "7");
             request.setAttribute(KnowledgeInternalAuthFilter.VERIFIED_TENANT_ATTRIBUTE, "default");
             var result = transactional.read(request, Map.of("operation", "FILES", "kbCode", "kb")).getData();
+            assertEquals(7L, ((DocumentImportResourceScope) result.get("resource")).getId());
             assertEquals("orders", ((DocumentImportResourceScope) result.get("resource")).getProjectCode());
             assertEquals("old-content", ((FileInfoVO) ((List<?>) result.get("data")).get(0)).getFileName());
             assertEquals("finance", db.jdbc().queryForObject("SELECT project_code FROM knowledge_base WHERE id=7", String.class));

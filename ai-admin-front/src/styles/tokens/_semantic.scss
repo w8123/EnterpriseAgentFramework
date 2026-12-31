@@ -263,14 +263,7 @@
   --liquid-specular-light: none;
   --liquid-specular-dark: none;
   --brand-page-bg: var(--surface-page-background);
-  --brand-page-frame-border: var(--border-subtle);
-  --brand-glass-bg: var(--surface-glass-shell);
-  --brand-glass-card-bg: var(--surface-glass-panel);
   --brand-soft-bg: rgb(var(--brand-primary-rgb) / 0.1);
-  --brand-decorative-grid:
-    linear-gradient(135deg, rgb(var(--brand-primary-rgb) / 0.18), rgb(var(--brand-hover-rgb) / 0.1)),
-    linear-gradient(rgb(var(--brand-primary-rgb) / 0.14) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(var(--brand-hover-rgb) / 0.12) 1px, transparent 1px);
   --bg-primary: var(--surface-solid-page);
   --bg-secondary: var(--surface-solid-panel);
   --bg-tertiary: var(--surface-solid-control);
@@ -281,18 +274,12 @@
   --accent-gradient: var(--brand-primary-gradient);
   --accent-color: var(--brand-primary);
   --accent-light: rgb(var(--brand-primary-rgb) / 0.12);
-  --success-color: var(--status-success);
   --warning-color: var(--status-warning);
-  --danger-color: var(--status-danger);
-  --info-color: var(--status-info);
-  --glow-primary: 0 0 20px rgb(var(--brand-primary-rgb) / 0.24);
   --glow-card: 0 0 30px rgb(var(--brand-primary-rgb) / 0.08);
   --shadow-card: var(--shadow-panel);
   --shadow-card-hover: var(--shadow-active);
   --transition-fast: var(--motion-duration-fast) ease;
   --transition-normal: var(--motion-duration-normal) ease;
-  --transition-slow: var(--motion-duration-slow) var(--motion-easing-standard);
-  --reachai-workbench-title-height: var(--layout-page-header-height-emphasis);
   --reachai-workbench-title-radius: var(--radius-lg);
 }
 

@@ -34,18 +34,17 @@
         <div class="parallel-topology-card">
           <div class="parallel-topology-head">
             <strong>动态扇出模板分支</strong>
-            <el-tag size="small" :type="dynamicTopologyOk ? 'success' : 'warning'">
-              {{ outgoingBranches.length === 1 ? '1 条模板分支' : `${outgoingBranches.length} 条连线` }}
-              {{ effectiveDynamicJoin ? ` · 汇合到 ${nodeLabel(effectiveDynamicJoin)}` : '' }}
+            <el-tag size="small" :type="dynamicTopologyWarning ? 'warning' : 'success'">
+              {{ dynamicPlan.entryCount === 1 ? '1 条模板分支' : `${dynamicPlan.entryCount} 个模板入口` }}
+              {{ dynamicPlan.joinId ? ` · 汇合到 ${nodeLabel(dynamicPlan.joinId)}` : '' }}
             </el-tag>
           </div>
-          <div v-if="outgoingBranches.length === 1" class="parallel-branch-list">
+          <div v-if="dynamicPlan.workers.length" class="parallel-branch-list">
             <div class="dynamic-chain-preview">
-              <span class="branch-badge">模板工作链</span>
-              <span>{{ outgoingBranches[0].chainLabels.join(' → ') }}</span>
+              <span class="branch-badge">模板工作节点</span>
+              <span>{{ dynamicPlan.workers.map(n => n.data.label || n.id).join('、') }}</span>
             </div>
           </div>
-          <div v-else class="parallel-empty">从本节点右侧连出 1 条模板工作分支，并在末尾连接到汇合节点。</div>
           <div v-if="dynamicTopologyWarning" class="hint is-warn">{{ dynamicTopologyWarning }}</div>
         </div>
 
@@ -92,12 +91,12 @@
               :model-value="config.joinNodeId || undefined"
               clearable
               filterable
-              :placeholder="autoDetectedDynamicJoin ? `自动识别：${nodeLabel(autoDetectedDynamicJoin)}` : '选择下游汇合节点'"
+              :placeholder="dynamicPlan.joinId ? `自动识别：${nodeLabel(dynamicPlan.joinId)}` : '选择下游汇合节点'"
               style="width: 100%"
               @update:model-value="write({ joinNodeId: $event ? String($event) : undefined })"
             >
               <el-option
-                v-for="item in joinNodeCandidates"
+                v-for="item in dynamicPlan.candidates"
                 :key="item.id"
                 :label="`${item.data.label || item.id} (${item.id})`"
                 :value="item.id"
@@ -146,6 +145,7 @@ import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
 import type { CanvasEdge, CanvasNode, CanvasNodeData, ParallelNodeConfig, StudioVariableOption } from '@/types/studio'
 import { normalizeParallelConfig } from '@/utils/studio/defaults'
+import { dynamicParallelPreview } from './dynamicParallelPreview'
 
 const props = defineProps<{
   data: CanvasNodeData
@@ -176,7 +176,6 @@ function switchMode(nextMode: string) {
       itemAlias: config.value.itemAlias || 'item',
       indexAlias: config.value.indexAlias || 'index',
       maxItems: config.value.maxItems ?? 32,
-      joinNodeId: config.value.joinNodeId || autoDetectedDynamicJoin.value || undefined,
     })
   } else {
     props.data.parallelConfig = normalizeParallelConfig({
@@ -191,9 +190,9 @@ function nodeLabel(id: string) {
   return found?.data.label || id
 }
 
-const joinNodeCandidates = computed(() =>
-  (props.canvasNodes || []).filter((n) => n.id !== props.nodeId && n.data.kind !== 'start' && n.data.kind !== 'end'),
-)
+const dynamicPlan = computed(() => dynamicParallelPreview(
+  props.nodeId, props.canvasNodes || [], props.canvasEdges || [], config.value.joinNodeId,
+))
 
 const outgoingBranches = computed(() => {
   if (!props.nodeId || !props.canvasEdges?.length) return []
@@ -210,11 +209,7 @@ const outgoingBranches = computed(() => {
     let joinCandidate: string | null = null
     while (cur && !visited.has(cur) && cur !== 'end' && chain.length < 16) {
       visited.add(cur)
-      if (config.value.joinNodeId && cur === config.value.joinNodeId && cur !== entryId) {
-        joinCandidate = cur
-        break
-      }
-      if (!isDynamicMap.value && (incomingCount.get(cur) || 0) > 1 && cur !== entryId) {
+      if ((incomingCount.get(cur) || 0) > 1 && cur !== entryId) {
         joinCandidate = cur
         break
       }
@@ -225,19 +220,10 @@ const outgoingBranches = computed(() => {
     return {
       entryId,
       joinCandidate,
-      chainIds: chain,
       chainLabels: chain.map(nodeLabel),
     }
   })
 })
-
-const autoDetectedDynamicJoin = computed(() => {
-  if (outgoingBranches.value.length !== 1) return ''
-  const ids = outgoingBranches.value[0].chainIds
-  return ids.length >= 2 ? ids[ids.length - 1] : ''
-})
-
-const effectiveDynamicJoin = computed(() => config.value.joinNodeId || autoDetectedDynamicJoin.value)
 
 const detectedJoin = computed(() => {
   const candidates = outgoingBranches.value.map((b) => b.joinCandidate).filter(Boolean) as string[]
@@ -253,14 +239,12 @@ const topologyWarning = computed(() => {
 })
 
 const dynamicTopologyWarning = computed(() => {
-  if (outgoingBranches.value.length < 1) return '请从本节点连出 1 条模板工作分支。'
-  if (outgoingBranches.value.length > 1) return '动态集合扇出只需连出 1 条模板工作分支，运行期会按集合元素自动扇出多份实例。'
+  if (dynamicPlan.value.warning) return dynamicPlan.value.warning
   if (!config.value.itemsExpression?.trim()) return '请选择或输入运行期集合表达式（例如 params.topics）。'
   return ''
 })
 
 const topologyOk = computed(() => outgoingBranches.value.length >= 2 && outgoingBranches.value.length <= 8 && !!detectedJoin.value)
-const dynamicTopologyOk = computed(() => outgoingBranches.value.length === 1 && !!config.value.itemsExpression?.trim())
 </script>
 
 <style scoped lang="scss">

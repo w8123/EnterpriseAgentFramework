@@ -6,7 +6,7 @@ const graph = {
   entryNodeId: 'llm',
   exitNodeIds: ['tool'],
   nodes: [
-    { id: 'llm', type: 'LLM', config: { modelInstanceId: 'm-9', llmConfig: { modelInstanceId: 'm-9' } } },
+    { id: 'llm', type: 'LLM', config: { modelInstanceId: 'm-9' } },
     { id: 'tool', type: 'TOOL', ref: { kind: 'TOOL', qualifiedName: 'erp.createCustomer' }, config: {} },
     { id: 'kb', type: 'KNOWLEDGE_RETRIEVAL', config: { knowledgeBaseCodes: ['faq'] } },
   ],
@@ -15,7 +15,7 @@ const graph = {
 
 describe('workflow file exchange', () => {
   it('exports with a dependency list and imports it back', () => {
-    const file = buildWorkflowFile({ name: '建客户', keySlug: 'create', graphSpecJson: JSON.stringify(graph), canvasJson: '{"schemaVersion":1}' })
+    const file = buildWorkflowFile({ name: '建客户', keySlug: 'create', graphSpecJson: JSON.stringify(graph), canvasJson: '{"schemaVersion":1,"layoutVersion":1}' })
     expect(file.dependencies.tools).toEqual(['erp.createCustomer'])
     expect(file.dependencies.knowledgeBases).toEqual(['faq'])
     const parsed = parseWorkflowFile(JSON.stringify({ ...file, dependencies: { tools: [], knowledgeBases: [], subWorkflows: [], models: [] } }))
@@ -30,9 +30,64 @@ describe('workflow file exchange', () => {
     expect(() => parseWorkflowFile(JSON.stringify({ format: 'reachai-workflow', version: 1, graphSpec: { nodes: [] } }))).toThrow('GraphSpec')
   })
 
+  it('独立工作流导入先建空绑定草稿，保留待配置节点但不复用其他应用的授权或输入映射', () => {
+    const graph = { schemaVersion: 2, nodes: [
+      { id: 'erpQuery', type: 'TOOL', ref: { assetType: 'INTERNAL_READ', qualifiedName: 'internal-read:erp:CAPABILITY:query' },
+        inputs: [{ id: 'sku', source: 'params.sku' }], config: { inputMapping: { sku: 'params.sku' },
+          businessBinding: { projectId: 81, projectCode: 'erp', key: 'CAPABILITY:query', version: 'a'.repeat(64) } } },
+      { id: 'forecast', type: 'HTTP_REQUEST', config: { httpConfig: { marketBinding: { connectionId: 3, connectionRevision: 1, operationId: 4, sourceRevision: 'a'.repeat(64) }, queryParams: { q: 'params.city' } } } },
+    ] }
+    const file = buildWorkflowFile({ name: '独立查询', keySlug: 'lookup', graphSpecJson: JSON.stringify(graph) })
+    expect(file.dependencies.tools.join()).toContain('业务系统只读操作 · 节点 erpQuery')
+    expect(file.dependencies.tools.join()).toContain('市场 API 连接 · 节点 forecast')
+    const next = stripEnvironmentBindings(file.graphSpec)
+    expect(next.nodes).toEqual(graph.nodes.map(({ id, type }) => ({
+      id, type, inputs: [], config: { needsConfiguration: true, placeholderReason: expect.stringContaining('请向新流程授权') },
+    })))
+    expect(file.graphSpec.nodes).toEqual(graph.nodes)
+  })
+
+  it('does not import or export retired node copies', () => {
+    const old = { ...graph, nodes: [{ id: 'a', type: 'HUMAN_APPROVAL', config: { approvalConfig: {} } }] }
+    expect(() => parseWorkflowFile(JSON.stringify({ format: 'reachai-workflow', version: 1, graphSpec: old }))).toThrow('approvalConfig')
+    expect(() => buildWorkflowFile({ name: '审批', keySlug: 'test', graphSpecJson: JSON.stringify(old) })).toThrow('approvalConfig')
+  })
+
+  it('checks the exact file version and both layout versions on import and export', () => {
+    const input = { name: '检查', keySlug: 'check', graphSpecJson: JSON.stringify(graph) }
+    const canvas = { schemaVersion: 1, layoutVersion: 1, viewport: { x: 10, y: 20 } }
+    const file = buildWorkflowFile({ ...input, canvasJson: JSON.stringify(canvas) })
+    expect(parseWorkflowFile(JSON.stringify(file)).canvas).toEqual(canvas)
+    for (const version of [0, -1, 0.5, '1', null]) {
+      expect(() => parseWorkflowFile(JSON.stringify({ ...file, version }))).toThrow('版本')
+    }
+    for (const bad of [{ schemaVersion: 1 }, { ...canvas, layoutVersion: 2 }, [], 'bad']) {
+      expect(() => buildWorkflowFile({ ...input, canvasJson: JSON.stringify(bad) })).toThrow('Canvas')
+      expect(() => parseWorkflowFile(JSON.stringify({ ...file, canvas: bad }))).toThrow('Canvas')
+    }
+    expect(() => buildWorkflowFile({ ...input, canvasJson: '{' })).toThrow()
+    expect(() => stripEnvironmentBindings({ nodes: [{ type: 'PARAMETER_EXTRACT' }] })).toThrow('extractMode')
+  })
+
+  it('lists and strips rewrite and nested slot models without touching business payloads', () => {
+    const slotFilling = { strategies: ['LLM'], modelInstanceId: '001' }
+    const payload = { modelInstanceId: 'business' }
+    const spec = { schemaVersion: 2, nodes: [
+      { type: 'KNOWLEDGE_RETRIEVAL', config: { knowledgeBaseCodes: ['faq'], queryRewriteModelInstanceId: 'rewrite' } },
+      { type: 'INTERACTION', config: { fields: [{ properties: [{ itemProperties: [{ slotFilling }] }] }], payload } },
+    ] }
+    const file = buildWorkflowFile({ name: '模型', keySlug: 'models', graphSpecJson: JSON.stringify(spec) })
+    expect(parseWorkflowFile(JSON.stringify(file)).dependencies.models).toEqual(['rewrite', '001'])
+    expect(stripEnvironmentBindings(spec).nodes).toEqual([
+      { type: 'KNOWLEDGE_RETRIEVAL', config: { knowledgeBaseCodes: ['faq'] } },
+      { type: 'INTERACTION', config: { fields: [{ properties: [{ itemProperties: [{ slotFilling: { strategies: ['LLM'] } }] }] }], payload } },
+    ])
+    expect(slotFilling.modelInstanceId).toBe('001')
+  })
+
   it('drops model choices from another server', () => {
     const stripped = stripEnvironmentBindings(graph) as typeof graph
-    expect(stripped.nodes[0].config).toEqual({ llmConfig: {} })
+    expect(stripped.nodes[0].config).toEqual({})
     expect(graph.nodes[0].config.modelInstanceId).toBe('m-9')
   })
 
@@ -50,12 +105,6 @@ describe('workflow file exchange', () => {
             prompt: '确认？',
             notifyWebhookUrl: 'https://open.feishu.cn/hook/abc',
             notifyWebhookSecret: 'feishu-hmac-secret-123',
-            approvalConfig: {
-              title: '审批',
-              prompt: '确认？',
-              notifyWebhookUrl: 'https://open.feishu.cn/hook/abc',
-              notifyWebhookSecret: 'feishu-hmac-secret-123',
-            },
           },
         },
         {
@@ -64,7 +113,6 @@ describe('workflow file exchange', () => {
           config: {
             url: 'https://erp.example.com/orders',
             credentialRef: 'erp-api-cred',
-            httpConfig: { url: 'https://erp.example.com/orders', credentialRef: 'erp-api-cred' },
           },
         },
         {
@@ -74,7 +122,6 @@ describe('workflow file exchange', () => {
             serverUrl: 'https://mcp.example.com/v1',
             toolName: 'orders.list',
             credentialRef: 'mcp-bearer-cred',
-            mcpConfig: { serverUrl: 'https://mcp.example.com/v1', toolName: 'orders.list', credentialRef: 'mcp-bearer-cred' },
           },
         },
       ],
@@ -85,7 +132,7 @@ describe('workflow file exchange', () => {
       name: '带密钥工作流',
       keySlug: 'secret-flow',
       graphSpecJson: JSON.stringify(graphWithSecrets),
-      canvasJson: JSON.stringify({ schemaVersion: 1, notifyWebhookSecret: 'canvas-secret-leak' }),
+      canvasJson: JSON.stringify({ schemaVersion: 1, layoutVersion: 1, notifyWebhookSecret: 'canvas-secret-leak' }),
     })
 
     const serialized = JSON.stringify(exported)

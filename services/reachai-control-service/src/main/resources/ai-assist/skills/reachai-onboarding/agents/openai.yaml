@@ -1,4 +1,4 @@
 interface:
   display_name: "ReachAI Onboarding"
-  short_description: "Guide safe ReachAI SDK, Embed and Page Action onboarding."
-  default_prompt: "Use this skill to integrate the current business system with ReachAI SDK registration, gateway/embed access, and selected page actions."
+  short_description: "Connect the SDK and optionally embed a ReachAI assistant."
+  default_prompt: "Use this skill for system access. Verify registration and heartbeat. Include the identity bridge or embedded chat only when requested. Handle explicit business resource requests separately in 业务资源管理 and preserve formal approvals."

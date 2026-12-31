@@ -9,7 +9,7 @@
       description="管理目录来源与登录方式。登录成功后，工作台和项目权限由人员授权决定。"
     >
       <template v-if="loaded" #tags>
-        <el-tag type="info" effect="light">共 {{ providers.length }} 个认证源</el-tag>
+        <el-tag type="info" effect="light">本地认证源 {{ localProviders.length }} 个</el-tag>
         <el-tag type="success" effect="light">当前启用 {{ activeCount }} 个</el-tag>
       </template>
       <template #actions>
@@ -33,21 +33,17 @@
     <LiquidGlassTable
       class="workbench-list-surface"
       :loading="loading"
-      :empty="loaded && providers.length === 0"
-      empty-description="暂无认证源"
+      :empty="loaded && localProviders.length === 0"
+      empty-description="暂无本地认证源"
       :show-pagination="false"
     >
-    <el-table :data="providers" stripe>
+    <el-table :data="localProviders" stripe>
       <el-table-column prop="providerCode" label="编码" width="130">
         <template #default="{ row }">
           <code>{{ row.providerCode }}</code>
         </template>
       </el-table-column>
-      <el-table-column prop="providerName" label="名称" min-width="180">
-        <template #default="{ row }">
-          {{ formatAuthProviderName(row.providerCode, row.providerName) }}
-        </template>
-      </el-table-column>
+      <el-table-column prop="providerName" label="名称" min-width="180" />
       <el-table-column prop="providerType" label="类型" width="150">
         <template #default="{ row }">
           <el-tag size="small">{{ formatAuthProviderTypeLabel(row.providerType) }}</el-tag>
@@ -73,10 +69,10 @@
     </el-table>
     </LiquidGlassTable>
 
-    <AppDialog v-model="dialogOpen" title="身份接入" width="680px">
+    <AppDialog v-model="dialogOpen" title="本地密码登录配置" width="560px">
       <LiquidGlassNotice
         type="info"
-        title="账号密码登录（LOCAL）固定启用。OIDC、SAML 和 HEADER 这几项是占位，企业统一登录请用上方的「用业务系统账号登录」配置。"
+        title="管理端账号密码登录（LOCAL）固定启用，用于平台管理员及本地账号登录；企业统一登录请通过上方「用业务系统账号登录」或「企业微信 / 飞书移动端免登」配置。"
         style="margin-bottom: 12px"
         source="backdrop"
       />
@@ -87,26 +83,8 @@
         <el-form-item label="名称" required>
           <el-input v-model="editing.providerName" />
         </el-form-item>
-        <el-form-item label="类型" required>
-          <el-select v-model="editing.providerType" disabled>
-            <el-option
-              v-for="item in AUTH_PROVIDER_TYPE_SELECT_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="editing.status" disabled>
-            <el-option
-              v-for="item in COMMON_STATUS_SELECT_OPTIONS"
-              :key="item.value"
-              :label="item.label"
-              :value="item.value"
-            />
-          </el-select>
-        </el-form-item>
+        <el-form-item label="类型">{{ formatAuthProviderTypeLabel(editing.providerType) }}</el-form-item>
+        <el-form-item label="状态"><CommonStatusTag :status="editing.status" /></el-form-item>
       </el-form>
       <template #footer>
         <LiquidGlassButton @click="dialogOpen = false">取消</LiquidGlassButton>
@@ -128,12 +106,7 @@ import { LiquidGlassButton, LiquidGlassPage, LiquidGlassTable, LiquidGlassNotice
 import CommonStatusTag from '@/components/CommonStatusTag.vue'
 import BusinessSsoProviderPanel from './components/BusinessSsoProviderPanel.vue'
 import ImSsoProviderPanel from './components/ImSsoProviderPanel.vue'
-import {
-  AUTH_PROVIDER_TYPE_SELECT_OPTIONS,
-  COMMON_STATUS_SELECT_OPTIONS,
-  formatAuthProviderName,
-  formatAuthProviderTypeLabel,
-} from '@/utils/uiLabels'
+import { formatAuthProviderTypeLabel } from '@/utils/uiLabels'
 import {
   listPlatformAuthProviders,
   savePlatformAuthProvider,
@@ -148,12 +121,15 @@ const saving = ref(false)
 const dialogOpen = ref(false)
 const providers = ref<PlatformAuthProviderView[]>([])
 const loaded = ref(false)
-const activeCount = computed(() => providers.value.filter((item) => item.status === 'ACTIVE').length)
+const localProviders = computed(() =>
+  providers.value.filter((item) => item.providerType === 'LOCAL' && item.providerCode === 'LOCAL'),
+)
+const activeCount = computed(() => localProviders.value.filter((item) => item.status === 'ACTIVE').length)
 const editing = reactive<PlatformAuthProviderCommand>({
-  providerCode: '',
+  providerCode: 'LOCAL',
   providerName: '',
-  providerType: 'OIDC',
-  status: 'INACTIVE',
+  providerType: 'LOCAL',
+  status: 'ACTIVE',
   configJson: '{}',
 })
 
@@ -169,22 +145,19 @@ async function reload() {
 }
 
 function openEdit(row: PlatformAuthProviderView) {
-  editing.providerCode = row.providerCode
+  if (row.providerCode !== 'LOCAL' || row.providerType !== 'LOCAL') return
   editing.providerName = row.providerName
-  editing.providerType = row.providerType
-  editing.status = row.status
-  editing.configJson = '{}'
   dialogOpen.value = true
 }
 
 async function save() {
-  if (!editing.providerCode || !editing.providerType) {
-    ElMessage.warning('请填写认证源编码和类型')
+  if (!editing.providerName.trim()) {
+    ElMessage.warning('请填写认证源名称')
     return
   }
   saving.value = true
   try {
-    await savePlatformAuthProvider({ ...editing })
+    await savePlatformAuthProvider({ ...editing, providerName: editing.providerName.trim() })
     ElMessage.success('已保存认证源配置')
     dialogOpen.value = false
     await reload()

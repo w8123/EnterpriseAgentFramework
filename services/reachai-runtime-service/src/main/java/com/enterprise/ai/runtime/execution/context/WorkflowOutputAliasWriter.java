@@ -33,14 +33,15 @@ public final class WorkflowOutputAliasWriter {
         writePath(context, normalizedVarPath, output);
     }
 
-    @SuppressWarnings("unchecked")
     private static void writePath(Map<String, Object> context, String path, Object output) {
-        context.put(path, output);
+        writeFlatPath(context, path, output);
+
         String[] parts = path.split("\\.");
         if (parts.length == 0) {
             return;
         }
         Map<String, Object> cursor = context;
+        String prefix = "";
         for (int i = 0; i < parts.length - 1; i++) {
             Object child = cursor.get(parts[i]);
             Map<String, Object> next;
@@ -51,9 +52,18 @@ public final class WorkflowOutputAliasWriter {
                 next = new LinkedHashMap<>();
             }
             cursor.put(parts[i], next);
+            prefix = i == 0 ? parts[i] : prefix + "." + parts[i];
+            if (i > 0) context.put(prefix, next);
             cursor = next;
         }
         cursor.put(parts[parts.length - 1], output);
+    }
+
+    /** Replace a flat result slot without interpreting dots in node IDs as object boundaries. */
+    public static void writeFlatPath(Map<String, Object> context, String path, Object output) {
+        String descendant = path + ".";
+        context.keySet().removeIf(key -> key != null && key.startsWith(descendant));
+        context.put(path, output);
         flatten(context, path, output);
     }
 

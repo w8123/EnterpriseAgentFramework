@@ -212,18 +212,17 @@ public final class WorkspaceComponents {
         }
         if (raw instanceof WorkspaceComponent alreadyParsed) {
             // Re-serialize & re-parse to guarantee uniform depth, count, and content verification.
-            return parseComponentMap(alreadyParsed.toMap(), depth, counter, path, true);
+            return parseComponentMap(alreadyParsed.toMap(), depth, counter, path);
         }
         Map<String, Object> map = WorkspaceSupport.requireObjectMap(
                 raw, "WORKSPACE_COMPONENT_INVALID", path);
-        return parseComponentMap(map, depth, counter, path, false);
+        return parseComponentMap(map, depth, counter, path);
     }
 
     private static WorkspaceComponent parseComponentMap(Map<String, Object> map,
                                                         int depth,
                                                         AtomicInteger counter,
-                                                        String path,
-                                                        boolean nodeAlreadyCounted) {
+                                                        String path) {
         Object rawType = map.get("type");
         if (!(rawType instanceof String typeStr) || typeStr.isBlank()) {
             throw new WorkspaceValidationException("WORKSPACE_COMPONENT_INVALID", path + ".type is required");

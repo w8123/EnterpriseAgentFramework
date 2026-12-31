@@ -12,10 +12,14 @@
         :model-options-loading="modelOptionsLoading"
         :model-options-load-error="modelOptionsLoadError"
         :knowledge-options="knowledgeOptions"
+        :knowledge-options-loading="knowledgeOptionsLoading"
+        :knowledge-options-load-error="knowledgeOptionsLoadError"
+        @reload-knowledge-options="$emit('reloadKnowledgeOptions')"
         :variable-options="variableOptions"
         :credential-options="credentialOptions"
         :project-id="projectId"
         :project-code="projectCode"
+        :workflow-id="workflowId"
         :request-scope-key="requestScopeKey"
         :options="toolLikeOptions"
         :tool-options="toolOptions"
@@ -25,7 +29,7 @@
         :node-type-options="nodeTypeOptions"
         @credential-created="$emit('credentialCreated', $event)"
         @create-call-node="$emit('createCallNode', $event)"
-        @validation-change="$emit('validationChange', $event)"
+        @validation-change="reportValidation('panel', $event)"
         @reload-model-options="$emit('reloadModelOptions')"
       />
       <div v-else class="node-specific-panel">
@@ -37,6 +41,12 @@
       </div>
     </div>
     <div class="node-contract-sections">
+      <SopRequirementSection
+        v-if="data.kind !== 'start' && data.kind !== 'end'"
+        :data="data"
+        :tools="toolOptions"
+        :loading="toolOptionsLoading"
+      />
       <ConfigSection title="输入变量" description="声明字段与变量来源" :count="editableInputs.length" collapsible>
         <div class="node-specific-panel contract-panel">
           <LiquidGlassNotice
@@ -49,7 +59,7 @@
             <el-button size="small" type="primary" plain @click="addInputPort">添加输入</el-button>
           </div>
           <div v-for="(port, index) in editableInputs" :key="`in-${index}`" class="contract-row input-contract-row">
-            <el-input v-model="port.id" placeholder="目标字段，如 query" @change="syncInputs" />
+            <el-input v-model="port.id" placeholder="目标字段，如 query" @change="renameInputPort(index)" />
             <el-select v-model="port.type" placeholder="类型" @change="syncInputs">
               <el-option label="string" value="string" />
               <el-option label="number" value="number" />
@@ -67,7 +77,7 @@
             />
             <el-select
               class="contract-source"
-              :model-value="inputMapping[port.id || port.name || ''] || port.source || ''"
+              :model-value="mappingDisplay(port)"
               filterable
               allow-create
               default-first-option
@@ -105,7 +115,6 @@
             <el-input
               v-model="data.outputAlias"
               placeholder="如 intent_result / business_result"
-              @change="syncOutputAlias"
             />
           </el-form-item>
           <div class="field-table-head">
@@ -135,7 +144,7 @@
         :data="data"
         :node-id="nodeId"
         :canvas-nodes="canvasNodes"
-        @validation-change="$emit('validationChange', $event)"
+        @validation-change="reportValidation('errorHandling', $event)"
       />
       <ConfigSection title="高级" description="查看变量契约 JSON" collapsible>
         <pre class="contract-json">{{ contractJson }}</pre>
@@ -145,7 +154,9 @@
 </template>
 
 <script setup lang="ts">
+import { defaultMcpConfig, defaultSkillConfig } from '@/utils/studio/defaults'
 import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import ConfigSection from './ConfigSection.vue'
 import type { CanvasNodeData, InteractionCallNodeRequest, StudioPort, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
@@ -174,6 +185,7 @@ import ParallelConfigPanel from './ParallelConfigPanel.vue'
 import ListOperatorConfigPanel from './ListOperatorConfigPanel.vue'
 import SubWorkflowConfigPanel from './SubWorkflowConfigPanel.vue'
 import ErrorHandlingSection from './ErrorHandlingSection.vue'
+import SopRequirementSection from './SopRequirementSection.vue'
 import KnowledgeWriteConfigPanel from './KnowledgeWriteConfigPanel.vue'
 import WorkflowFileConfigPanel from './WorkflowFileConfigPanel.vue'
 import DocumentExtractConfigPanel from './DocumentExtractConfigPanel.vue'
@@ -191,6 +203,8 @@ const props = defineProps<{
   modelOptionsLoading: boolean
   modelOptionsLoadError: boolean
   knowledgeOptions: KnowledgeBase[]
+  knowledgeOptionsLoading?: boolean
+  knowledgeOptionsLoadError?: boolean
   toolOptions: BusinessMethodInfo[]
   toolOptionsLoading?: boolean
   toolOptionsLoadError?: boolean
@@ -198,17 +212,30 @@ const props = defineProps<{
   credentialOptions: WorkflowCredential[]
   projectId?: number | null
   projectCode?: string | null
+  workflowId?: string
   requestScopeKey?: string | null
   nodeTypeOptions?: WorkflowGraphNodeTypeDescriptor[]
 }>()
 
-defineEmits<{
+type PanelValidation = { nodeId?: string; valid: boolean; message?: string }
+const emit = defineEmits<{
   credentialCreated: [credential: WorkflowCredential]
   createCallNode: [request: InteractionCallNodeRequest]
   retryMethods: []
-  validationChange: [payload: { nodeId?: string; valid: boolean; message?: string }]
+  validationChange: [payload: PanelValidation]
+  reloadKnowledgeOptions: []
   reloadModelOptions: []
 }>()
+
+const invalidSections = new Map<string, PanelValidation>()
+watch(() => [props.nodeId, props.data], () => invalidSections.clear(), { flush: 'sync' })
+
+function reportValidation(section: string, result: PanelValidation) {
+  if (result.nodeId && result.nodeId !== props.nodeId) return
+  if (result.valid) invalidSections.delete(section)
+  else invalidSections.set(section, result)
+  emit('validationChange', invalidSections.values().next().value ?? result)
+}
 
 const registry = {
   userInput: UserInputConfigPanel,
@@ -263,21 +290,11 @@ function handleVariableVisibleChange(visible: boolean) {
 }
 
 const inputMapping = computed(() => {
-  if (props.data.kind === 'tool') {
-    props.data.toolConfig ||= { inputMapping: {} }
-    props.data.toolConfig.inputMapping ||= {}
-    return props.data.toolConfig.inputMapping
-  }
-  if (props.data.kind === 'mcp') {
-    props.data.mcpConfig ||= { toolName: '', inputMapping: {} }
-    props.data.mcpConfig.inputMapping ||= {}
-    return props.data.mcpConfig.inputMapping
-  }
-  if (props.data.kind === 'skill') {
-    return props.data.skillConfig?.inputs || {}
-  }
-  props.data.inputMapping ||= {}
-  return props.data.inputMapping
+  if (props.data.kind === 'pageAction') return props.data.pageActionConfig?.args || {}
+  if (props.data.kind === 'tool') return props.data.toolConfig?.inputMapping ?? {}
+  if (props.data.kind === 'mcp') return props.data.mcpConfig?.inputMapping ?? {}
+  if (props.data.kind === 'skill') return props.data.skillConfig?.inputs ?? {}
+  return props.data.inputMapping ?? {}
 })
 
 const contractJson = computed(() => JSON.stringify({
@@ -290,7 +307,7 @@ const contractJson = computed(() => JSON.stringify({
 }, null, 2))
 
 watch(
-  () => props.data,
+  [() => props.data, () => props.data.toolConfig?.businessBinding],
   () => {
     editableInputs.value = (props.data.inputs || []).map((item) => ({ ...item }))
     editableOutputs.value = (props.data.outputs || []).map((item) => ({ ...item }))
@@ -299,14 +316,48 @@ watch(
 )
 
 function addInputPort() {
-  editableInputs.value.push({ id: `input${editableInputs.value.length + 1}`, name: '', type: 'string', required: true })
+  let index = editableInputs.value.length + 1
+  while (inputTaken(`input${index}`)) index++
+  editableInputs.value.push({ id: `input${index}`, name: '', type: 'string', required: true })
+  syncInputs()
+}
+
+function inputTaken(id: string, except = -1) {
+  return editableInputs.value.some((port, index) => index !== except && (port.id || port.name) === id)
+    || Object.prototype.hasOwnProperty.call(inputMapping.value, id)
+}
+
+function renameInputPort(index: number) {
+  const port = editableInputs.value[index]
+  // The editable copy changes while typing. The committed port still identifies the binding to move.
+  const committed = props.data.inputs?.[index]
+  const previous = committed?.id || committed?.name || ''
+  const next = port.id.trim()
+  if (!next || (previous !== next && inputTaken(next, index))) {
+    port.id = previous
+    ElMessage.warning(next ? '目标字段已存在，请使用不同的名称。' : '目标字段不能为空。')
+    return
+  }
+  port.id = next
+  if (previous !== next) {
+    if (port.name === previous) port.name = next
+    if (previous && Object.prototype.hasOwnProperty.call(inputMapping.value, previous)) {
+      const mapping = { ...inputMapping.value, [next]: inputMapping.value[previous] }
+      delete mapping[previous]
+      setInputMapping(mapping)
+    }
+  }
   syncInputs()
 }
 
 function removeInputPort(index: number) {
   const [removed] = editableInputs.value.splice(index, 1)
   const key = removed?.id || removed?.name || ''
-  if (key) delete inputMapping.value[key]
+  if (key) {
+    const mapping = { ...inputMapping.value }
+    delete mapping[key]
+    setInputMapping(mapping)
+  }
   syncInputs()
 }
 
@@ -315,26 +366,43 @@ function syncInputs() {
   props.data.inputSchema = { fields: props.data.inputs }
 }
 
+function mappingDisplay(port: StudioPort) {
+  const value = inputMapping.value[port.id || port.name || '']
+  if (value === undefined) return port.source || ''
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
 function bindInput(target: string, source: string) {
   if (!target) return
-  inputMapping.value[target] = source
+  setInputMapping({ ...inputMapping.value, [target]: source })
+}
+
+function setInputMapping(mapping: Record<string, unknown>) {
+  if (props.data.kind === 'pageAction' && props.data.pageActionConfig) {
+    props.data.pageActionConfig.args = mapping
+    return
+  }
+  if (props.data.kind === 'tool') {
+    props.data.toolConfig ||= { inputMapping: {} }
+    props.data.toolConfig.inputMapping = mapping
+    return
+  }
+  if (props.data.kind === 'mcp') {
+    props.data.mcpConfig ||= defaultMcpConfig()
+    props.data.mcpConfig.inputMapping = mapping
+    return
+  }
   const stringMapping = Object.fromEntries(
-    Object.entries(inputMapping.value).map(([key, value]) => [
+    Object.entries(mapping).map(([key, value]) => [
       key,
       typeof value === 'string' ? value : JSON.stringify(value),
     ]),
   )
-  props.data.inputMapping = stringMapping
-  if (props.data.kind === 'tool') {
-    props.data.toolConfig ||= { inputMapping: {} }
-    props.data.toolConfig.inputMapping = { ...inputMapping.value }
-  }
-  if (props.data.kind === 'mcp') {
-    props.data.mcpConfig ||= { toolName: '', inputMapping: {} }
-    props.data.mcpConfig.inputMapping = stringMapping
-  }
-  if (props.data.kind === 'skill' && props.data.skillConfig) {
+  if (props.data.kind === 'skill') {
+    props.data.skillConfig ||= defaultSkillConfig()
     props.data.skillConfig.inputs = stringMapping
+  } else {
+    props.data.inputMapping = stringMapping
   }
 }
 
@@ -352,25 +420,6 @@ function removeOutputPort(index: number) {
 function syncOutputs() {
   props.data.outputs = editableOutputs.value.map((item) => ({ ...item, name: item.name || item.id }))
   props.data.outputSchema = { fields: props.data.outputs }
-}
-
-function syncOutputAlias() {
-  if (props.data.kind === 'userInput') {
-    props.data.userInputConfig ||= { fields: [], outputAlias: 'params' }
-    props.data.userInputConfig.outputAlias = props.data.outputAlias || 'params'
-  }
-  if (props.data.kind === 'interaction') {
-    props.data.interactionConfig ||= {
-      interactionType: 'COLLECT_INPUT',
-      binding: { sourceKind: 'NONE' },
-      title: props.data.label,
-      component: 'FORM',
-      fields: [],
-      outputAlias: 'interaction_output',
-    }
-    props.data.interactionConfig.binding ||= { sourceKind: 'NONE' }
-    props.data.interactionConfig.outputAlias = props.data.outputAlias || 'interaction_output'
-  }
 }
 </script>
 

@@ -73,9 +73,11 @@ class McpProtocolApplicationServiceTest {
     }
 
     @Test
-    void legacyRevisionCannotListOrExecuteUntilRepublished() {
-        McpToolProjection legacy = new McpToolProjection("legacy", "legacy", "{}",
-                McpPublicationItemKind.CAPABILITY, "orders:legacy", null, "READ");
+    void legacyRevisionCannotListOrExecuteUntilRepublished() throws Exception {
+        McpToolProjection legacy = new ObjectMapper().readValue("""
+                {"name":"legacy","description":"legacy","inputSchemaJson":"{}",
+                 "sourceKind":"CAPABILITY","sourceRef":"orders:legacy","riskLevel":"READ"}
+                """, McpToolProjection.class);
         McpAuthenticatedSession session = session(client(McpClientStatus.ACTIVE, List.of()), revision(List.of(legacy)));
         assertTrue(service.visibleTools(session).isEmpty());
         assertTrue(service.instructions(session).contains("重新校验并发布"));
@@ -246,6 +248,10 @@ class McpProtocolApplicationServiceTest {
                 () -> service.visibleTools(session));
 
         assertEquals("MCP_PUBLICATION_REVISION_INVALID", failure.code());
+        when(aclDecisionService.decide(List.of("ops"), 8L, "orders", "TOOL", "orders:order_search")).thenReturn("ALLOW");
+        assertEquals("MCP_PUBLICATION_REVISION_INVALID", assertThrows(McpDomainException.class,
+                () -> service.callTool(session, "order_search", Map.of())).code());
+        verify(executionGateway, org.mockito.Mockito.never()).execute(any());
     }
 
     @Test
@@ -420,6 +426,7 @@ class McpProtocolApplicationServiceTest {
         verify(callAuditRepository).append(org.mockito.ArgumentMatchers.argThat(entry ->
                 "OUTBOUND".equals(entry.direction())
                         && entry.clientId() == null
+                        && entry.connectionId() == null && entry.externalUserId() == null && entry.toolClientName() == null
                         && "tools/call".equals(entry.method())
                         && "order_search".equals(entry.toolName())
                         && !entry.success()

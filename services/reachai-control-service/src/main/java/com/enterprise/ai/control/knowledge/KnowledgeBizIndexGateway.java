@@ -5,6 +5,9 @@ import com.enterprise.ai.control.internalauth.InternalServiceAuthSigner;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
@@ -95,7 +98,8 @@ public class KnowledgeBizIndexGateway {
         HttpRequest.BodyPublisher publisher = payload.length == 0
                 ? HttpRequest.BodyPublishers.noBody()
                 : HttpRequest.BodyPublishers.ofByteArray(payload);
-        return send(method, internalPath, signed, publisher, contentType, DEFAULT_TIMEOUT);
+        return send(method, internalPath, signed, publisher, contentType,
+                (DOCUMENT_IMPORT_INTERNAL_ROOT + "/personal-work").equals(internalPath) ? Duration.ofSeconds(3) : DEFAULT_TIMEOUT);
     }
 
     public GatewayResponse searchProjectEvidence(CapabilityProjectRequestVerificationGateway.VerifiedProject identity,
@@ -326,9 +330,6 @@ public class KnowledgeBizIndexGateway {
         while (normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1);
         }
-        if (normalized.endsWith("/ai")) {
-            normalized = normalized.substring(0, normalized.length() - 3);
-        }
         return normalized;
     }
 
@@ -350,6 +351,19 @@ public class KnowledgeBizIndexGateway {
 
     private static ResponseStatusException unavailable(String message, Throwable cause) {
         return new ResponseStatusException(HttpStatus.BAD_GATEWAY, message, cause);
+    }
+
+    static ResponseEntity<byte[]> respond(GatewayResponse response) {
+        MediaType mediaType;
+        try {
+            mediaType = MediaType.parseMediaType(response.contentType());
+        } catch (Exception invalid) {
+            mediaType = MediaType.APPLICATION_JSON;
+        }
+        return ResponseEntity.status(response.status())
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .contentType(mediaType)
+                .body(response.body());
     }
 
     public record GatewayResponse(int status, String contentType, byte[] body) {

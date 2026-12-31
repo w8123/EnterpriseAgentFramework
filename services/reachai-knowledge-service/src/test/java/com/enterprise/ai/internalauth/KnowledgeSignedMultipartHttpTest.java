@@ -82,8 +82,8 @@ class KnowledgeSignedMultipartHttpTest {
     }
 
     @Test
-    void projectCredentialMultipartUsesTheSameVerifiedBody() throws Exception {
-        byte[] body = multipart("项目签名原件");
+    void projectCredentialJsonUsesTheSameVerifiedBody() throws Exception {
+        byte[] body = "{\"items\":[{\"content\":\"项目签名原件\"}]}".getBytes(StandardCharsets.UTF_8);
         var response = send(body, body, true);
         assertEquals(200, response.statusCode());
         var result = new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.body());
@@ -98,7 +98,8 @@ class KnowledgeSignedMultipartHttpTest {
     private HttpResponse<String> send(byte[] actual, byte[] signed, boolean project) throws Exception {
         var nonce = mock(KnowledgeInternalNonceStore.class);
         when(nonce.tryConsume(any(), any(), any())).thenReturn(true);
-        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 4_194_304, nonce);
+        var filter = new KnowledgeInternalAuthFilter(SECRET, "", 300, 4_194_304, 10_485_760, nonce,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
         var multipartConfig = new MultipartConfigElement(temporary.toString(), 2_097_152, 3_145_728, 1024);
         filter.configureMultipart(multipartConfig);
         String route = project ? "/internal/knowledge/project-ingress/projects/orders/biz-index/orders_idx/batch" : ROUTE;
@@ -128,7 +129,7 @@ class KnowledgeSignedMultipartHttpTest {
             var request = HttpRequest.newBuilder(URI.create("http://localhost:" + server.getPort() + route))
                     .timeout(Duration.ofSeconds(20))
                     .header("Accept", "application/json")
-                    .header("Content-Type", "multipart/form-data; boundary=ReachAI-Test-Boundary")
+                    .header("Content-Type", project ? "application/json" : "multipart/form-data; boundary=ReachAI-Test-Boundary")
                     .header(InternalServiceAuthHeaders.CALLER, InternalServiceAuthHeaders.CALLER_CONTROL)
                     .header(InternalServiceAuthHeaders.IDENTITY_SOURCE, identitySource)
                     .header(InternalServiceAuthHeaders.IDENTITY_TENANT_ID, tenant)
@@ -166,12 +167,19 @@ class KnowledgeSignedMultipartHttpTest {
 
     @RestController
     static class UploadController {
-        @PostMapping({ROUTE, "/internal/knowledge/project-ingress/projects/orders/biz-index/orders_idx/batch"})
+        @PostMapping(value = "/internal/knowledge/project-ingress/projects/orders/biz-index/orders_idx/batch",
+                consumes = "application/json")
+        Map<String, String> batch(@org.springframework.web.bind.annotation.RequestBody com.fasterxml.jackson.databind.JsonNode body,
+                                  jakarta.servlet.http.HttpServletRequest request) {
+            Object actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
+            return Map.of("content", body.at("/items/0/content").asText(), "actor", String.valueOf(actor));
+        }
+
+        @PostMapping(ROUTE)
         Map<String, String> upload(@RequestParam("file") MultipartFile file,
                                    @RequestParam("knowledgeBaseCode") String code,
                                    jakarta.servlet.http.HttpServletRequest request) throws Exception {
             Object actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_ACTOR_ATTRIBUTE);
-            if (actor == null) actor = request.getAttribute(KnowledgeInternalAuthFilter.VERIFIED_CREDENTIAL_ATTRIBUTE);
             return Map.of("content", new String(file.getBytes(), StandardCharsets.UTF_8), "code", code,
                     "filename", file.getOriginalFilename(), "actor", String.valueOf(actor));
         }

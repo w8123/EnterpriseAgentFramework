@@ -17,7 +17,6 @@ public class A2aArtifactEntity {
     private String name;
     private String description;
     private String payloadCiphertext;
-    private String payloadObjectRef;
     private String encryptionKeyId;
     private String encryptionNonce;
     private String payloadSha256;
@@ -25,8 +24,6 @@ public class A2aArtifactEntity {
     private String mediaTypesJson;
     private String contentClassification;
     private String safeSummary;
-    private Integer appendRevision;
-    private Boolean lastChunk;
     private LocalDateTime retentionExpiresAt;
     private LocalDateTime contentDeletedAt;
     private LocalDateTime createdAt;

@@ -64,7 +64,9 @@ import {
   formatEpochTime,
   formatSandboxImageRef,
   formatTaskStateLabel,
-  isEphemeralProbeCacheCheck,
+  countEnvTasks,
+  environmentName,
+  summarizeChecks,
   isPolicyEqual,
   normalizeComponentId,
   parseSandboxChangeMessage,
@@ -137,7 +139,7 @@ function extractErrorMessage(error: unknown, fallback: string): string {
 }
 
 let refreshTimer: ReturnType<typeof setInterval> | undefined
-let draftRevision = 0
+const envBaseRevision = ref(0)
 
 const isPolicyDirty = computed(() => (
   overview.value ? !isPolicyEqual(policyDraft.value, overview.value.policy) : false
@@ -145,10 +147,20 @@ const isPolicyDirty = computed(() => (
 
 function syncPolicyDraftFromOverview(next: SandboxOverview | null, force = false) {
   if (!next) return
-  if (!force && isPolicyDirty.value && policyBaseRevision.value > 0) return
+  if (!force && isPolicyDirty.value && policyBaseRevision.value > 0) {
+    policyBaseRevision.value = next.revision
+    policyError.value = ''
+    return
+  }
   policyDraft.value = { ...next.policy }
   policyBaseRevision.value = next.revision
   policyError.value = ''
+}
+
+function applyOverview(next: SandboxOverview, forcePolicy = false) {
+  // 先对照更新前的概览判断本地策略是否已编辑。
+  syncPolicyDraftFromOverview(next, forcePolicy)
+  overview.value = next
 }
 
 function resetPolicyDraft() {
@@ -173,8 +185,9 @@ async function loadOverview() {
   try {
     const res = await getSandboxOverview(controller.signal)
     if (currentSeq !== loadSeq) return
-    overview.value = res.data
-    syncPolicyDraftFromOverview(res.data)
+    applyOverview(res.data)
+    envBaseRevision.value = res.data.revision
+    submitError.value = ''
   } catch (error) {
     if (isCanceledRequestError(error) || currentSeq !== loadSeq) return
     loadError.value = extractErrorMessage(error, '沙箱总览加载失败，请稍后重试')
@@ -252,10 +265,13 @@ const serviceHealth = computed(() => (
 const isOpenSandboxMode = computed(() => overview.value?.backend === 'opensandbox')
 const baseConceptLabel = computed(() => (isOpenSandboxMode.value ? '运行底座' : '执行节点'))
 
+const checkCounts = computed(() => summarizeChecks(overview.value?.checks ?? [], overview.value?.backend))
+
 const checkHeaderHint = computed(() => {
   const list = overview.value?.checks ?? []
-  const realFailed = list.filter((c) => !c.ok && !isEphemeralProbeCacheCheck(c, overview.value?.backend)).length
-  const cachePending = list.filter((c) => isEphemeralProbeCacheCheck(c, overview.value?.backend)).length
+  const backend = overview.value?.backend
+  const { realFailed, cachePending } = checkCounts.value
+  if (backend === 'disabled' && realFailed === 0) return '沙箱未启用'
   if (lastCheckedAt.value && realFailed === 0) return `上次自检 ${lastCheckedAt.value}`
   if (list.length > 0) {
     if (realFailed > 0) return `自检 ${realFailed} 项异常`
@@ -267,9 +283,12 @@ const checkHeaderHint = computed(() => {
 
 const checkSummaryTone = computed<'success' | 'warning' | 'neutral'>(() => {
   const list = overview.value?.checks ?? []
+  const backend = overview.value?.backend
   if (list.length === 0) return 'neutral'
-  const realFailed = list.filter((c) => !c.ok && !isEphemeralProbeCacheCheck(c, overview.value?.backend)).length
-  return realFailed === 0 ? 'success' : 'warning'
+  const { realFailed } = checkCounts.value
+  if (realFailed > 0) return 'warning'
+  if (backend === 'disabled') return 'neutral'
+  return 'success'
 })
 
 const environments = computed(() => overview.value?.environments ?? [])
@@ -295,7 +314,9 @@ const workerMap = computed(() => {
 
 const physicalPool = computed(() => computePhysicalSlotPool(overview.value))
 
-const trendSummary = computed(() => computeTaskTrend(tasks.value, trendPeriod.value))
+const trendSummary = computed(() => (
+  computeTaskTrend(tasks.value, trendPeriod.value, Date.now(), overview.value?.hourlyMetrics)
+))
 
 const liveTasks = computed(() => (
   tasks.value.filter((t) => t.state === 'RUNNING' || t.state === 'QUEUED')
@@ -306,11 +327,11 @@ function envReadiness(env: SandboxEnvironment): SandboxEnvironmentReadiness {
 }
 
 function envRunningCount(envId: string): number {
-  return tasks.value.filter((t) => t.state === 'RUNNING' && t.envId === envId).length
+  return countEnvTasks(tasks.value, envId)
 }
 
 function envActiveOrQueuedCount(envId: string): number {
-  return tasks.value.filter((t) => (t.state === 'RUNNING' || t.state === 'QUEUED') && t.envId === envId).length
+  return countEnvTasks(tasks.value, envId, true)
 }
 
 function envDisplayChips(env: SandboxEnvironment): Array<{ id: string; label: string; pending: boolean }> {
@@ -363,7 +384,7 @@ async function copyImageUri(uri: string) {
   const clean = uri.trim()
   if (!clean) return
   try {
-    await navigator.clipboard?.writeText(clean)
+    await navigator.clipboard.writeText(clean)
     ElMessage.success('已复制完整镜像地址')
   } catch {
     ElMessage.info(clean)
@@ -384,7 +405,7 @@ function envUsageHint(env: SandboxEnvironment): string {
 }
 
 function resolveEnvName(envId: string): string {
-  return environments.value.find((e) => e.id === envId)?.name || envId || '未知环境'
+  return environmentName(environments.value, envId)
 }
 
 const parsedChanges = computed(() => (
@@ -462,7 +483,7 @@ function openInspectEnv(env: SandboxEnvironment) {
 function openEditEnv(envId: string | null) {
   if (!overview.value || checking.value || submitting.value) return
   stopOverviewLoad()
-  draftRevision = overview.value.revision
+  envBaseRevision.value = overview.value.revision
   submitError.value = ''
   editingEnvId.value = envId
   if (envId) selectedEnvId.value = envId
@@ -484,8 +505,7 @@ async function confirmDeleteEnv() {
 
   try {
     const res = await deleteSandboxEnvironment(target.id, overview.value.revision)
-    overview.value = res.data
-    syncPolicyDraftFromOverview(res.data, !isPolicyDirty.value)
+    applyOverview(res.data)
     if (selectedEnvId.value === target.id && drawerPanel.value === 'env') {
       drawerPanel.value = ''
     }
@@ -512,8 +532,8 @@ async function executeCheck() {
 
   try {
     const res = await runSandboxCheck()
-    overview.value = res.data
-    syncPolicyDraftFromOverview(res.data, !isPolicyDirty.value)
+    applyOverview(res.data)
+    envBaseRevision.value = res.data.revision
     loadError.value = ''
     lastCheckedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (error) {
@@ -575,8 +595,7 @@ async function handleSaveInlinePolicy() {
         calls: policyDraft.value.calls,
       },
     })
-    overview.value = res.data
-    syncPolicyDraftFromOverview(res.data, true)
+    applyOverview(res.data, true)
     ElMessage.success('沙箱分配策略已保存')
   } catch (error) {
     policyError.value = extractErrorMessage(error, '保存分配策略失败')
@@ -593,11 +612,11 @@ async function handlePublishEnv(environment: SandboxEnvironment) {
 
   try {
     const res = await saveSandboxEnvironment({
-      revision: draftRevision,
+      revision: envBaseRevision.value || overview.value.revision,
       environment,
     })
-    overview.value = res.data
-    syncPolicyDraftFromOverview(res.data, !isPolicyDirty.value)
+    applyOverview(res.data)
+    envBaseRevision.value = res.data.revision
     drawerPanel.value = ''
     activeTab.value = 'environments'
     ElMessage.success(`运行环境「${environment.name}」已发布`)
@@ -608,13 +627,13 @@ async function handlePublishEnv(environment: SandboxEnvironment) {
   }
 }
 
-const securityBoundaries = [
+const securityBoundaries = computed(() => [
   '脚本须经管理员授权',
   '默认禁止外网访问',
   '只读系统镜像',
-  '单任务临时工作区隔离',
+  isOpenSandboxMode.value ? '单任务独立容器隔离' : '单任务独立临时目录与自动销毁',
   '执行记录留痕审计',
-] as const
+])
 </script>
 
 <template>
@@ -735,7 +754,6 @@ const securityBoundaries = [
               <SandboxTrendCard
                 v-model:period="trendPeriod"
                 :trend="trendSummary"
-                :unavailable="false"
               />
             </div>
 
@@ -1039,7 +1057,7 @@ const securityBoundaries = [
                       </span>
                     </div>
                   </div>
-                  <small>{{ entry.raw.actor || '管理员' }} · {{ formatChangeTime(entry.raw.at) }}</small>
+                  <small>{{ entry.raw.actorName || entry.raw.actor || '管理员' }} · {{ formatChangeTime(entry.raw.at) }}</small>
                 </div>
               </div>
             </LiquidGlassCard>
@@ -1183,7 +1201,7 @@ const securityBoundaries = [
               </div>
 
               <div class="sandbox-sheet__foot">
-                仅展示本实例内存最近保留的沙箱执行记录
+                列表展示本实例最近 50 条沙箱任务明细；概览趋势按持久化的每小时统计桶聚合
               </div>
             </LiquidGlassCard>
           </div>
@@ -1298,7 +1316,7 @@ const securityBoundaries = [
                 <dt>沙箱运行时</dt>
                 <dd>
                   执行后端：<code>{{ overview.backend || '不可用' }}</code> ·
-                  Workflow Python 模式：<code>{{ overview.workflowMode || '不可用' }}</code> ·
+                  Workflow 轻量 Python：<code>{{ overview.workflowMode || '不可用' }}</code>（独立配置，仅显式选「独立沙箱」的代码节点纳入本页并发与记录） ·
                   办公文件存储：<code>{{ overview.officeStorage || '未启用' }}</code>
                 </dd>
 
@@ -1326,6 +1344,7 @@ const securityBoundaries = [
     </section>
 
     <SandboxDrawerHost
+      @copy-image="copyImageUri"
       v-model:panel="drawerPanel"
       :overview="overview"
       :selected-env-id="selectedEnvId"

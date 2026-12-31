@@ -2,7 +2,6 @@ package com.enterprise.ai.control.a2a.domain;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,13 +67,10 @@ class A2aTaskLifecycleTest {
 
         assertEquals("A2A_TASK_STATE_INVALID", exception.code());
     }
-
     @Test
-    void returnsDefensiveAllowedTransitionSet() {
-        Set<A2aTaskState> allowed = A2aTaskLifecycle.allowedNext(A2aTaskState.TASK_STATE_WORKING);
-
-        assertTrue(allowed.contains(A2aTaskState.TASK_STATE_COMPLETED));
-        assertThrows(UnsupportedOperationException.class,
-                () -> allowed.add(A2aTaskState.TASK_STATE_SUBMITTED));
+    void workingCanCompleteOrRemainWorkingButCannotReturnToSubmitted() {
+        assertTrue(A2aTaskLifecycle.canTransition(A2aTaskState.TASK_STATE_WORKING, A2aTaskState.TASK_STATE_COMPLETED));
+        assertTrue(A2aTaskLifecycle.canTransition(A2aTaskState.TASK_STATE_WORKING, A2aTaskState.TASK_STATE_WORKING));
+        assertFalse(A2aTaskLifecycle.canTransition(A2aTaskState.TASK_STATE_WORKING, A2aTaskState.TASK_STATE_SUBMITTED));
     }
 }

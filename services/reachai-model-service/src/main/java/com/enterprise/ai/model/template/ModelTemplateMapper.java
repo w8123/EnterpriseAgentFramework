@@ -6,7 +6,6 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
-import java.util.List;
 
 @Mapper
 public interface ModelTemplateMapper extends BaseMapper<ModelTemplateEntity> {
@@ -22,17 +21,6 @@ public interface ModelTemplateMapper extends BaseMapper<ModelTemplateEntity> {
     ModelTemplateEntity findByCatalogKey(@Param("provider") String provider,
                                          @Param("modelType") String modelType,
                                          @Param("modelName") String modelName);
-
-    @Select("""
-            SELECT *
-            FROM model_template
-            WHERE provider = #{provider}
-              AND model_name = #{modelName}
-            ORDER BY id ASC
-            LIMIT 2
-            """)
-    List<ModelTemplateEntity> findByProviderAndModelName(@Param("provider") String provider,
-                                                         @Param("modelName") String modelName);
 
     @Insert(databaseId = "dm", value = """
             INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX(model_template) */ INTO model_template

@@ -1,4 +1,4 @@
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 
 export type ParameterMetadataItem = { label: string; value: string }
 
@@ -9,7 +9,7 @@ const constraintLabels: Array<[string, string]> = [
 ]
 
 /** Renders only known, source-declared parameter metadata; it never infers contract values. */
-export function parameterMetadataItems(metadataValue: ToolParameter['metadata']): ParameterMetadataItem[] {
+export function parameterMetadataItems(metadataValue: AssetParameter['metadata']): ParameterMetadataItem[] {
   const metadata = toRecord(metadataValue)
   if (!metadata) return []
   const sensitive = metadata.sensitive === true || String(metadata.sensitive).toLowerCase() === 'true'

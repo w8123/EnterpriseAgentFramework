@@ -106,7 +106,7 @@ class CapabilityChangeImpactServiceTest {
         var result = current.references("orders", "orders:read", "orders_read", "actor");
         assertEquals("COMPLETE", result.get("publicationEvidence"));
         verify(scopedMcp).inspect(eq(java.util.Set.of("orders:read", "orders_read")), eq(Map.of(9L, "w1")));
-        verify(scopedMcp, never()).inspect();
+        verifyNoMoreInteractions(scopedMcp);
     }
 
     @Test void mcpBindingForAnotherWorkflowCannotBeAttributedOnlyByVersionNumber() {

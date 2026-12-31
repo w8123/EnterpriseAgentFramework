@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.workflow;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.enterprise.ai.agent.graph.AgentGraphNodeType;
 import lombok.RequiredArgsConstructor;
@@ -56,7 +57,6 @@ public class RuntimeWorkflowToolCatalogReader implements RuntimeWorkflowToolCata
         if (workflowIds == null || workflowIds.isEmpty()) return Map.of();
         var ids = workflowIds.stream().filter(StringUtils::hasText).distinct().toList();
         var definitions = batches(ids, workflows::selectBatchIds, RuntimeWorkflowDefinitionEntity::getId);
-        // The mapper retains the established rollout-percent / version-id preference.
         var active = batches(ids, versions::listActiveByWorkflowIds, RuntimeWorkflowVersionEntity::getWorkflowId);
         var result = new LinkedHashMap<String, Entry>();
         for (String id : ids) {
@@ -90,13 +90,66 @@ public class RuntimeWorkflowToolCatalogReader implements RuntimeWorkflowToolCata
     private Entry entry(RuntimeWorkflowDefinitionEntity workflow, RuntimeWorkflowVersionEntity version) {
         if (workflow == null) return new Entry(null, null);
         var metadata = new Workflow(workflow.getId(), workflow.getKeySlug(), workflow.getName(), workflow.getDescription(),
-                "ACTIVE".equalsIgnoreCase(workflow.getStatus()));
+                "ACTIVE".equalsIgnoreCase(workflow.getStatus()), workflow.getProjectId(), workflow.getProjectCode(),
+                workflow.getDefinitionAuthority());
+        var risk = personalRisk(workflow, version);
         var contract = version == null ? null : new Version(version.getId(), version.getVersion(),
                 StringUtils.hasText(version.getGraphSpecSnapshotJson()),
                 RuntimeWorkflowSchemaResolver.inputSchemaJson(json, null, version),
                 RuntimeWorkflowSchemaResolver.outputSchemaJson(json, null, version), httpApiRiskFloor(version),
-                businessMethodRiskFloor(version));
+                businessMethodRiskFloor(version),
+                risk.mounted(), risk.readOnly(), knowledgeBaseId(workflow, version));
         return new Entry(metadata, contract);
+    }
+
+    // Only a pinned independent QA template identifies a base. Codes and editable definitions are not unique.
+    private Long knowledgeBaseId(RuntimeWorkflowDefinitionEntity workflow, RuntimeWorkflowVersionEntity version) {
+        if (workflow.getProjectId() != null || workflow.getProjectCode() != null
+                || !StringUtils.hasText(version.getSnapshotJson()) || !StringUtils.hasText(version.getGraphSpecSnapshotJson())) {
+            return null;
+        }
+        try {
+            JsonNode snapshot = json.readTree(version.getSnapshotJson());
+            if (!workflow.getId().equals(snapshot.path("id").textValue())
+                    || snapshot.hasNonNull("projectId") || snapshot.hasNonNull("projectCode")
+                    || !snapshot.path("extraJson").isTextual()) return null;
+            JsonNode extra = json.readTree(snapshot.get("extraJson").textValue());
+            if (extra == null || !"KNOWLEDGE_QA".equals(extra.path("source").textValue())) return null;
+            String code = extra.path("knowledgeBaseCode").textValue();
+            if (!StringUtils.hasText(code)) return null;
+            JsonNode graph = json.readTree(version.getGraphSpecSnapshotJson());
+            JsonNode nodes = graph.path("nodes");
+            if (!nodes.isArray() || nodes.size() != QA_NODES.size()
+                    || !"user_input".equals(graph.path("entryNodeId").textValue())) return null;
+            var remaining = new LinkedHashMap<>(QA_NODES);
+            Long expected = null;
+            for (JsonNode node : nodes) {
+                String id = node.path("id").textValue();
+                String type = remaining.remove(id);
+                if (type == null || !type.equals(node.path("type").textValue())) return null;
+                if (!"KNOWLEDGE_RETRIEVAL".equals(type)) continue;
+                JsonNode config = node.path("config");
+                JsonNode codes = config.path("knowledgeBaseCodes");
+                JsonNode base = config.path("expectedBaseId");
+                if (!codes.isArray() || codes.size() != 1 || !code.equals(codes.get(0).textValue())
+                        || config.has("knowledgeBaseCode") || config.has("minScore") || config.has("sdkKnowledgeBindings")
+                        || !"REQUIRED".equals(config.path("evidencePolicy").textValue())
+                        || !base.isIntegralNumber() || !base.canConvertToLong() || base.longValue() <= 0) return null;
+                expected = base.longValue();
+            }
+            return expected;
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            return null;
+        }
+    }
+
+    private static final Map<String, String> QA_NODES = Map.of("user_input", "USER_INPUT", "kr", "KNOWLEDGE_RETRIEVAL",
+            "answer_llm", "LLM", "answer", "ANSWER", "no_evidence_answer", "ANSWER");
+
+    private RuntimeWorkflowPersonalRisk personalRisk(RuntimeWorkflowDefinitionEntity workflow, RuntimeWorkflowVersionEntity version) {
+        if (version == null || workflow.getProjectId() != null || StringUtils.hasText(workflow.getProjectCode()))
+            return RuntimeWorkflowPersonalRisk.NOT_APPLICABLE;
+        return RuntimeWorkflowPersonalRisk.inspect(version.getGraphSpecSnapshotJson(), versions).forVersion(version.getStatus());
     }
 
     private String httpApiRiskFloor(RuntimeWorkflowVersionEntity version) {

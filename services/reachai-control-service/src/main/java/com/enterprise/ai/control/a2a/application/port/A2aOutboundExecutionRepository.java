@@ -13,8 +13,6 @@ public interface A2aOutboundExecutionRepository {
 
     OutboundExecution save(OutboundExecution execution);
 
-    Optional<OutboundExecution> findByTaskRefId(long taskRefId);
-
     Optional<OutboundExecution> lockByTaskRefId(long taskRefId);
 
     List<OutboundExecution> claimDue(

@@ -39,13 +39,13 @@ final class McpPlatformGovernanceHubTools {
             new Tool("reachai_tool_acl_explain", "按当前规则判断这些角色能否调用这些工具，只读，不改规则。",
                     PlatformPermissions.TOOL_ACL_READ, Map.of("roles", Map.of("type", "array", "maxItems", 20, "items", Map.of("type", "string", "maxLength", 64)),
                     "targets", Map.of("type", "array", "minItems", 1, "maxItems", 50, "items", Map.of("type", "object", "additionalProperties", false,
-                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
+                            "required", List.of("kind", "name"), "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
                     "projectId", integer("项目编号，项目规则同时限定编码时请一并提供编码"),
                     "projectCode", text("项目编码，只传编码会在当前账号可见的项目中解析编号")), List.of("roles", "targets")),
             new Tool("reachai_tool_acl_request_change", "申请本人审核一次调用权限规则修改：新建、修改、启停或删除。冻结现有规则（含更新时间）与要写入的规则；申请不会改变规则。",
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("operation", Map.of("type", "string", "enum", List.of("CREATE", "UPDATE", "TOGGLE", "DELETE"), "description", "操作"),
                     "aclId", integer("规则编号；新建时不传"),
-                    "rule", Map.of("type", "object", "additionalProperties", false, "description", "新建或修改时的完整规则；启停时只传 enabled；删除时不传",
+                    "rule", Map.of("type", "object", "additionalProperties", false, "description", "新建和修改须指定 targetKind 和 permission。新建须传 enabled，修改未传时保留原开关和项目范围。启停只传 enabled，删除不传规则。",
                             "properties", Map.of("roleCode", text("角色编码"), "projectId", integer("项目编号，不传表示平台级"), "projectCode", text("项目编码"),
                                     "targetKind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "targetName", text(ACL_TARGET),
                                     "permission", Map.of("type", "string", "enum", List.of("ALLOW", "DENY")), "note", text("备注"),
@@ -55,8 +55,8 @@ final class McpPlatformGovernanceHubTools {
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("roleCode", text("角色编码"), "projectId", integer("项目编号，不传表示平台级"),
                     "projectCode", text("项目编码"), "permission", Map.of("type", "string", "enum", List.of("ALLOW", "DENY")), "note", text("备注"),
                     "targets", Map.of("type", "array", "maxItems", 100, "items", Map.of("type", "object", "additionalProperties", false,
-                            "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
-                    "invocationId", text("本次申请的小写 UUID")), List.of("roleCode", "targets", "invocationId"), false),
+                            "required", List.of("kind", "name"), "properties", Map.of("kind", Map.of("type", "string", "enum", List.of("TOOL", "ALL")), "name", Map.of("type", "string", "maxLength", 256, "description", ACL_TARGET)))),
+                    "invocationId", text("本次申请的小写 UUID")), List.of("roleCode", "permission", "targets", "invocationId"), false),
             new Tool("reachai_tool_acl_execute_approved_change", "执行本人已批准的一次调用权限规则修改；规则已被他人改动时拒绝。结果未知时查询原审批并重新读取规则列表，不新建申请重试。",
                     PlatformPermissions.TOOL_ACL_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
             new Tool("reachai_mcp_publications_list", "分页查看 MCP 发布（对外提供给外部 AI 客户端的工具集合）及其状态。",
@@ -79,11 +79,23 @@ final class McpPlatformGovernanceHubTools {
             new Tool("reachai_mcp_publication_rename", "修改 MCP 发布的名称和说明。",
                     PlatformPermissions.MCP_PUBLICATION_MANAGE, Map.of("publicationId", integer("发布编号"), "name", text("名称"),
                     "description", text("说明")), List.of("publicationId", "name"), false),
-            new Tool("reachai_mcp_publication_add_item", "向 MCP 发布草稿添加一个条目（业务方法、HTTP API、Workflow 等）。草稿只影响下一次发布的修订，外部客户端看到的工具要发布后才变化。",
+            new Tool("reachai_mcp_publication_add_item", "向 MCP 发布草稿添加一个条目（CAPABILITY 业务方法、HTTP_API 已接纳接口、WORKFLOW 流程）。草稿只影响下一次发布的修订，外部客户端和员工侧要发布后才变化。",
                     PlatformPermissions.MCP_PUBLICATION_MANAGE, Map.of("publicationId", integer("发布编号"),
-                    "sourceKind", text("条目来源类型，与发布页面相同"), "sourceRef", text("来源标识"), "alias", text("对外工具名，可选"),
+                    "sourceKind", Map.of("type", "string", "enum", List.of("CAPABILITY", "HTTP_API", "WORKFLOW"), "description", "条目来源类型"), "sourceRef", text("来源标识；HTTP_API 填已接纳的 qualifiedName（http-api:<projectCode>:<method>:<path>）"), "alias", text("对外工具名，可选"),
                     "descriptionOverride", text("对外说明，可选"), "riskLevelOverride", text("风险等级覆盖，可选")),
                     List.of("publicationId", "sourceKind", "sourceRef"), false),
+            new Tool("reachai_mcp_publication_add_items_batch", "向 MCP 发布草稿批量添加多个条目（一次最多 500 个，支持 CAPABILITY、HTTP_API、WORKFLOW）。草稿只影响下一次发布的修订，外部客户端和员工侧要发布后才变化。",
+                    PlatformPermissions.MCP_PUBLICATION_MANAGE, Map.of("publicationId", integer("发布编号"),
+                    "skipExisting", Map.of("type", "boolean", "description", "是否跳过已存在的同类型同来源条目，默认 true"),
+                    "items", Map.of("type", "array", "minItems", 1, "maxItems", 500, "description", "要批量添加的条目",
+                            "items", Map.of("type", "object", "additionalProperties", false, "required", List.of("sourceKind", "sourceRef"),
+                                    "properties", Map.of(
+                                            "sourceKind", Map.of("type", "string", "enum", List.of("CAPABILITY", "HTTP_API", "WORKFLOW"), "description", "条目来源类型"),
+                                            "sourceRef", text("来源标识；HTTP_API 填已接纳的 qualifiedName（http-api:<projectCode>:<method>:<path>）"),
+                                            "alias", text("对外工具名，可选"),
+                                            "descriptionOverride", text("对外说明，可选"),
+                                            "riskLevelOverride", text("风险等级覆盖，可选"))))),
+                    List.of("publicationId", "items"), false),
             new Tool("reachai_mcp_publication_remove_item", "从 MCP 发布草稿移除一个条目；发布后才影响外部客户端。",
                     PlatformPermissions.MCP_PUBLICATION_MANAGE, Map.of("publicationId", integer("发布编号"), "itemId", integer("条目编号")),
                     List.of("publicationId", "itemId"), false),
@@ -112,42 +124,38 @@ final class McpPlatformGovernanceHubTools {
                     "invocationId", text("本次申请的小写 UUID")), List.of("operation", "invocationId"), false),
             new Tool("reachai_account_execute_approved_change", "执行本人已批准的一次账号或角色变更；账号、授权或角色已被改动时拒绝。结果未知时查询原审批并重新读取账号和角色，不新建申请重试。",
                     PlatformPermissions.PLATFORM_ADMIN, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
-            new Tool("reachai_runtime_user_mappings", "查看运行时用户映射：平台账号在业务系统里以哪个用户身份运行；需要全局映射管理权限。",
-                    PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE, Map.of("tenantId", text("租户编码"), "platformUserId", integer("平台账号编号"),
-                    "runtimeUserId", text("运行时用户标识"), "projectCode", text("项目编码"), "status", text("状态，如 ACTIVE、DELETED"),
-                    "limit", integer("数量，1–500")), List.of("tenantId")),
             new Tool("reachai_business_users", "分页查看业务用户目录；需要全局业务用户读取权限。",
                     PlatformPermissions.BUSINESS_USER_READ, Map.of("current", integer("页码，从 1 开始"), "size", integer("每页数量，1–200"),
                     "tenantId", text("租户编码，默认 default"), "keyword", text("搜索词"), "status", text("状态")), List.of()),
             new Tool("reachai_business_user_identities", "查看一个业务用户在各业务系统里的账号身份。",
                     PlatformPermissions.BUSINESS_USER_READ, Map.of("businessUserId", integer("业务用户编号")), List.of("businessUserId")),
-            new Tool("reachai_identity_mapping_request_change", "申请本人审核一次身份映射修改：新建或删除运行时用户映射，或保存业务用户在某个业务系统里的账号身份。映射决定谁以哪个业务身份办事，所以要本人批准；不能给你自己的平台账号建映射。",
-                    PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE, Map.of("operation", Map.of("type", "string", "enum",
-                            List.of("MAPPING_CREATE", "MAPPING_DELETE", "BUSINESS_IDENTITY_SAVE"), "description", "操作"),
-                    "targetId", integer("MAPPING_DELETE：映射编号；BUSINESS_IDENTITY_SAVE：业务用户编号；新建映射时不传"),
+            new Tool("reachai_identity_mapping_request_change", "申请本人审核一次业务用户身份修改：保存业务用户在某个业务系统里的账号身份。",
+                    PlatformPermissions.BUSINESS_USER_MANAGE, Map.of("operation", Map.of("type", "string", "enum",
+                            List.of("BUSINESS_IDENTITY_SAVE"), "description", "操作"),
+                    "targetId", integer("业务用户编号"),
                     "fields", McpPlatformInputSchemas.identity(),
-                    "invocationId", text("本次申请的小写 UUID")), List.of("operation", "fields", "invocationId"), false),
+                    "invocationId", text("本次申请的小写 UUID")), List.of("operation", "targetId", "fields", "invocationId"), false),
             new Tool("reachai_identity_mapping_execute_approved_change", "执行本人已批准的一次身份映射修改；映射或身份已被改动时拒绝。结果未知时查询原审批并重新读取，不新建申请重试。",
-                    PlatformPermissions.RUNTIME_USER_MAPPING_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
+                    PlatformPermissions.BUSINESS_USER_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
             new Tool("reachai_my_memory_tree", "查看你自己的个人记忆分层与分组（个人层、各项目层），与「我的记忆」页面相同。",
                     null, Map.of(), List.of()),
             new Tool("reachai_my_memories_list", "分页查看你自己的个人记忆，可按层、分组和关键词筛选。",
                     null, Map.of("scope", text("层：PERSONAL 或项目层标识"), "groupId", integer("分组编号"), "keyword", text("搜索词"),
                     "limit", integer("数量，1–100"), "offset", integer("从 0 开始的偏移量")), List.of()),
             new Tool("reachai_my_memory_get", "读取你自己的一条个人记忆。", null, Map.of("memoryId", integer("记忆编号")), List.of("memoryId")),
-            new Tool("reachai_my_memory_save", "把你明确要求记住、以后还会用到的偏好或备注记进你的个人记忆，标记为由 AI 工具保存；同一个 invocationId 重复调用只保存一次。不要记密码、密钥或一次性数据。",
+            new Tool("reachai_my_memory_save", "提交记忆新增建议，须本人在「我的记忆」确认。PENDING 表示尚未保存。不要记密码、密钥或一次性数据。",
                     null, Map.of("content", text("要记住的内容"), "title", text("简短标题"),
                     "type", Map.of("type", "string", "enum", List.of("PREFERENCE", "RULE", "FACT", "NOTE"), "description", "类型，默认按分组决定"),
                     "tags", Map.of("type", "array", "maxItems", 10, "items", Map.of("type", "string")),
                     "projectCode", text("只跟这个项目有关时填写"), "groupId", integer("放进哪个分组"),
                     "invocationId", text("本次保存的小写 UUID，重试时沿用")), List.of("content", "invocationId"), false),
-            new Tool("reachai_my_memory_update", "修改你自己的一条个人记忆，只改传入的字段。",
+            new Tool("reachai_my_memory_update", "提议修改本人的记忆，只改传入的字段。PENDING 时须本人在「我的记忆」核对并确认。",
                     null, Map.of("memoryId", integer("记忆编号"), "content", text("新内容"), "title", text("新标题"),
                     "type", Map.of("type", "string", "enum", List.of("PREFERENCE", "RULE", "FACT", "NOTE"), "description", "类型"),
                     "tags", Map.of("type", "array", "maxItems", 10, "items", Map.of("type", "string")), "groupId", integer("移到哪个分组")),
                     List.of("memoryId"), false),
-            new Tool("reachai_my_memory_forget", "删除你自己的一条个人记忆。", null, Map.of("memoryId", integer("记忆编号")), List.of("memoryId"), false),
-            new Tool("reachai_my_memory_group_change", "整理你自己的记忆分组：新建、重命名或删除分组，或添加一个项目层。删除分组前先确认里面的记忆已移走。",
+            new Tool("reachai_my_memory_forget", "提议删除本人的一条记忆。PENDING 时须本人在「我的记忆」核对并确认。", null, Map.of("memoryId", integer("记忆编号")), List.of("memoryId"), false),
+            new Tool("reachai_my_memory_group_change", "提议整理自己的记忆分组，须本人在「我的记忆」确认。新建、重命名或删除分组，或添加一个项目层。删除分组前先确认里面的记忆已移走。",
                     null, Map.of("operation", Map.of("type", "string", "enum", List.of("CREATE_GROUP", "UPDATE_GROUP", "DELETE_GROUP", "ADD_PROJECT"), "description", "操作"),
                     "groupId", integer("分组编号（改名、删除时必填）"), "name", text("分组名称"),
                     "kind", Map.of("type", "string", "enum", List.of("PREFERENCE", "NOTE"), "description", "分组类型"),
@@ -179,8 +187,12 @@ final class McpPlatformGovernanceHubTools {
                     List.of("confirmation", "tenantId", "runtimeUserId", "clientRequestId", "reasonCode", "referenceId", "invocationId"), false),
             new Tool("reachai_memory_erasure_execute_approved_create", "执行本人已批准的跨域记忆删除申请。结果未知时用同一个 clientRequestId 重新申请，服务端会返回已有请求而不重复删除。",
                     PlatformPermissions.MEMORY_ERASURE_MANAGE, Map.of("approvalId", text("已批准的审批标识")), List.of("approvalId"), false),
-            new Tool("reachai_platform_approval_status", "查询本连接申请的个人审批状态，不返回审批输入。",
-                    null, Map.of("approvalId", text("审批标识")), List.of("approvalId")),
+            new Tool("reachai_platform_approval_status", "查询或短等本连接的审批决定，不返回审批输入。仍待处理时保留原编号，不重复发起。",
+                    null, Map.of("approvalId", text("审批标识"), "waitSeconds", McpPlatformDecisions.WAIT), List.of("approvalId")),
+            new Tool("reachai_platform_approval_group", "集中查看原连接、同项目的新增能力接纳申请。向本人展示 decision.reviewPath，按 items 中已批准项的 approvedTool 分别执行。",
+                    null, Map.of("approvalIds", Map.of("type", "array", "items", Map.of("type", "string", "format", "uuid"),
+                            "uniqueItems", true, "minItems", 2, "maxItems", 20), "waitSeconds", McpPlatformDecisions.WAIT),
+                    List.of("approvalIds")),
             new Tool("reachai_platform_approvals_list", "查询本连接最近至多 100 条个人审批元数据，可按原 invocationId 找回创建响应丢失的审批；不返回审核内容。",
                     null, Map.of("invocationId", text("可选的原请求小写 UUID")), List.of()),
             new Tool("reachai_a2a_overview", "查看 A2A Hub 概览：发布、远程 Agent、任务和凭据的数量与状态。", PlatformPermissions.A2A_HUB_READ, Map.of(), List.of()),
@@ -207,8 +219,18 @@ final class McpPlatformGovernanceHubTools {
                     Map.of("days", integer("最近天数，1–90")), List.of()),
             new Tool("reachai_mcp_usage", "查看员工和外部客户端使用 AI 工具的情况（按人、按工具），嵌入式对话部分按运行中心权限返回。", PlatformPermissions.MCP_HUB_READ,
                     Map.of("days", integer("最近天数，1–90"), "projectCode", text("业务系统编码")), List.of()),
-            new Tool("reachai_mcp_call_logs", "查看 MCP 调用日志（不含请求和响应正文），可按方向、发布、员工连接、工具、成功与否筛选。", PlatformPermissions.MCP_HUB_READ,
-                    Map.of("direction", text("INBOUND 或 OUTBOUND"), "publicationId", integer("发布编号"), "connectionId", integer("员工连接编号"),
+            new Tool("reachai_mcp_usage_evidence", "按项目核对同一统计窗口内的用量明细，每页最多 20 条，仅含元数据。CHAT 还须同项目运行中心读权限。",
+                    PlatformPermissions.MCP_HUB_READ, Map.of("projectCode", text("业务系统编码"),
+                    "kind", Map.of("type", "string", "enum", List.of("CALL", "ASSISTANT", "APPROVAL", "CHAT"),
+                            "description", "员工工具、助手工具、员工写审批或嵌入对话"),
+                    "days", integer("与用量报告一致的天数，1–90"), "asOf", integer("reachai_mcp_usage 返回的统计截止毫秒时间戳"),
+                    "failures", Map.of("type", "boolean", "description", "仅查看失败项"),
+                    "toolName", text("工具名称，CHAT 不支持"), "offset", integer("分页偏移，默认 0")),
+                    List.of("projectCode", "kind", "days", "asOf")),
+            new Tool("reachai_mcp_usage_activity_settings", "查询项目的用户操作采集设置、搜索记录开关、姓名隐藏策略和保留天数，不修改采集策略。",
+                    PlatformPermissions.MCP_HUB_READ, Map.of("projectCode", text("业务系统编码")), List.of("projectCode")),
+            new Tool("reachai_mcp_call_logs", "查看 MCP 调用日志（不含请求和响应正文），可按发布、员工连接、工具、成功与否筛选。", PlatformPermissions.MCP_HUB_READ,
+                    Map.of("publicationId", integer("发布编号"), "connectionId", integer("员工连接编号"),
                     "toolName", text("工具名"), "success", Map.of("type", "boolean"), "errorCategory", text("错误类别"), "days", integer("最近天数"),
                     "limit", integer("数量，1–500"), "offset", integer("偏移")), List.of()),
             new Tool("reachai_mcp_call_log_get", "读取一条 MCP 调用日志；只有具备载荷读取权限时才包含请求和响应正文。", PlatformPermissions.MCP_HUB_READ,
@@ -230,11 +252,11 @@ final class McpPlatformGovernanceHubTools {
                     Map.of("sessionId", text("会话标识")), List.of("sessionId")),
             new Tool("reachai_http_egress_hosts_list", "平台管理员查看允许 HTTP API 与文档导入访问的内网出站地址白名单（主机、端口、限定项目与备注）；增删白名单仍在控制台由管理员操作。",
                     PlatformPermissions.PLATFORM_ADMIN, Map.of(), List.of()),
-            new Tool("reachai_project_resource_grants_get", "读取业务系统当前的资源别名授权（模型别名、只读执行器别名、知识库别名及是否有 YAML 基线或动态覆盖）。",
+            new Tool("reachai_project_resource_grants_get", "读取 SDK 资源授权。模型和本地知识库别名分别列出代码定义使用（definitions）与业务代码直调（direct）权限。只读执行器仅供代码 Agent 使用。",
                     PlatformPermissions.PLATFORM_READ, Map.of("projectCode", text("项目编码")), List.of("projectCode")),
-            new Tool("reachai_mcp_usage_cost", "查看 AI 模型调用的 Token 消耗与估算费用汇总（按系统、模型与入口）；运行记录部分按运行中心读权限返回。", PlatformPermissions.MCP_HUB_READ,
+            new Tool("reachai_mcp_usage_cost", "查看 AI 模型调用的 Token 消耗与估算费用汇总（按系统、模型与入口），需同时具备 MCP Hub 和运行中心读权限。", PlatformPermissions.MCP_HUB_READ,
                     Map.of("days", integer("最近天数，1–90"), "projectCode", text("业务系统编码")), List.of()),
-            new Tool("reachai_mcp_usage_routes", "查看业务系统内助手通过模型推理与直达流程完成的次数、平均耗时和 Token 对比；无运行中心读权限时返回空。", PlatformPermissions.MCP_HUB_READ,
+            new Tool("reachai_mcp_usage_routes", "查看业务系统内助手通过模型推理与直达流程完成的次数、平均耗时和 Token 对比，需同时具备 MCP Hub 和运行中心读权限。", PlatformPermissions.MCP_HUB_READ,
                     Map.of("days", integer("最近天数，1–90"), "projectCode", text("业务系统编码")), List.of()),
             new Tool("reachai_mcp_usage_activity", "查看员工在已接入业务系统内的主动感知操作统计（高频页面、查询与操作分布）。", PlatformPermissions.MCP_HUB_READ,
                     Map.of("days", integer("最近天数，1–90"), "projectCode", text("业务系统编码")), List.of()),
@@ -311,9 +333,9 @@ final class McpPlatformGovernanceHubTools {
             case "reachai_platform_system_check" -> ctx.systemStatus.read(identity, McpPlatformSystemStatusPort.Read.SYSTEM_CHECK);
             case "reachai_platform_auth_providers" -> ctx.systemStatus.read(identity, McpPlatformSystemStatusPort.Read.AUTH_PROVIDERS);
             case "reachai_personal_memory_identity_links" -> ctx.embed.personalMemoryIdentityLinks(identity,
-                        positiveLong(arguments, "bindingId"), nonNegativeInt(arguments, "offset", 0));
+                        requiredLong(arguments, "bindingId"), nonNegativeInt(arguments, "offset", 0));
             case "reachai_http_egress_hosts_list" -> ctx.reads.listHttpEgressHosts(actor);
-            case "reachai_project_resource_grants_get" -> ctx.requireResourceGrants().getProjectResourceGrants(actor, projectCode(arguments));
+            case "reachai_project_resource_grants_get" -> ctx.resourceGrants.getProjectResourceGrants(actor, projectCode(arguments));
             case "reachai_memory_erasure_get" -> ctx.memoryErasures.get(identity, requiredText(arguments, "requestId"));
             case "reachai_memory_erasure_retry" -> ctx.memoryErasures.retry(identity, requiredText(arguments, "requestId"));
             case "reachai_memory_erasure_request_create" -> {
@@ -324,8 +346,8 @@ final class McpPlatformGovernanceHubTools {
                     yield ctx.memoryErasures.request(identity, command, invocationId(arguments));
                 }
             case "reachai_memory_erasure_execute_approved_create" -> ctx.memoryErasures.execute(identity, requiredText(arguments, "approvalId"));
-            case "reachai_platform_approval_status" -> ResponseEntity.ok(ctx.approvals.status(identity,
-                        requiredText(arguments, "approvalId")));
+            case "reachai_platform_approval_status" -> ResponseEntity.ok(McpPlatformDecisions.status(ctx.approvals, identity, arguments));
+            case "reachai_platform_approval_group" -> ResponseEntity.ok(McpPlatformDecisions.group(ctx.approvals, identity, arguments));
             case "reachai_platform_approvals_list" -> ResponseEntity.ok(ctx.approvals.findRequests(identity,
                         arguments.containsKey("invocationId") ? invocationId(arguments) : null));
             case "reachai_tool_acl_list" -> ctx.toolAcl.page(actor, Math.max(1, nonNegativeInt(arguments, "current", 1)),
@@ -364,16 +386,6 @@ final class McpPlatformGovernanceHubTools {
                         McpPlatformAccountService.Change.valueOf(enumText(arguments, "operation", Set.of("UPDATE_USER", "REVOKE_SESSIONS", "REPLACE_GRANTS", "CREATE_ROLE", "UPDATE_ROLE"))),
                         optionalLong(arguments, "targetId"), objectArgument(arguments, "fields"), invocationId(arguments));
             case "reachai_account_execute_approved_change" -> ctx.accounts.execute(identity, requiredText(arguments, "approvalId"));
-            case "reachai_runtime_user_mappings" -> {
-                    Map<String, Object> query = new LinkedHashMap<>();
-                    query.put("tenantId", requiredText(arguments, "tenantId"));
-                    query.put("platformUserId", optionalLong(arguments, "platformUserId"));
-                    query.put("runtimeUserId", optionalText(arguments, "runtimeUserId"));
-                    query.put("projectCode", optionalText(arguments, "projectCode"));
-                    query.put("status", optionalText(arguments, "status"));
-                    query.put("limit", boundedInt(arguments, "limit", 100, 500));
-                    yield ctx.identityMappings.read(identity, McpPlatformIdentityPort.Operation.RUNTIME_MAPPINGS, null, query);
-                }
             case "reachai_business_users" -> {
                     Map<String, Object> query = new LinkedHashMap<>();
                     query.put("current", boundedInt(arguments, "current", 1, 1_000_000));
@@ -386,7 +398,7 @@ final class McpPlatformGovernanceHubTools {
             case "reachai_business_user_identities" -> ctx.identityMappings.read(identity, McpPlatformIdentityPort.Operation.BUSINESS_USER_IDENTITIES,
                         requiredLong(arguments, "businessUserId"), Map.of());
             case "reachai_identity_mapping_request_change" -> ctx.identityMappings.request(identity,
-                        McpPlatformIdentityMappingService.Change.valueOf(enumText(arguments, "operation", Set.of("MAPPING_CREATE", "MAPPING_DELETE", "BUSINESS_IDENTITY_SAVE"))),
+                        McpPlatformIdentityMappingService.Change.valueOf(enumText(arguments, "operation", Set.of("BUSINESS_IDENTITY_SAVE"))),
                         optionalLong(arguments, "targetId"), objectArgument(arguments, "fields"), invocationId(arguments));
             case "reachai_identity_mapping_execute_approved_change" -> ctx.identityMappings.execute(identity, requiredText(arguments, "approvalId"));
             case "reachai_a2a_overview", "reachai_a2a_publications_list", "reachai_a2a_publication_get", "reachai_a2a_remote_agents_list",
@@ -395,12 +407,13 @@ final class McpPlatformGovernanceHubTools {
                      "reachai_a2a_credentials_list", "reachai_a2a_credential_get" -> a2aRead(ctx, actor, name, arguments);
             case "reachai_mcp_overview", "reachai_mcp_usage", "reachai_mcp_call_logs", "reachai_mcp_call_log_get", "reachai_mcp_employee_connections",
                      "reachai_mcp_employee_write_approvals", "reachai_mcp_employee_write_approval_get", "reachai_run_conversations",
-                     "reachai_run_conversation_get", "reachai_mcp_usage_cost", "reachai_mcp_usage_routes",
+                     "reachai_run_conversation_get", "reachai_mcp_usage_cost", "reachai_mcp_usage_routes", "reachai_mcp_usage_evidence",
                      "reachai_mcp_employee_access_by_project" -> opsRead(ctx, actor, name, arguments);
-            case "reachai_mcp_usage_activity" -> ctx.requireActivityReads().report(
+            case "reachai_mcp_usage_activity" -> ctx.activityReads.report(
                         actor, arguments.containsKey("days") ? boundedInt(arguments, "days", 30, 90) : null,
                         optionalText(arguments, "projectCode"));
-            case "reachai_mcp_usage_activity_insights" -> ctx.requireActivityReads().insights(actor, projectCode(arguments));
+            case "reachai_mcp_usage_activity_insights" -> ctx.activityReads.insights(actor, projectCode(arguments));
+            case "reachai_mcp_usage_activity_settings" -> ctx.activityReads.setting(actor, projectCode(arguments));
             case "reachai_mcp_employee_connection_revoke" -> ctx.opsReads.revokeEmployeeConnection(actor, requiredLong(arguments, "connectionId"));
             case "reachai_mcp_publications_list" -> {
                     Map<String, Object> query = new LinkedHashMap<>();
@@ -423,9 +436,39 @@ final class McpPlatformGovernanceHubTools {
                 }
             case "reachai_mcp_publication_add_item" -> {
                     Map<String, Object> body = new LinkedHashMap<>();
-                    body.put("sourceKind", requiredText(arguments, "sourceKind")); body.put("sourceRef", requiredText(arguments, "sourceRef"));
+                    body.put("sourceKind", enumText(arguments, "sourceKind", Set.of("CAPABILITY", "HTTP_API", "WORKFLOW"))); body.put("sourceRef", requiredText(arguments, "sourceRef"));
                     for (String field : List.of("alias", "descriptionOverride", "riskLevelOverride")) body.put(field, optionalText(arguments, field));
                     yield ctx.mcpPublications.draft(actor, McpPlatformPublicationPort.Draft.ADD_ITEM, requiredLong(arguments, "publicationId"), null, body);
+                }
+            case "reachai_mcp_publication_add_items_batch" -> {
+                    if (!(arguments.get("items") instanceof List<?> rawItems) || rawItems.isEmpty() || rawItems.size() > 500) {
+                        throw new McpDomainException("MCP_PARAMS_INVALID", "items must contain 1 to 500 entries");
+                    }
+                    List<Map<String, Object>> normalizedItems = new ArrayList<>(rawItems.size());
+                    for (Object rawItem : rawItems) {
+                        if (!(rawItem instanceof Map<?, ?> row)) {
+                            throw new McpDomainException("MCP_PARAMS_INVALID", "each item must be an object");
+                        }
+                        Map<String, Object> rowArgs = new LinkedHashMap<>();
+                        row.forEach((k, v) -> rowArgs.put(String.valueOf(k), v));
+                        if (!Set.of("sourceKind", "sourceRef", "alias", "descriptionOverride", "riskLevelOverride").containsAll(rowArgs.keySet())) {
+                            throw new McpDomainException("MCP_PARAMS_INVALID", "items contains unsupported fields");
+                        }
+                        Map<String, Object> itemBody = new LinkedHashMap<>();
+                        itemBody.put("sourceKind", enumText(rowArgs, "sourceKind", Set.of("CAPABILITY", "HTTP_API", "WORKFLOW")));
+                        itemBody.put("sourceRef", requiredText(rowArgs, "sourceRef"));
+                        for (String field : List.of("alias", "descriptionOverride", "riskLevelOverride")) {
+                            String val = optionalText(rowArgs, field);
+                            if (val != null) itemBody.put(field, val);
+                        }
+                        normalizedItems.add(itemBody);
+                    }
+                    Map<String, Object> body = new LinkedHashMap<>();
+                    body.put("items", normalizedItems);
+                    Boolean skipExisting = optionalBoolean(arguments, "skipExisting");
+                    if (skipExisting != null) body.put("skipExisting", skipExisting);
+                    yield ctx.mcpPublications.draft(actor, McpPlatformPublicationPort.Draft.ADD_ITEMS_BATCH,
+                            requiredLong(arguments, "publicationId"), null, body);
                 }
             case "reachai_mcp_publication_remove_item" -> ctx.mcpPublications.draft(actor, McpPlatformPublicationPort.Draft.REMOVE_ITEM,
                         requiredLong(arguments, "publicationId"), requiredLong(arguments, "itemId"), Map.of());
@@ -456,11 +499,11 @@ final class McpPlatformGovernanceHubTools {
         for (Object value : values) {
             if (!(value instanceof Map<?, ?> target) || !Set.of("kind", "name").containsAll(target.keySet())
                     || !(target.get("name") instanceof String name) || name.isBlank() || name.length() > 256
-                    || target.get("kind") != null && !Set.of("TOOL", "ALL").contains(target.get("kind"))) {
+                    || !(target.get("kind") instanceof String kind) || !Set.of("TOOL", "ALL").contains(kind)) {
                 throw new McpDomainException("MCP_PARAMS_INVALID", "targets contains an invalid tool");
             }
             Map<String, String> ref = new LinkedHashMap<>();
-            ref.put("kind", target.get("kind") == null ? "TOOL" : (String) target.get("kind"));
+            ref.put("kind", kind);
             ref.put("name", name);
             result.add(ref);
         }
@@ -473,7 +516,10 @@ final class McpPlatformGovernanceHubTools {
 
     private static ResponseEntity<?> opsRead(McpPlatformProtocolService ctx, PlatformAuthenticatedSession actor, String name, Map<String, Object> arguments) {
         Map<String, Object> query = new LinkedHashMap<>();
-        for (String key : List.of("projectCode", "agentId", "keyword", "state", "direction", "toolName", "errorCategory")) query.put(key, optionalText(arguments, key));
+        if ("reachai_mcp_call_logs".equals(name) && arguments.containsKey("direction")) {
+            throw new McpDomainException("MCP_PARAMS_INVALID", "MCP call logs do not accept a direction filter");
+        }
+        for (String key : List.of("projectCode", "agentId", "keyword", "state", "toolName", "errorCategory")) query.put(key, optionalText(arguments, key));
         query.put("days", boundedInt(arguments, "days", 7, 90));
         query.put("limit", boundedInt(arguments, "limit", 50, "reachai_mcp_call_logs".equals(name) ? 500 : "reachai_run_conversations".equals(name) ? 100 : 200));
         query.put("offset", nonNegativeInt(arguments, "offset", 0));
@@ -484,6 +530,19 @@ final class McpPlatformGovernanceHubTools {
         return switch (name) {
             case "reachai_mcp_overview" -> ctx.opsReads.read(actor, McpPlatformOpsReadPort.Read.MCP_OVERVIEW, null, query);
             case "reachai_mcp_usage" -> ctx.opsReads.read(actor, McpPlatformOpsReadPort.Read.MCP_USAGE, null, query);
+            case "reachai_mcp_usage_evidence" -> {
+                String kind = requiredText(arguments, "kind");
+                if (arguments.get("days") == null) throw new McpDomainException("MCP_PARAMS_INVALID", "days is required");
+                if (!Set.of("CALL", "ASSISTANT", "APPROVAL", "CHAT").contains(kind)
+                        || ("CHAT".equals(kind) && arguments.containsKey("toolName"))) {
+                    throw new McpDomainException("MCP_PARAMS_INVALID", "invalid usage kind or tool filter");
+                }
+                query.put("projectCode", projectCode(arguments));
+                query.put("kind", kind);
+                query.put("asOf", requiredLong(arguments, "asOf"));
+                query.put("failures", Boolean.TRUE.equals(optionalBoolean(arguments, "failures")));
+                yield ctx.opsReads.read(actor, McpPlatformOpsReadPort.Read.MCP_USAGE_EVIDENCE, null, query);
+            }
             case "reachai_mcp_usage_cost" -> ctx.opsReads.read(actor, McpPlatformOpsReadPort.Read.MCP_USAGE_COST, null, query);
             case "reachai_mcp_usage_routes" -> ctx.opsReads.read(actor, McpPlatformOpsReadPort.Read.MCP_USAGE_ROUTES, null, query);
             case "reachai_mcp_employee_access_by_project" -> {

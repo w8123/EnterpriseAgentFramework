@@ -70,4 +70,29 @@ describe('shared PageHeader metadata', () => {
     await wrapper.get('.el-tag__close').trigger('click')
     expect(close).toHaveBeenCalledOnce()
   })
+
+  it('renders trailing action dock when conditional #actions slot mounts asynchronously', async () => {
+    const kb = ref<{ name: string; status: number } | null>(null)
+    const attach = vi.fn()
+    wrapper = mount(defineComponent({
+      components: { PageHeader },
+      setup: () => ({ kb, attach }),
+      template: `<PageHeader variant="entity" presentation="plain" action-presentation="inline" domain="knowledge" :title="kb?.name || 'kb_demo'">
+        <template v-if="kb" #tags><span>工作区共享</span></template>
+        <template v-if="kb" #actions><el-button type="primary" @click="attach">接入 Agent</el-button></template>
+      </PageHeader>`,
+    }), { global })
+    expect(wrapper.find('.app-page-header__trailing').exists()).toBe(false)
+    expect(wrapper.classes()).not.toContain('has-trailing')
+
+    kb.value = { name: '知识库验收示例', status: 1 }
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.classes()).toContain('has-trailing')
+    expect(wrapper.find('.app-page-header__trailing').exists()).toBe(true)
+    const btn = wrapper.get('.app-page-header__actions button')
+    expect(btn.text()).toBe('接入 Agent')
+    await btn.trigger('click')
+    expect(attach).toHaveBeenCalledOnce()
+  })
 })

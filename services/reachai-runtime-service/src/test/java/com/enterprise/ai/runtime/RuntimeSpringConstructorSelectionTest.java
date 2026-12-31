@@ -3,6 +3,7 @@ package com.enterprise.ai.runtime;
 import com.enterprise.ai.runtime.api.RuntimePublicController;
 import com.enterprise.ai.runtime.client.model.RuntimeModelStreamHttpClient;
 import com.enterprise.ai.runtime.debug.RuntimeExecutableDebugSessionService;
+import com.enterprise.ai.runtime.internal.RuntimeAgentExecutionInternalController;
 import com.enterprise.ai.runtime.managed.ManagedExecutionControlEventClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.BeanUtils;
@@ -28,6 +29,7 @@ class RuntimeSpringConstructorSelectionTest {
     @Test
     void selectsRuntimePublicControllerProductionConstructor() {
         assertSelectedConstructor(RuntimePublicController.class, 7);
+        assertSelectedConstructor(RuntimeAgentExecutionInternalController.class, 4);
     }
 
     @Test

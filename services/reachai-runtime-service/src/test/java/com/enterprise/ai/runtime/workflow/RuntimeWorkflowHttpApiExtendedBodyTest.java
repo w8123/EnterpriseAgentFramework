@@ -66,13 +66,14 @@ class RuntimeWorkflowHttpApiExtendedBodyTest {
                 hash, hash, source, contract, false, null, true, null));
         var connections = mock(RuntimeHttpApiConnectionService.class);
         when(connections.read(any())).thenReturn(new HttpApiConsoleContracts.ConnectionView(reference, 7L, "fixture", "dev",
-                "https://fixture.test", "NONE", null, null, null, 1L, "CONFIGURED", null, "https://fixture.test/fixture"));
+                "https://fixture.test", "NONE", null, null, null, 3L, "CONFIGURED", null, "https://fixture.test/fixture",
+                null, true, "OVERRIDE", false, true, 1L, null));
         when(connections.snapshot(any())).thenReturn(new RuntimeHttpApiConnectionService.ConnectionSnapshot(
-                7L, "fixture", "dev", "https://fixture.test", "NONE", null, 1L));
+                7L, "fixture", "dev", "https://fixture.test", "NONE", null, 3L, "OVERRIDE", 1L));
         var row = new RuntimeWorkflowHttpApiPinEntity();
         row.setId(1L); row.setWorkflowVersionId(1L); row.setNodeId("n1"); row.setApiId(9L); row.setQualifiedName(reference);
         row.setProjectId(7L); row.setProjectCode("fixture"); row.setEnvironment("dev");
-        row.setAcceptedContractHash(hash); row.setSourceSetRevision(source); row.setConnectionRevision(1L);
+        row.setAcceptedContractHash(hash); row.setSourceSetRevision(source); row.setConnectionRevision(3L);
         var pins = mock(RuntimeWorkflowHttpApiPinMapper.class); when(pins.selectById(1L)).thenReturn(row);
         var node = GraphSpec.Node.builder().id("n1").config(Map.of("httpApiAssetId", 9L))
                 .ref(GraphSpec.CapabilityRef.builder().definitionId(1L).qualifiedName(reference).contractHash(hash).build()).build();

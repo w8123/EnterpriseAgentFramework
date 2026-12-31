@@ -10,11 +10,9 @@ import com.enterprise.ai.control.identity.PlatformUserEntity;
 import com.enterprise.ai.control.mcp.api.management.McpCallLogController;
 import com.enterprise.ai.control.mcp.api.management.McpClientController;
 import com.enterprise.ai.control.mcp.api.management.McpHubManagementAccess;
-import com.enterprise.ai.control.mcp.api.management.McpHubOverviewController;
 import com.enterprise.ai.control.mcp.api.management.McpPublicationController;
 import com.enterprise.ai.control.mcp.application.calllog.McpCallLogReader;
 import com.enterprise.ai.control.mcp.application.identity.McpClientApplicationService;
-import com.enterprise.ai.control.mcp.application.overview.McpHubOverviewReader;
 import com.enterprise.ai.control.mcp.application.port.McpPublicationRepository;
 import com.enterprise.ai.control.mcp.application.publication.McpPublicationApplicationService;
 import com.enterprise.ai.control.mcp.domain.client.McpClient;
@@ -76,9 +74,12 @@ class ControlGovernanceRoutesTest {
         page.setRecords(List.of(rule));
         page.setTotal(1);
         when(mapper.selectPage(any(), any())).thenReturn(page);
-        when(mapper.selectList(any())).thenReturn(List.of(rule));
+        when(mapper.selectList(any())).thenAnswer(call -> Boolean.TRUE.equals(rule.getEnabled()) ? List.of(rule) : List.of());
         when(mapper.selectById(1L)).thenReturn(rule);
         when(mapper.selectOne(any())).thenReturn(null);
+        when(mapper.insert(any(ControlToolAclEntity.class))).thenReturn(1);
+        when(mapper.updateById(rule)).thenReturn(1);
+        when(mapper.deleteById(1L)).thenReturn(1);
 
         ResponseEntity<Page<ControlToolAclEntity>> listed = controller.page(1, 20, "admin", "ALL");
         ResponseEntity<List<String>> roles = controller.roles();
@@ -100,7 +101,7 @@ class ControlGovernanceRoutesTest {
         assertEquals("admin", created.getBody().getRoleCode());
         assertEquals(false, toggled.getBody().getEnabled());
         assertEquals(1, batch.getBody().get("count"));
-        assertEquals("ALLOW", explain.getBody().get("orders.search"));
+        assertEquals("DENY_NO_MATCH", explain.getBody().get("orders.search"));
         assertEquals(true, deleted.getBody().get("ok"));
         verify(mapper, times(2)).insert(any());
         verify(mapper).updateById(rule);
@@ -108,11 +109,47 @@ class ControlGovernanceRoutesTest {
     }
 
     @Test
+    void rejectsAclWritesThatAffectNoRows() {
+        var mapper = mock(ControlToolAclMapper.class);
+        var controller = new ControlToolAclController(mapper, new ControlToolAclDecisionService(mapper));
+        var rule = new ControlToolAclEntity();
+        rule.setId(1L);
+        rule.setRoleCode("admin");
+        rule.setTargetKind("ALL");
+        rule.setTargetName("*");
+        rule.setPermission("DENY");
+        rule.setEnabled(true);
+        when(mapper.selectById(1L)).thenReturn(rule);
+        when(mapper.insert(any(ControlToolAclEntity.class))).thenReturn(0);
+        when(mapper.updateById(rule)).thenReturn(0);
+        when(mapper.deleteById(1L)).thenReturn(0);
+
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> controller.create(rule)).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> controller.toggle(1L, new ControlToolAclController.ToggleRequest(false))).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
+                () -> controller.delete(1L)).getStatusCode());
+    }
+
+    @Test
+    void explanationUsesConsolePostPermissionForDelegates() {
+        var mapper = mock(ControlToolAclMapper.class);
+        var controller = new ControlToolAclController(mapper, new ControlToolAclDecisionService(mapper));
+        var operations = new ControlToolAclPlatformOperations(controller, mapper);
+        var reader = (PlatformAuthenticatedSession) authorizedRequest(List.of("tool-acl:read"))
+                .getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE);
+        var denied = assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> operations.explain(reader, List.of("ops"), List.of(), 7L, "orders"));
+        assertEquals(HttpStatus.FORBIDDEN, denied.getStatusCode());
+        org.mockito.Mockito.verifyNoInteractions(mapper);
+    }
+
+    @Test
     void managesMcpHubRoutesThroughPublicationScopedControllers() {
         assertEquals("mcp-hub:credential:manage", McpHubManagementAccess.MANAGE_CREDENTIALS);
         McpPublicationApplicationService publicationService = mock(McpPublicationApplicationService.class);
         McpClientApplicationService clientService = mock(McpClientApplicationService.class);
-        McpHubOverviewReader overviewReader = mock(McpHubOverviewReader.class);
         McpCallLogReader callLogReader = mock(McpCallLogReader.class);
         PlatformAuthAuditService auditService = mock(PlatformAuthAuditService.class);
         McpHubManagementAccess access = new McpHubManagementAccess();
@@ -120,7 +157,6 @@ class ControlGovernanceRoutesTest {
         McpPublicationController publications = new McpPublicationController(
                 publicationService, access, auditService);
         McpClientController clients = new McpClientController(clientService, access, auditService);
-        McpHubOverviewController overview = new McpHubOverviewController(overviewReader, access);
         McpCallLogController callLogs = new McpCallLogController(callLogReader, access, auditService);
 
         HttpServletRequest request = authorizedRequest(List.of(
@@ -163,7 +199,9 @@ class ControlGovernanceRoutesTest {
                 List.of("ops"), List.of("orders.search"), null))
                 .thenReturn(createdClient);
         when(clientService.rotate(1L, 2L)).thenReturn(createdClient);
-        when(clientService.revoke(1L, 2L)).thenReturn(newClient);
+        McpClient revokedClient = newClient.revoke(LocalDateTime.now());
+        assertEquals(false, revokedClient.callable(LocalDateTime.now()));
+        when(clientService.revoke(1L, 2L)).thenReturn(revokedClient);
         when(clientService.update(1L, 2L, List.of("ops"), List.of("orders.search"), true, null))
                 .thenReturn(newClient);
 
@@ -174,25 +212,19 @@ class ControlGovernanceRoutesTest {
         assertNotNull(keyView.get("plaintextApiKey"));
         Map<String, Object> rotated = clients.rotate(request, 1L, 2L);
         assertNotNull(rotated.get("plaintextApiKey"));
-        Map<String, Object> revoked = clients.revoke(request, 1L, 2L);
-        assertEquals("ACTIVE", revoked.get("state"));
         Map<String, Object> updated = clients.update(request, 1L, 2L,
                 new McpClientController.UpdateClientRequest(List.of("ops"), List.of("orders.search"),
                         true, null));
         assertEquals(true, updated.get("enabled"));
+        Map<String, Object> revoked = clients.revoke(request, 1L, 2L);
+        assertEquals("REVOKED", revoked.get("state"));
         verify(auditService, times(6)).record(any(), any(), any(), any(), any());
-
-        McpHubOverviewReader.McpHubOverviewView overviewView =
-                new McpHubOverviewReader.McpHubOverviewView(
-                        3, 2, 4, 1, 120, 0.98, 250L, 30);
-        when(overviewReader.read(7)).thenReturn(overviewView);
-        assertEquals(overviewView, overview.overview(request, null));
 
         McpCallLogReader.Entry entry = new McpCallLogReader.Entry(
                 9L, "OUTBOUND", 1L, 2L, "Cursor", "tools/call", "orders.search",
                 7L, "orders", "test", "tenant-a",
                 true, 42L, null, "{\"arguments\":{}}", "{\"result\":{}}", null,
-                "trace-1", "run-1", "127.0.0.1", LocalDateTime.now());
+                "trace-1", "run-1", "127.0.0.1", LocalDateTime.now(), null, null, null);
         when(callLogReader.page(null, null, null, null, null, null, null, null, null, null, 50, 0))
                 .thenReturn(new McpCallLogReader.Page(List.of(entry), 1, 50, 0));
         when(callLogReader.detail(9L)).thenReturn(entry);
@@ -200,6 +232,10 @@ class ControlGovernanceRoutesTest {
         McpCallLogReader.Page page = callLogs.list(request, null, null, null, null, null, null,
                 null, null, null, null, null, null);
         assertEquals(1, page.total());
+        assertEquals("OUTBOUND", page.items().get(0).direction());
+        assertNull(page.items().get(0).connectionId());
+        assertNull(page.items().get(0).externalUserId());
+        assertNull(page.items().get(0).toolClientName());
         assertNull(page.items().get(0).requestBody());
         assertNull(page.items().get(0).responseBody());
         McpCallLogReader.Entry detail = callLogs.detail(request, 9L);

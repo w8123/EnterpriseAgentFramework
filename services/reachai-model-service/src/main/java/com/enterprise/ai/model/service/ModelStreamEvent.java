@@ -1,6 +1,5 @@
 package com.enterprise.ai.model.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -34,7 +33,6 @@ public class ModelStreamEvent {
     private String message;
     /** 稳定业务错误码，如 MODEL_STREAM_INTERRUPTED；禁止靠 message contains 判断 */
     private String code;
-    private JsonNode raw;
 
     @Data
     @Builder

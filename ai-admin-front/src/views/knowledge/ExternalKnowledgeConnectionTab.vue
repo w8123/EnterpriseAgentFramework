@@ -37,7 +37,8 @@ import ExternalKnowledgeConnectionFields from './ExternalKnowledgeConnectionFiel
 const props = defineProps<{ kbCode: string; kb: KnowledgeBase | null }>()
 const emit = defineEmits<{ saved: [] }>()
 const { can } = usePlatformCan()
-const canWriteKnowledge = computed(() => can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
+const canWriteKnowledge = computed(() => props.kb?.scope === 'RESOURCE'
+  ? !!props.kb.resourceActions?.includes('WRITE') : can(PLATFORM_PERMISSION_KNOWLEDGE_WRITE))
 
 const draft = ref<ExternalKnowledgeConnectionForm>({ provider: '', baseUrl: '', clientId: '', apiKey: '', datasets: [] })
 const saving = ref(false)

@@ -6,6 +6,7 @@ import com.enterprise.ai.control.identity.PlatformAiConnectionService;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionIdentity;
 import com.enterprise.ai.control.identity.PlatformAiConnectionService.ConnectionView;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
+import com.enterprise.ai.control.aicoding.work.AiWorkAttribution;
 import com.enterprise.ai.control.identity.PlatformPermissions;
 import com.enterprise.ai.control.mcp.application.port.McpPublicationRepository;
 import com.enterprise.ai.control.mcp.domain.publication.McpPublication;
@@ -61,6 +62,7 @@ public class ProjectRetrofitRecordService {
     private final SecureRandom random = new SecureRandom();
     private McpPublicationRepository mcpPublicationRepository;
     private PlatformAiConnectionService connectionService;
+    private ProjectRetrofitPageTruthPort pageTruthPort;
 
     @Autowired
     public ProjectRetrofitRecordService(ProjectRetrofitRecordMapper recordMapper,
@@ -68,18 +70,6 @@ public class ProjectRetrofitRecordService {
                                         ObjectMapper objectMapper) {
         this.recordMapper = recordMapper;
         this.capabilityClient = capabilityClient;
-        this.objectMapper = objectMapper;
-    }
-
-    public ProjectRetrofitRecordService(ProjectRetrofitRecordMapper recordMapper,
-                                        CapabilityProjectOnboardingClient capabilityClient,
-                                        McpPublicationRepository mcpPublicationRepository,
-                                        PlatformAiConnectionService connectionService,
-                                        ObjectMapper objectMapper) {
-        this.recordMapper = recordMapper;
-        this.capabilityClient = capabilityClient;
-        this.mcpPublicationRepository = mcpPublicationRepository;
-        this.connectionService = connectionService;
         this.objectMapper = objectMapper;
     }
 
@@ -91,6 +81,11 @@ public class ProjectRetrofitRecordService {
     @Autowired(required = false)
     void setConnectionService(PlatformAiConnectionService connectionService) {
         this.connectionService = connectionService;
+    }
+
+    @Autowired(required = false)
+    void setPageTruthPort(ProjectRetrofitPageTruthPort pageTruthPort) {
+        this.pageTruthPort = pageTruthPort;
     }
 
     public record UpsertCommand(
@@ -149,6 +144,13 @@ public class ProjectRetrofitRecordService {
             return detailInternal(projectCode, recordCode.trim());
         }
         return listInternal(projectCode, query == null ? new ListQuery(false, null, null, null, null, 50) : query);
+    }
+
+    private AiWorkAttribution attribution;
+
+    @Autowired
+    void setAttribution(AiWorkAttribution attribution) {
+        this.attribution = attribution;
     }
 
     public Map<String, Object> upsertFromMcp(ConnectionIdentity actor, UpsertCommand command) {
@@ -226,12 +228,12 @@ public class ProjectRetrofitRecordService {
                         idempotentReplay = true;
                     } else {
                         entity = insertNewRecord(project, username, title, objective, stage, mode, planSummary,
-                                command, connMeta, actor.connectionId(), clientKey, keyHash, now);
+                                command, connMeta, actor.connectionId(), clientKey, keyHash, now, actor.session().user().getId());
                         createdNew = !Objects.equals(entity.getClientKeyHash(), keyHash) || entity.getRevision() == 1;
                     }
                 } else {
                     entity = insertNewRecord(project, username, title, objective, stage, mode, planSummary,
-                            command, connMeta, actor.connectionId(), null, null, now);
+                            command, connMeta, actor.connectionId(), null, null, now, actor.session().user().getId());
                     createdNew = true;
                 }
             }
@@ -244,7 +246,8 @@ public class ProjectRetrofitRecordService {
             sdkSyncOutcome = executeAndPersistSdkSync(project.projectId(), entity);
         }
 
-        LiveProjectFacts liveFacts = loadLiveProjectFacts(project, collectBusinessMethodNames(List.of(entity)));
+        LiveProjectFacts liveFacts = loadLiveProjectFacts(
+                project, collectBusinessMethodNames(List.of(entity)), hasPageRelatedAssets(List.of(entity)));
         Map<String, Object> recordView = buildRecordView(entity, project, liveFacts, true);
 
         Map<String, Object> response = new LinkedHashMap<>();
@@ -310,7 +313,8 @@ public class ProjectRetrofitRecordService {
             throw translateDbError(dbError);
         }
 
-        LiveProjectFacts liveFacts = loadLiveProjectFacts(project, collectBusinessMethodNames(List.of(entity)));
+        LiveProjectFacts liveFacts = loadLiveProjectFacts(
+                project, collectBusinessMethodNames(List.of(entity)), hasPageRelatedAssets(List.of(entity)));
         return buildRecordView(entity, project, liveFacts, true);
     }
 
@@ -339,7 +343,8 @@ public class ProjectRetrofitRecordService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("sdkSync", syncOutcome);
         if (entity != null) {
-            LiveProjectFacts liveFacts = loadLiveProjectFacts(project, collectBusinessMethodNames(List.of(entity)));
+            LiveProjectFacts liveFacts = loadLiveProjectFacts(
+                    project, collectBusinessMethodNames(List.of(entity)), hasPageRelatedAssets(List.of(entity)));
             result.put("record", buildRecordView(entity, project, liveFacts, true));
         }
         return result;
@@ -360,7 +365,8 @@ public class ProjectRetrofitRecordService {
             throw translateDbError(dbError);
         }
 
-        LiveProjectFacts liveFacts = loadLiveProjectFacts(project, collectBusinessMethodNames(allRows));
+        LiveProjectFacts liveFacts = loadLiveProjectFacts(
+                project, collectBusinessMethodNames(allRows), hasPageRelatedAssets(allRows));
 
         int totalActive = 0;
         int actionRequiredCount = 0;
@@ -430,7 +436,8 @@ public class ProjectRetrofitRecordService {
         if (entity == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到改造记录：" + recordCode);
         }
-        LiveProjectFacts liveFacts = loadLiveProjectFacts(project, collectBusinessMethodNames(List.of(entity)));
+        LiveProjectFacts liveFacts = loadLiveProjectFacts(
+                project, collectBusinessMethodNames(List.of(entity)), hasPageRelatedAssets(List.of(entity)));
         Map<String, Object> view = buildRecordView(entity, project, liveFacts, true);
         view.put("project", project.toMap());
         return view;
@@ -491,7 +498,8 @@ public class ProjectRetrofitRecordService {
             Long connectionId,
             String clientKey,
             String keyHash,
-            LocalDateTime now) {
+            LocalDateTime now,
+            Long ownerId) {
         ObjectNode normalizedDetail = normalizeDetail(objectMapper, stage, mode,
                 command.capabilities(), command.excludedItems(), command.relatedAssets(),
                 command.changedFiles(), command.gitBranch(), command.gitCommit(), command.tests(),
@@ -518,8 +526,9 @@ public class ProjectRetrofitRecordService {
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         try {
-            recordMapper.insert(entity);
-            return entity;
+            if (attribution == null) recordMapper.insert(entity);
+            else attribution.retrofit(entity.getRecordCode(), project.projectId(), project.projectCode(), ownerId, now,
+                    () -> recordMapper.insert(entity));
         } catch (DuplicateKeyException race) {
             if (keyHash != null) {
                 ProjectRetrofitRecordEntity winner = findByClientKeyHash(keyHash);
@@ -529,6 +538,7 @@ public class ProjectRetrofitRecordService {
             }
             throw race;
         }
+        return entity;
     }
 
     private Map<String, Object> executeAndPersistSdkSync(long projectId, ProjectRetrofitRecordEntity entity) {
@@ -638,8 +648,52 @@ public class ProjectRetrofitRecordService {
             }
         }
 
+        List<Map<String, Object>> enrichedRelatedAssets = new ArrayList<>();
+        int totalPageAssets = 0;
+        int syncedPageAssets = 0;
+        int pendingReviewPageAssets = 0;
+        int disabledPageAssets = 0;
+        int verifiedPageAssets = 0;
+        for (JsonNode asset : detail.path("relatedAssets")) {
+            if (asset == null || !asset.isObject()) continue;
+            String kind = textOrDefault(asset.get("kind"), "OTHER");
+            String key = text(asset.get("key"));
+            Map<String, Object> assetRow = new LinkedHashMap<>();
+            assetRow.put("kind", kind);
+            assetRow.put("key", key);
+            assetRow.put("title", nullableText(asset.get("title")));
+            assetRow.put("note", nullableText(asset.get("note")));
+            if ("EMBED_PAGE".equals(kind) || "PAGE_ACTION".equals(kind)) {
+                totalPageAssets++;
+                LivePageAssetResolution pageLive = resolvePageAssetTruth(liveFacts.activePages(), kind, key);
+                if (!"NOT_SYNCED".equals(pageLive.state())) {
+                    syncedPageAssets++;
+                }
+                if ("PENDING_REVIEW".equals(pageLive.state())) {
+                    pendingReviewPageAssets++;
+                }
+                if ("DISABLED".equals(pageLive.state())) {
+                    disabledPageAssets++;
+                }
+                if ("VERIFIED".equals(pageLive.state())) {
+                    verifiedPageAssets++;
+                }
+                assetRow.put("platformState", pageLive.state());
+                assetRow.put("actualTitle", pageLive.actualTitle());
+                assetRow.put("matchedPageId", pageLive.pageId());
+                assetRow.put("matchedPageKey", pageLive.pageKey());
+                assetRow.put("matchedActionKey", pageLive.actionKey());
+                assetRow.put("reviewStatus", pageLive.reviewStatus());
+                assetRow.put("verificationState", pageLive.verificationState());
+            }
+            if (includeFullDetails) {
+                enrichedRelatedAssets.add(assetRow);
+            }
+        }
+
         String deliveryStatus = deriveDeliveryStatus(entity.getStage(), totalCaps, syncedCount,
-                pendingReviewCount, acceptedCount, disabledCount, publishedCount, riskDowngradeCount);
+                pendingReviewCount, acceptedCount, disabledCount, publishedCount, riskDowngradeCount,
+                totalPageAssets, syncedPageAssets, pendingReviewPageAssets, disabledPageAssets, verifiedPageAssets);
 
         List<String> changedFiles = jsonStringList(detail.get("changedFiles"));
         JsonNode excludedNode = detail.path("excludedItems");
@@ -657,6 +711,10 @@ public class ProjectRetrofitRecordService {
         stats.put("publishedCount", publishedCount);
         stats.put("mismatchCount", mismatchCount);
         stats.put("riskDowngradeCount", riskDowngradeCount);
+        stats.put("totalPageAssets", totalPageAssets);
+        stats.put("syncedPageAssets", syncedPageAssets);
+        stats.put("pendingReviewPageAssets", pendingReviewPageAssets);
+        stats.put("verifiedPageAssets", verifiedPageAssets);
         stats.put("excludedCount", excludedCount);
         stats.put("changedFileCount", changedFiles.size());
 
@@ -690,7 +748,7 @@ public class ProjectRetrofitRecordService {
         if (includeFullDetails) {
             view.put("capabilities", enrichedCapabilities);
             view.put("excludedItems", toList(detail.get("excludedItems")));
-            view.put("relatedAssets", toList(detail.get("relatedAssets")));
+            view.put("relatedAssets", enrichedRelatedAssets);
             view.put("changedFiles", changedFiles);
             view.put("gitBranch", nullableText(detail.get("gitBranch")));
             view.put("gitCommit", nullableText(detail.get("gitCommit")));
@@ -698,7 +756,9 @@ public class ProjectRetrofitRecordService {
             view.put("lastSdkSync", detail.has("lastSdkSync") && detail.get("lastSdkSync").isObject()
                     ? objectMapper.convertValue(detail.get("lastSdkSync"), Map.class) : null);
             view.put("nextAction", computeNextAction(project, entity.getMode(), deliveryStatus,
-                    totalCaps - syncedCount, pendingReviewCount, riskDowngradeCount, acceptedCount - publishedCount));
+                    totalCaps - syncedCount, pendingReviewCount, riskDowngradeCount, acceptedCount - publishedCount,
+                    totalCaps, totalPageAssets, totalPageAssets - syncedPageAssets, pendingReviewPageAssets,
+                    syncedPageAssets - disabledPageAssets - verifiedPageAssets));
         }
         return view;
     }
@@ -710,20 +770,33 @@ public class ProjectRetrofitRecordService {
                                        int acceptedCount,
                                        int disabledCount,
                                        int publishedCount,
-                                       int riskDowngradeCount) {
-        if (STAGE_PLANNED.equals(stage) || totalCaps == 0) {
+                                       int riskDowngradeCount,
+                                       int totalPageAssets,
+                                       int syncedPageAssets,
+                                       int pendingReviewPageAssets,
+                                       int disabledPageAssets,
+                                       int verifiedPageAssets) {
+        if (STAGE_PLANNED.equals(stage) || (totalCaps == 0 && totalPageAssets == 0)) {
             return DELIVERY_PLAN_ONLY;
         }
-        if (syncedCount < totalCaps) {
+        if (syncedCount < totalCaps || syncedPageAssets < totalPageAssets) {
             return DELIVERY_WAITING_SYNC;
         }
-        if (pendingReviewCount > 0 || riskDowngradeCount > 0) {
+        if (pendingReviewCount > 0 || riskDowngradeCount > 0 || pendingReviewPageAssets > 0) {
             return DELIVERY_PENDING_REVIEW;
         }
-        if (disabledCount == totalCaps) {
+        if (totalCaps > 0 && disabledCount == totalCaps && (totalPageAssets == 0 || disabledPageAssets == totalPageAssets)) {
             return DELIVERY_DISABLED;
         }
-        if (acceptedCount > 0 && publishedCount >= acceptedCount) {
+        if (totalCaps == 0) {
+            if (disabledPageAssets == totalPageAssets) {
+                return DELIVERY_DISABLED;
+            }
+            int activePages = totalPageAssets - disabledPageAssets;
+            return activePages > 0 && verifiedPageAssets >= activePages ? DELIVERY_LIVE : DELIVERY_READY_TO_OPEN;
+        }
+        if (acceptedCount > 0 && publishedCount >= acceptedCount
+                && (totalPageAssets == 0 || verifiedPageAssets >= (totalPageAssets - disabledPageAssets))) {
             return DELIVERY_LIVE;
         }
         return DELIVERY_READY_TO_OPEN;
@@ -735,7 +808,12 @@ public class ProjectRetrofitRecordService {
                                                   int unsyncedCount,
                                                   int pendingReviewCount,
                                                   int riskDowngradeCount,
-                                                  int unpublishedAcceptedCount) {
+                                                  int unpublishedAcceptedCount,
+                                                  int totalCaps,
+                                                  int totalPageAssets,
+                                                  int unsyncedPageAssets,
+                                                  int pendingReviewPageAssets,
+                                                  int unverifiedPageAssets) {
         Map<String, Object> action = new LinkedHashMap<>();
         switch (deliveryStatus) {
             case DELIVERY_PLAN_ONLY -> {
@@ -744,7 +822,11 @@ public class ProjectRetrofitRecordService {
                 action.put("message", "当前为方案评估记录。确认方案后，可在 AI 编程工具中引用该记录编号实施代码改造并更新汇报。");
             }
             case DELIVERY_WAITING_SYNC -> {
-                if (MODE_OPENAPI.equals(mode) && !project.sdkBacked()) {
+                if (unsyncedCount == 0 && unsyncedPageAssets > 0) {
+                    action.put("kind", "REVIEW_PAGES");
+                    action.put("tone", "warning");
+                    action.put("message", "有 " + unsyncedPageAssets + " 项前端页面或动作尚未上报到平台目录，请启动业务前端或在「页面管理」核对登记。");
+                } else if (MODE_OPENAPI.equals(mode) && !project.sdkBacked()) {
                     action.put("kind", "IMPORT_HTTP_API");
                     action.put("tone", "warning");
                     action.put("message", "有 " + unsyncedCount + " 项 HTTP API 尚未在平台目录中找到，请前往「业务能力 → HTTP API」导入并接纳。");
@@ -756,28 +838,46 @@ public class ProjectRetrofitRecordService {
                 }
             }
             case DELIVERY_PENDING_REVIEW -> {
-                action.put("kind", riskDowngradeCount > 0 ? "FIX_CONTRACT_MISMATCH" : "REVIEW_CAPABILITIES");
-                action.put("tone", riskDowngradeCount > 0 ? "error" : "warning");
                 if (riskDowngradeCount > 0) {
+                    action.put("kind", "FIX_CONTRACT_MISMATCH");
+                    action.put("tone", "error");
                     action.put("message", "检测到 " + riskDowngradeCount + " 项能力的平台实际读写级别低于 AI 汇报预期（可能漏标写操作/不可逆声明），请修正代码或核对契约后再开放。");
+                } else if (pendingReviewCount == 0 && pendingReviewPageAssets > 0) {
+                    action.put("kind", "REVIEW_PAGES");
+                    action.put("tone", "warning");
+                    action.put("message", "有 " + pendingReviewPageAssets + " 项前端页面动作等待审核操作效果，请前往「页面管理」核对效果声明。");
                 } else {
-                    action.put("message", "有 " + pendingReviewCount + " 项新增或变更能力等待人工核对接纳，核对无误后即可开放给员工。");
+                    action.put("kind", "REVIEW_CAPABILITIES");
+                    action.put("tone", "warning");
+                    action.put("message", "有 " + pendingReviewCount + " 项新增或变更能力等待人工核对接纳"
+                            + (pendingReviewPageAssets > 0 ? "（另有 " + pendingReviewPageAssets + " 项页面动作待审核）" : "")
+                            + "，核对无误后即可开放给员工。");
                 }
             }
             case DELIVERY_READY_TO_OPEN -> {
-                action.put("kind", "PUBLISH_TO_MCP");
-                action.put("tone", "info");
-                action.put("message", "能力已全部核对接纳（共 " + unpublishedAcceptedCount + " 项待开放），可直接在下方加入员工 MCP 服务并发布新版本，或前往编排 Workflow。");
+                if (totalCaps == 0 || (unpublishedAcceptedCount <= 0 && unverifiedPageAssets > 0)) {
+                    action.put("kind", "VERIFY_PAGES");
+                    action.put("tone", "info");
+                    action.put("message", "涉及页面动作已完成效果审核（共 " + Math.max(unverifiedPageAssets, 1) + " 项待真实验证），可在「页面管理」打开真实页面调试验证。");
+                } else {
+                    action.put("kind", "PUBLISH_TO_MCP");
+                    action.put("tone", "info");
+                    action.put("message", "能力已全部核对接纳（共 " + unpublishedAcceptedCount + " 项待开放），可直接在下方加入员工 MCP 服务并发布新版本，或前往编排 Workflow。");
+                }
             }
             case DELIVERY_LIVE -> {
                 action.put("kind", "NONE");
                 action.put("tone", "success");
-                action.put("message", "本次改造声明的能力已全部核对接纳并发布到员工 MCP 服务。");
+                action.put("message", totalCaps > 0 && totalPageAssets > 0
+                        ? "本次改造声明的业务能力已开放，前端页面动作也已全部完成审核与真实验证。"
+                        : totalCaps == 0
+                        ? "本次改造涉及的前端页面与动作已全部完成审核与真实验证。"
+                        : "本次改造声明的能力已全部核对接纳并发布到员工 MCP 服务。");
             }
             default -> {
                 action.put("kind", "NONE");
                 action.put("tone", "neutral");
-                action.put("message", "当前记录涉及的能力均处于停用状态。");
+                action.put("message", "当前记录涉及的资源均处于停用状态。");
             }
         }
         return action;
@@ -814,39 +914,37 @@ public class ProjectRetrofitRecordService {
         String actualTitle = null;
         String actualSideEffect = null;
         String qualifiedName = null;
-        String invocationName = null;
+        Map<String, Object> catalogTool = null;
         String catalogToolName = null;
 
         if (KIND_HTTP_API.equals(kind)) {
-            Map<String, Object> tool = findHttpApiTool(facts.projectTools(), name);
+            Map<String, Object> tool = findHttpApiTool(facts.projectTools(), project.projectCode(), name);
+            catalogTool = tool;
             if (tool != null) {
                 String status = stringVal(tool.get("status"));
                 state = "ACTIVE".equalsIgnoreCase(status) ? "ACCEPTED"
                         : ("PENDING_REVIEW".equalsIgnoreCase(status) ? "PENDING_REVIEW" : "DISABLED");
-                actualTitle = firstNonBlank(tool.get("title"), tool.get("displayName"));
-                actualSideEffect = normalizeSideEffectValue(firstNonBlank(tool.get("sideEffect"), tool.get("riskLevel")));
+                actualTitle = stringVal(tool.get("title"));
+                actualSideEffect = ownerSideEffect(stringVal(tool.get("sideEffect")));
                 qualifiedName = stringVal(tool.get("qualifiedName"));
-                catalogToolName = firstNonBlank(tool.get("name"), tool.get("keySlug"));
+                catalogToolName = stringVal(tool.get("name"));
             }
         } else {
             Map<String, Object> bm = facts.businessMethodStates().get(name);
             if (bm != null) {
                 state = firstNonBlank(bm.get("state"), "NOT_SYNCED");
                 actualTitle = stringVal(bm.get("title"));
-                actualSideEffect = normalizeSideEffectValue(firstNonBlank(bm.get("sideEffect"), bm.get("riskLevel")));
+                actualSideEffect = ownerSideEffect(stringVal(bm.get("sideEffect")));
                 qualifiedName = stringVal(bm.get("qualifiedName"));
-                invocationName = stringVal(bm.get("invocationName"));
             }
-            Map<String, Object> catalogTool = matchBusinessMethodTool(facts.projectTools(), project.projectCode(),
-                    name, qualifiedName, invocationName);
+            catalogTool = matchBusinessMethodTool(facts.projectTools(), project.projectCode(), qualifiedName);
             if (catalogTool != null) {
                 catalogToolName = stringVal(catalogTool.get("name"));
-                if (actualSideEffect == null) {
-                    actualSideEffect = normalizeSideEffectValue(
-                            firstNonBlank(catalogTool.get("sideEffect"), catalogTool.get("riskLevel")));
+                if (bm == null || !StringUtils.hasText(stringVal(bm.get("sideEffect")))) {
+                    actualSideEffect = ownerSideEffect(stringVal(catalogTool.get("sideEffect")));
                 }
                 if (actualTitle == null) {
-                    actualTitle = firstNonBlank(catalogTool.get("title"), catalogTool.get("displayName"));
+                    actualTitle = stringVal(catalogTool.get("title"));
                 }
             }
         }
@@ -854,10 +952,14 @@ public class ProjectRetrofitRecordService {
         boolean contractMismatch = false;
         boolean riskDowngrade = false;
         String mismatchMessage = null;
-        if (("ACCEPTED".equals(state) || "PENDING_REVIEW".equals(state)) && actualSideEffect != null) {
+        if ("ACCEPTED".equals(state) || "PENDING_REVIEW".equals(state)) {
             int reportedRank = sideEffectRank(reportedSideEffect);
             int actualRank = sideEffectRank(actualSideEffect);
-            if (reportedRank > 0 && actualRank > 0 && reportedRank != actualRank) {
+            if (reportedRank == 0 || actualRank == 0) {
+                contractMismatch = true;
+                mismatchMessage = "无法核对能力读写级别，请检查平台契约";
+                state = "PENDING_REVIEW";
+            } else if (reportedRank != actualRank) {
                 contractMismatch = true;
                 if (actualRank < reportedRank) {
                     riskDowngrade = true;
@@ -870,8 +972,17 @@ public class ProjectRetrofitRecordService {
             }
         }
 
-        List<Map<String, Object>> publishedMcps = findPublishedMcps(facts.mcpBySourceRef(),
-                name, catalogToolName, qualifiedName, invocationName);
+        List<Map<String, Object>> publishedMcps = List.of();
+        if ("ACCEPTED".equals(state) && catalogTool != null && "ACTIVE".equals(catalogTool.get("status"))
+                && StringUtils.hasText(qualifiedName) && actualSideEffect != null
+                && actualSideEffect.equals(ownerSideEffect(stringVal(catalogTool.get("sideEffect"))))) {
+            String hash = stringVal(catalogTool.get("contractHash"));
+            if (hash != null && hash.matches("[a-f0-9]{64}")) {
+                var source = new PublishedSource(KIND_HTTP_API.equals(kind) ? McpPublicationItemKind.HTTP_API
+                        : McpPublicationItemKind.CAPABILITY, qualifiedName, hash, actualSideEffect);
+                publishedMcps = facts.mcpBySourceRef().getOrDefault(source, List.of());
+            }
+        }
 
         return new LiveCapResolution(state, actualTitle, actualSideEffect, qualifiedName,
                 catalogToolName, contractMismatch, riskDowngrade, mismatchMessage, publishedMcps);
@@ -886,81 +997,38 @@ public class ProjectRetrofitRecordService {
         };
     }
 
-    private static List<Map<String, Object>> findPublishedMcps(Map<String, List<Map<String, Object>>> mcpBySourceRef,
-                                                               String... candidates) {
-        if (mcpBySourceRef.isEmpty()) return List.of();
-        Map<Object, Map<String, Object>> deduplicated = new LinkedHashMap<>();
-        for (String candidate : candidates) {
-            if (!StringUtils.hasText(candidate)) continue;
-            for (String key : List.of(candidate, tailAfterColon(candidate))) {
-                if (!StringUtils.hasText(key)) continue;
-                List<Map<String, Object>> matches = mcpBySourceRef.get(key);
-                if (matches != null) {
-                    for (Map<String, Object> item : matches) {
-                        deduplicated.putIfAbsent(item.get("id"), item);
-                    }
-                }
-            }
-        }
-        return List.copyOf(deduplicated.values());
+    static String ownerSideEffect(String value) {
+        if (value == null) return null;
+        return switch (value) {
+            case "READ_ONLY", "NONE", "READ" -> "READ";
+            case "IDEMPOTENT_WRITE", "WRITE" -> "WRITE";
+            case "IRREVERSIBLE" -> "IRREVERSIBLE";
+            default -> null;
+        };
     }
 
-    private static Map<String, Object> findHttpApiTool(List<Map<String, Object>> tools, String keyOrName) {
-        if (tools == null || !StringUtils.hasText(keyOrName)) return null;
-        for (Map<String, Object> tool : tools) {
-            String assetType = stringVal(tool.get("assetType"));
-            if (StringUtils.hasText(assetType) && !"HTTP_API".equalsIgnoreCase(assetType)) {
-                continue;
-            }
-            if (keyOrName.equals(stringVal(tool.get("keySlug")))
-                    || keyOrName.equals(stringVal(tool.get("name")))
-                    || keyOrName.equals(tailAfterColon(stringVal(tool.get("qualifiedName"))))) {
-                return tool;
-            }
-        }
-        return null;
+    private record PublishedSource(McpPublicationItemKind kind, String ref, String hash, String minimumRisk) { }
+
+    private static Map<String, Object> findHttpApiTool(List<Map<String, Object>> tools, String projectCode, String name) {
+        if (!StringUtils.hasText(name)) return null;
+        var matches = tools.stream().filter(tool -> "HTTP_API".equals(tool.get("assetType"))
+                && projectCode.equals(tool.get("projectCode"))
+                && name.equals(tool.get("name"))).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
     }
 
     private static Map<String, Object> matchBusinessMethodTool(List<Map<String, Object>> tools,
-                                                               String projectCode,
-                                                               String name,
-                                                               String qualifiedName,
-                                                               String invocationName) {
-        if (tools == null || tools.isEmpty()) return null;
-        Set<String> names = new LinkedHashSet<>();
-        for (String candidate : List.of(
-                name == null ? "" : name,
-                qualifiedName == null ? "" : qualifiedName,
-                invocationName == null ? "" : invocationName,
-                tailAfterColon(qualifiedName))) {
-            if (StringUtils.hasText(candidate)) names.add(candidate);
-        }
-        for (Map<String, Object> tool : tools) {
-            String assetType = stringVal(tool.get("assetType"));
-            if (StringUtils.hasText(assetType) && !"BUSINESS_METHOD".equalsIgnoreCase(assetType)) {
-                continue;
-            }
-            String toolProject = stringVal(tool.get("projectCode"));
-            if (StringUtils.hasText(toolProject) && !toolProject.equals(projectCode)) {
-                continue;
-            }
-            String toolName = stringVal(tool.get("name"));
-            String toolQualified = stringVal(tool.get("qualifiedName"));
-            if ((toolName != null && names.contains(toolName))
-                    || (toolQualified != null && (names.contains(toolQualified) || names.contains(tailAfterColon(toolQualified))))) {
-                return tool;
-            }
-        }
-        return null;
+                                                               String projectCode, String qualifiedName) {
+        if (!StringUtils.hasText(qualifiedName)) return null;
+        var matches = tools.stream().filter(tool -> "BUSINESS_METHOD".equals(tool.get("assetType"))
+                && projectCode.equals(tool.get("projectCode"))
+                && qualifiedName.equals(tool.get("qualifiedName"))).toList();
+        return matches.size() == 1 ? matches.get(0) : null;
     }
 
-    private static String tailAfterColon(String value) {
-        if (!StringUtils.hasText(value)) return "";
-        int idx = value.lastIndexOf(':');
-        return idx >= 0 ? value.substring(idx + 1) : value;
-    }
-
-    private LiveProjectFacts loadLiveProjectFacts(ProjectMeta project, Set<String> businessMethodNames) {
+    private LiveProjectFacts loadLiveProjectFacts(ProjectMeta project,
+                                                  Set<String> businessMethodNames,
+                                                  boolean includePages) {
         Map<String, Map<String, Object>> bmStates = new LinkedHashMap<>();
         if (!businessMethodNames.isEmpty()) {
             try {
@@ -995,40 +1063,157 @@ public class ProjectRetrofitRecordService {
             projectTools = List.of();
         }
 
-        Map<String, List<Map<String, Object>>> mcpBySourceRef = loadPublishedMcpIndex();
-        return new LiveProjectFacts(bmStates, projectTools, mcpBySourceRef);
+        Map<PublishedSource, List<Map<String, Object>>> mcpBySourceRef = loadPublishedMcpIndex();
+        List<ProjectRetrofitPageTruthPort.PageTruth> activePages = List.of();
+        if (includePages && pageTruthPort != null) {
+            try {
+                List<ProjectRetrofitPageTruthPort.PageTruth> pages = pageTruthPort.listActivePages(project.projectCode());
+                if (pages != null) {
+                    activePages = pages;
+                }
+            } catch (RuntimeException ignored) {
+                activePages = List.of();
+            }
+        }
+        return new LiveProjectFacts(bmStates, projectTools, mcpBySourceRef, activePages);
     }
 
-    private Map<String, List<Map<String, Object>>> loadPublishedMcpIndex() {
-        if (mcpPublicationRepository == null) {
-            return Map.of();
-        }
+    private Map<PublishedSource, List<Map<String, Object>>> loadPublishedMcpIndex() {
+        if (mcpPublicationRepository == null) return Map.of();
+        Map<PublishedSource, List<Map<String, Object>>> index = new LinkedHashMap<>();
         try {
-            McpPublicationRepository.Page page = mcpPublicationRepository.findPage(null, "PUBLISHED", 200, 0);
-            if (page == null || page.items().isEmpty()) {
-                return Map.of();
-            }
-            Map<String, List<Map<String, Object>>> index = new LinkedHashMap<>();
-            for (McpPublication pub : page.items()) {
-                if (pub.id() == null || pub.currentRevisionId() == null) continue;
-                McpPublicationRevision revision = mcpPublicationRepository
-                        .findRevision(pub.id(), pub.currentRevisionId())
-                        .orElse(null);
-                if (revision == null) continue;
-                Map<String, Object> ref = Map.of("id", pub.id(), "name", pub.name());
-                for (McpToolProjection tool : revision.tools()) {
-                    if (tool.sourceKind() == McpPublicationItemKind.CAPABILITY && StringUtils.hasText(tool.sourceRef())) {
-                        index.computeIfAbsent(tool.sourceRef(), ignored -> new ArrayList<>()).add(ref);
-                        if (!tool.sourceRef().equals(tool.name())) {
-                            index.computeIfAbsent(tool.name(), ignored -> new ArrayList<>()).add(ref);
-                        }
+            int offset = 0;
+            while (true) {
+                var page = mcpPublicationRepository.findPage(null, "PUBLISHED", 200, offset);
+                if (page == null || page.items().isEmpty()) break;
+                var revisions = new LinkedHashMap<Long, McpPublicationRevision>();
+                mcpPublicationRepository.currentRevisions(page.items().stream()
+                        .filter(pub -> pub.id() != null && pub.currentRevisionId() != null)
+                        .map(McpPublication::id).toList()).forEach(rev -> revisions.put(rev.publicationId(), rev));
+                for (McpPublication pub : page.items()) {
+                    McpPublicationRevision revision = revisions.get(pub.id());
+                    if (revision == null || pub.currentRevisionId() == null || !pub.currentRevisionId().equals(revision.id())) continue;
+                    Map<String, Object> ref = Map.of("id", pub.id(), "name", pub.name());
+                    for (McpToolProjection tool : revision.tools()) {
+                        if (!tool.hasTrustedRiskContract() || !StringUtils.hasText(tool.sourceRef())
+                                || tool.capabilityContractHash() == null
+                                || (tool.sourceKind() != McpPublicationItemKind.CAPABILITY
+                                && tool.sourceKind() != McpPublicationItemKind.HTTP_API)) continue;
+                        var key = new PublishedSource(tool.sourceKind(), tool.sourceRef(),
+                                tool.capabilityContractHash(), tool.minimumRiskLevel());
+                        var matches = index.computeIfAbsent(key, ignored -> new ArrayList<>());
+                        if (!matches.contains(ref)) matches.add(ref);
                     }
                 }
+                offset += page.items().size();
+                if (offset >= page.total()) break;
             }
             return index;
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException unavailable) {
             return Map.of();
         }
+    }
+
+    private boolean hasPageRelatedAssets(Collection<ProjectRetrofitRecordEntity> records) {
+        for (ProjectRetrofitRecordEntity row : records) {
+            JsonNode detail = parseDetail(row.getDetailJson());
+            for (JsonNode asset : detail.path("relatedAssets")) {
+                String kind = text(asset.get("kind"));
+                if ("EMBED_PAGE".equalsIgnoreCase(kind)
+                        || "PAGE_ACTION".equalsIgnoreCase(kind)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private LivePageAssetResolution resolvePageAssetTruth(
+            List<ProjectRetrofitPageTruthPort.PageTruth> pages,
+            String kind,
+            String key) {
+        if (!StringUtils.hasText(key) || pages == null || pages.isEmpty()) {
+            return LivePageAssetResolution.notSynced();
+        }
+        String trimmed = key.trim();
+        if ("EMBED_PAGE".equals(kind)) {
+            ProjectRetrofitPageTruthPort.PageTruth matched = null;
+            for (ProjectRetrofitPageTruthPort.PageTruth page : pages) {
+                if (trimmed.equals(page.pageKey()) || (StringUtils.hasText(page.routePattern()) && trimmed.equals(page.routePattern()))) {
+                    matched = page;
+                    break;
+                }
+            }
+            if (matched == null) {
+                return LivePageAssetResolution.notSynced();
+            }
+            List<ProjectRetrofitPageTruthPort.ActionTruth> activeActions = matched.actions() == null ? List.of()
+                    : matched.actions().stream().filter(a -> "ACTIVE".equalsIgnoreCase(a.status())).toList();
+            if (activeActions.isEmpty()) {
+                return new LivePageAssetResolution("DISCOVERED", matched.title(), matched.pageId(),
+                        matched.pageKey(), null, null, null);
+            }
+            boolean anyUnapproved = activeActions.stream().anyMatch(a -> !"APPROVED".equalsIgnoreCase(a.reviewStatus()));
+            if (anyUnapproved) {
+                return new LivePageAssetResolution("PENDING_REVIEW", matched.title(), matched.pageId(),
+                        matched.pageKey(), null, "PENDING", null);
+            }
+            boolean allVerified = activeActions.stream().allMatch(a -> "SUCCESS".equalsIgnoreCase(a.verificationState()));
+            return new LivePageAssetResolution(allVerified ? "VERIFIED" : "APPROVED", matched.title(),
+                    matched.pageId(), matched.pageKey(), null, "APPROVED", allVerified ? "SUCCESS" : null);
+        }
+
+        // PAGE_ACTION: support "pageKey:actionKey", "pageKey#actionKey", "pageKey/actionKey", or unique bare "actionKey".
+        String candidatePageKey = null;
+        String candidateActionKey = trimmed;
+        int sep = trimmed.indexOf(':');
+        if (sep < 0) sep = trimmed.indexOf('#');
+        if (sep < 0 && !trimmed.startsWith("/")) sep = trimmed.lastIndexOf('/');
+        if (sep > 0 && sep < trimmed.length() - 1) {
+            candidatePageKey = trimmed.substring(0, sep).trim();
+            candidateActionKey = trimmed.substring(sep + 1).trim();
+        }
+        ProjectRetrofitPageTruthPort.PageTruth matchedPage = null;
+        ProjectRetrofitPageTruthPort.ActionTruth matchedAction = null;
+        int bareMatches = 0;
+        for (ProjectRetrofitPageTruthPort.PageTruth page : pages) {
+            if (candidatePageKey != null
+                    && !candidatePageKey.equals(page.pageKey())
+                    && !(StringUtils.hasText(page.routePattern()) && candidatePageKey.equals(page.routePattern()))) {
+                continue;
+            }
+            if (page.actions() == null) continue;
+            for (ProjectRetrofitPageTruthPort.ActionTruth action : page.actions()) {
+                if (candidateActionKey.equals(action.actionKey())) {
+                    matchedPage = page;
+                    matchedAction = action;
+                    bareMatches++;
+                    if (candidatePageKey != null) break;
+                }
+            }
+            if (candidatePageKey != null && matchedAction != null) break;
+        }
+        if (matchedAction == null || (candidatePageKey == null && bareMatches > 1)) {
+            return LivePageAssetResolution.notSynced();
+        }
+        String state;
+        if (!"ACTIVE".equalsIgnoreCase(matchedAction.status())) {
+            state = "DISABLED";
+        } else if (!"APPROVED".equalsIgnoreCase(matchedAction.reviewStatus())) {
+            state = "PENDING_REVIEW";
+        } else if ("SUCCESS".equalsIgnoreCase(matchedAction.verificationState())) {
+            state = "VERIFIED";
+        } else {
+            state = "APPROVED";
+        }
+        return new LivePageAssetResolution(
+                state,
+                matchedAction.title(),
+                matchedPage.pageId(),
+                matchedPage.pageKey(),
+                matchedAction.actionKey(),
+                matchedAction.reviewStatus(),
+                matchedAction.verificationState());
     }
 
     private Set<String> collectBusinessMethodNames(Collection<ProjectRetrofitRecordEntity> records) {
@@ -1057,18 +1242,17 @@ public class ProjectRetrofitRecordService {
         } catch (FeignException.NotFound notFound) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }
-        Object idObj = raw == null ? null : raw.getOrDefault("projectId", raw.get("id"));
-        if (!(idObj instanceof Number projectId)) {
+        Long projectId = CapabilityProjectOnboardingClient.summaryProjectId(raw);
+        if (projectId == null || !trimmed.equals(raw.get("projectCode"))) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到项目：" + trimmed);
         }
         String name = firstNonBlank(raw.get("name"), trimmed);
-        String sourceType = firstNonBlank(raw.get("sourceType"), raw.get("accessMode"), "");
         String regStatus = firstNonBlank(raw.get("sdkRegistrationStatus"), "");
         String sdkLanguage = firstNonBlank(raw.get("sdkLanguage"), "");
 
         Map<String, Object> readiness = Map.of();
         try {
-            Map<String, Object> fetched = capabilityClient.getReadinessFacts(projectId.longValue());
+            Map<String, Object> fetched = capabilityClient.getReadinessFacts(projectId);
             if (fetched != null) readiness = fetched;
         } catch (RuntimeException ignored) {
         }
@@ -1080,11 +1264,9 @@ public class ProjectRetrofitRecordService {
         String lastHeartbeat = readiness.get("lastHeartbeatAt") == null ? null : String.valueOf(readiness.get("lastHeartbeatAt"));
         boolean sdkBacked = online
                 || StringUtils.hasText(sdkLanguage)
-                || StringUtils.hasText(regStatus)
-                || sourceType.toUpperCase(Locale.ROOT).contains("SDK")
-                || Boolean.TRUE.equals(raw.get("sdkBacked"));
+                || StringUtils.hasText(regStatus);
 
-        return new ProjectMeta(projectId.longValue(), trimmed, name, sdkBacked,
+        return new ProjectMeta(projectId, trimmed, name, sdkBacked,
                 StringUtils.hasText(sdkLanguage) ? sdkLanguage : null, online, lastHeartbeat);
     }
 
@@ -1175,7 +1357,7 @@ public class ProjectRetrofitRecordService {
         String msg = error.getMessage() == null ? "" : error.getMessage();
         if (msg.contains("control_project_retrofit_record") && (msg.contains("doesn't exist") || msg.contains("no such table"))) {
             return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "数据库尚未创建 control_project_retrofit_record 表，请先执行 sql/upgrade-20261208-project-retrofit-record.sql");
+                    "数据库尚未创建 control_project_retrofit_record 表，请按 sql/README.md 核对数据库版本和升级计划");
         }
         throw error;
     }
@@ -1232,7 +1414,21 @@ public class ProjectRetrofitRecordService {
     private record LiveProjectFacts(
             Map<String, Map<String, Object>> businessMethodStates,
             List<Map<String, Object>> projectTools,
-            Map<String, List<Map<String, Object>>> mcpBySourceRef) {
+            Map<PublishedSource, List<Map<String, Object>>> mcpBySourceRef,
+            List<ProjectRetrofitPageTruthPort.PageTruth> activePages) {
+    }
+
+    private record LivePageAssetResolution(
+            String state,
+            String actualTitle,
+            Long pageId,
+            String pageKey,
+            String actionKey,
+            String reviewStatus,
+            String verificationState) {
+        static LivePageAssetResolution notSynced() {
+            return new LivePageAssetResolution("NOT_SYNCED", null, null, null, null, null, null);
+        }
     }
 
     private record LiveCapResolution(

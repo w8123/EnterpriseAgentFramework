@@ -91,7 +91,7 @@ public class RegistryEnrollmentService {
             throw new IllegalArgumentException("不支持的 SDK 技术栈");
         }
         project.setSdkLanguage(language);
-        project.setEnvironment(textOrDefault(request.environment(), "default", 32, "环境"));
+        project.setEnvironment(ScanProjectEntity.normalizeEnvironment(textOrDefault(request.environment(), "default", 32, "环境")));
         project.setOwner(textOrDefault(request.owner(), null, 128, "负责人"));
         project.setProjectBackground(ProjectBackground.normalize(request.projectBackground()));
         String visibility = textOrDefault(request.visibility(), "PRIVATE", 24, "可见性").toUpperCase(Locale.ROOT);
@@ -102,9 +102,12 @@ public class RegistryEnrollmentService {
         project.setBaseUrl(textOrDefault(request.baseUrl(), "", 256, "业务系统后端地址"));
         project.setContextPath(textOrDefault(request.contextPath(), "", 128, "公共路径前缀"));
         project.setStatus("created");
-        project.setToolCount(0);
         try {
             scanProjectMapper.insert(project);
+            // The unique project code lock is held here. A concurrent retirement must be visible.
+            if (scanProjectMapper.retiredId(project.getProjectCode()).isPresent()) {
+                throw new IllegalArgumentException("此业务系统编码已经停用，请使用新编码");
+            }
         } catch (DuplicateKeyException conflict) {
             throw new EnrollmentConflictException("项目名称或编码已存在，请刷新项目列表后重试");
         }
@@ -137,17 +140,6 @@ public class RegistryEnrollmentService {
     }
 
     /**
-     * Rejects invalid or bound tokens before inserting a project for a legacy token.
-     * The caller reserves the project row first, then locks and checks the token again.
-     */
-    public void checkLegacyToken(String rawToken, String projectCode) {
-        RegistryEnrollmentTokenEntity entity = enrollmentTokenMapper.selectOne(
-                Wrappers.<RegistryEnrollmentTokenEntity>lambdaQuery()
-                        .eq(RegistryEnrollmentTokenEntity::getTokenDigest, sha256(rawToken.trim())));
-        validateToken(entity, projectCode, null);
-    }
-
-    /**
      * Validates then consumes a token in the caller transaction. The database
      * row lock prevents concurrent use from issuing two credentials.
      */
@@ -177,12 +169,12 @@ public class RegistryEnrollmentService {
             throw new IllegalArgumentException("registry enrollment token has expired");
         }
         if (!projectCode.equals(entity.getProjectCode())
-                || (entity.getProjectId() != null && !entity.getProjectId().equals(projectId))) {
+                || projectId == null || !projectId.equals(entity.getProjectId())) {
             throw new IllegalArgumentException("registry enrollment token is not valid for this projectCode");
         }
     }
 
-    public RegistryCredential issueCredential(Long projectId, String projectCode) {
+    public RegistryCredential issueCredential(String projectCode) {
         if (!StringUtils.hasText(projectCode)) {
             throw new IllegalArgumentException("projectCode is required before issuing a registry credential");
         }
@@ -221,11 +213,6 @@ public class RegistryEnrollmentService {
     public record EnrollmentProject(String projectCode, String name, String environment, String owner,
                                     String visibility, String baseUrl, String contextPath, String sdkLanguage,
                                     Boolean createOnly, Long projectId, String projectBackground) {
-        public EnrollmentProject(String projectCode, String name, String environment, String owner, String visibility,
-                                 String baseUrl, String contextPath, String sdkLanguage, Boolean createOnly, Long projectId) {
-            this(projectCode, name, environment, owner, visibility, baseUrl, contextPath, sdkLanguage,
-                    createOnly, projectId, null);
-        }
     }
 
     public static final class EnrollmentConflictException extends IllegalArgumentException {

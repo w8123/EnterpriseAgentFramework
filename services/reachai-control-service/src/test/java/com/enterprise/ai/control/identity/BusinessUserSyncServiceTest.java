@@ -35,7 +35,7 @@ class BusinessUserSyncServiceTest {
 
     @Test
     void refusesUnsupportedPartitionsBeforeReadingOrCreatingAnyAccount() {
-        var request = new AttestedBusinessUser("legacy", "erp", "1", null, "name", List.of());
+        var request = new AttestedBusinessUser("legacy", "erp", "1", "name", List.of());
         assertThrows(IllegalArgumentException.class, () -> service.sync(request));
         assertThrows(IllegalArgumentException.class, () -> service.syncKeepingRoles(request));
         assertTrue(service.activeAccount("legacy", 7L, "erp").isEmpty());
@@ -133,7 +133,7 @@ class BusinessUserSyncServiceTest {
         when(roles.selectList(any())).thenReturn(List.of(existing));
 
         assertEquals(List.of("reader"), service.sync(
-                new AttestedBusinessUser("default", "erp", "Alice", null, "Alice", List.of("reader"))).roles());
+                new AttestedBusinessUser("default", "erp", "Alice", "Alice", List.of("reader"))).roles());
 
         verify(roles, times(1)).selectList(any());
         verify(roles, never()).deleteById(any(Long.class));
@@ -155,7 +155,7 @@ class BusinessUserSyncServiceTest {
         manual.setId(13L); manual.setSource("MANUAL");
         when(roles.selectList(any())).thenReturn(List.of(obsolete, manual));
 
-        service.sync(new AttestedBusinessUser("default", "erp", "Alice", null, "Alice", List.of("manual", "new")));
+        service.sync(new AttestedBusinessUser("default", "erp", "Alice", "Alice", List.of("manual", "new")));
 
         verify(roles).deleteById(12L);
         verify(roles, never()).deleteById(13L);
@@ -173,7 +173,7 @@ class BusinessUserSyncServiceTest {
         doThrow(new org.springframework.dao.DuplicateKeyException("conflicting role"))
                 .when(roles).insert(any(ExternalUserRoleBindingEntity.class));
         assertThrows(org.springframework.dao.DuplicateKeyException.class, () ->
-                service.sync(new AttestedBusinessUser("default", "erp", "Alice", null, "Alice", List.of("reader"))));
+                service.sync(new AttestedBusinessUser("default", "erp", "Alice", "Alice", List.of("reader"))));
         ArgumentCaptor<ExternalUserRoleBindingEntity> inserted = ArgumentCaptor.forClass(ExternalUserRoleBindingEntity.class);
         verify(roles).insert(inserted.capture());
         assertEquals(7L, inserted.getValue().getBusinessUserId());
@@ -187,7 +187,7 @@ class BusinessUserSyncServiceTest {
             return 1;
         }).when(users).insert(any(BusinessUserEntity.class));
 
-        var synced = service.sync(new AttestedBusinessUser("Default", "yudao-erp", "1", null, "张三",
+        var synced = service.sync(new AttestedBusinessUser("Default", "yudao-erp", "1", "张三",
                 List.of("erp_user", " erp_user ", "")));
 
         assertEquals(7L, synced.businessUserId());
@@ -206,16 +206,16 @@ class BusinessUserSyncServiceTest {
     }
 
     @Test
-    void externalIdEchoedAsGlobalIdStaysScopedToItsSystem() {
-        var synced = service.sync(new AttestedBusinessUser("default", "yudao-erp", "1", "1", "张三", List.of()));
+    void externalIdIsNotTheGeneratedLocalUserId() {
+        var synced = service.sync(new AttestedBusinessUser("default", "yudao-erp", "1", "张三", List.of()));
 
         assertTrue(synced.globalUserId().matches("local:[0-9a-f-]{36}"));
     }
 
     @Test
-    void aClaimedGlobalIdDoesNotAutomaticallyLinkDifferentBusinessSystems() {
-        var first = service.sync(new AttestedBusinessUser("default", "erp-a", "42", "claimed-global", "A", List.of()));
-        var second = service.sync(new AttestedBusinessUser("default", "erp-b", "42", "claimed-global", "B", List.of()));
+    void matchingExternalIdsDoNotLinkDifferentBusinessSystems() {
+        var first = service.sync(new AttestedBusinessUser("default", "erp-a", "42", "A", List.of()));
+        var second = service.sync(new AttestedBusinessUser("default", "erp-b", "42", "B", List.of()));
         assertNotEquals(first.globalUserId(), second.globalUserId());
         assertTrue(first.globalUserId().startsWith("local:"));
         assertTrue(second.globalUserId().startsWith("local:"));
@@ -231,7 +231,7 @@ class BusinessUserSyncServiceTest {
         when(bindings.selectOne(any())).thenReturn(existing);
         var wrong = new BusinessUserEntity(); wrong.setId(7L); wrong.setTenantId("tenant-b"); wrong.setStatus("ACTIVE");
         when(users.selectById(7L)).thenReturn(wrong).thenReturn(null);
-        var attested = new AttestedBusinessUser("default", "erp", "1", null, "name", List.of());
+        var attested = new AttestedBusinessUser("default", "erp", "1", "name", List.of());
         assertThrows(IllegalStateException.class, () -> service.sync(attested));
         assertThrows(IllegalStateException.class, () -> service.sync(attested));
         verify(users, never()).insert(any(BusinessUserEntity.class));
@@ -255,7 +255,7 @@ class BusinessUserSyncServiceTest {
         when(users.selectById(7L)).thenReturn(disabled);
 
         assertThrows(BusinessUserDisabledException.class, () -> service.sync(
-                new AttestedBusinessUser("default", "yudao-erp", "1", null, "张三", List.of())));
+                new AttestedBusinessUser("default", "yudao-erp", "1", "张三", List.of())));
         verify(users, never()).updateById(any(BusinessUserEntity.class));
         verify(bindings, never()).updateById(any(ExternalUserBindingEntity.class));
     }
@@ -267,7 +267,7 @@ class BusinessUserSyncServiceTest {
         binding.setBusinessUserId(7L); binding.setStatus("ACTIVE");
         when(bindings.selectOne(any())).thenReturn(binding);
         assertThrows(IllegalStateException.class, () -> service.sync(
-                new AttestedBusinessUser("default", "erp", "alice", null, "name", List.of())));
+                new AttestedBusinessUser("default", "erp", "alice", "name", List.of())));
         verify(users, never()).selectById(any());
         verify(bindings, never()).updateById(any(ExternalUserBindingEntity.class));
     }

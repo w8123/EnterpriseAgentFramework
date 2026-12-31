@@ -31,9 +31,6 @@
         placeholder="选择项目以继续"
       />
     </div>
-    <LiquidGlassButton v-else-if="showSelectProject" type="primary" @click="emit('select-project')">
-      {{ selectLabel }}
-    </LiquidGlassButton>
     <LiquidGlassButton v-if="canRetry" type="primary" :loading="retrying" @click="emit('retry')">
       {{ retryLabel }}
     </LiquidGlassButton>
@@ -59,24 +56,19 @@ const props = withDefaults(defineProps<{
   allowAll?: boolean
   quickPick?: boolean
   quickPickLimit?: number
-  showSelectProject?: boolean
   canRetry?: boolean
   retrying?: boolean
-  selectLabel?: string
   retryLabel?: string
 }>(), {
   allowAll: true,
   quickPick: false,
   quickPickLimit: 6,
-  showSelectProject: false,
   canRetry: false,
   retrying: false,
-  selectLabel: '选择项目',
   retryLabel: '重试',
 })
 
 const emit = defineEmits<{
-  (event: 'select-project'): void
   (event: 'retry'): void
 }>()
 

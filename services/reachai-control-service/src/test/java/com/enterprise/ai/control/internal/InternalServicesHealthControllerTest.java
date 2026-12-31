@@ -226,7 +226,6 @@ class InternalServicesHealthControllerTest {
         assertEquals(InternalHealthFeignConfig.CONNECT_TIMEOUT_MS, options.connectTimeoutMillis());
         assertEquals(InternalHealthFeignConfig.READ_TIMEOUT_MS, options.readTimeoutMillis());
         assertTrue(options.readTimeoutMillis() < 5_000);
-        assertTrue(options.readTimeoutMillis() < 135_000);
     }
 
     private InternalServicesHealthController controller(Map<String, Object> runtime,

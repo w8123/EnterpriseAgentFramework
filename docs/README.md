@@ -36,7 +36,7 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 6. [运行中心：查每一次运行](manager/run-center.md)
 7. [把好的做法沉淀成 Skill](manager/skills.md)
 8. [让 AI 按计划自动办事](manager/automations.md)
-9. [流程进化：把高频路径固化成流程](manager/evolution.md)
+9. [流程改进](manager/evolution.md)
 
 ## 我是平台管理员
 
@@ -70,6 +70,7 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 16. [开发者常见问题](developer/troubleshooting.md)
 17. [嵌入文档工作台](developer/embed-documents.md)
 18. [开发、安装与迁移插件](developer/plugins.md)
+19. [用业务数据索引找记录](developer/business-data-index.md)
 
 ## 深入原理
 
@@ -90,7 +91,7 @@ ReachAI 让员工在业务系统的助手或自己的 AI 工具里查数据、�
 | 业务系统接入与页面桥 | [系统接入](integration.md) |
 | 业务能力与 Workflow | [业务能力与 Workflow](workflow.md) |
 | Agent、记忆和标准 Skill | [Agent](agent.md) |
-| 知识、业务索引和模型 | [数据与模型](data.md) |
+| 知识、业务数据索引和模型 | [数据与模型](data.md) |
 | 登录、业务身份、权限和安全 | [身份与安全](security.md) |
 | MCP、员工 AI 工具与 A2A | [开放协议](protocols.md) |
 | 用外部编码工具改造系统 | [AI Coding](ai-coding.md) |

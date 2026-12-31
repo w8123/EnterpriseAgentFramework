@@ -29,6 +29,7 @@ test('claims, streams events, uploads the five-file evidence bundle, and complet
     const result = await runRemoteWorker(config, {
       createRuntimeClient: () => runtime,
       executeJob: async (job, options) => {
+        assert.equal(job.approvalWaitBudgetMs, 0);
         await options.eventSink.emit(event());
         await writeSuccessfulEvidence(job.outputDirectory);
         return successfulResult();
@@ -44,6 +45,107 @@ test('claims, streams events, uploads the five-file evidence bundle, and complet
     assert.equal(runtime.completion?.outcome, 'SUCCEEDED');
     assert.equal(runtime.completion?.artifacts.length, 5);
     assert.ok(runtime.heartbeats >= 1);
+  });
+});
+
+test('a nonterminal response cannot confirm successful evidence', async () => {
+  await withRemoteWorkspace(async (config) => {
+    const runtime = new FakeRuntime();
+    runtime.complete = async () => mutation('FINALIZING', false);
+    await assert.rejects(runRemoteWorker(config, {
+      createRuntimeClient: () => runtime,
+      executeJob: async (job) => {
+        await writeSuccessfulEvidence(job.outputDirectory);
+        return successfulResult();
+      },
+    }), /did not independently finalize/);
+    assert.equal(runtime.uploadedTypes.length, 5);
+  });
+});
+
+test('rejects missing, invalid or mismatched claim limits and providers before execution', async () => {
+  await withRemoteWorkspace(async (config) => {
+    const good = await new FakeRuntime().claim();
+    for (const overrides of [
+      { executorProvider: 'OPENCODE' }, { executorProvider: undefined },
+      { maxWallTimeMs: undefined }, { maxWallTimeMs: 59_999 }, { maxWallTimeMs: 14_400_001 },
+      { approvalTimeoutMs: undefined }, { approvalTimeoutMs: 29_999 }, { approvalTimeoutMs: 1_800_001 },
+      { approvalWaitBudgetMs: undefined }, { approvalWaitBudgetMs: null }, { approvalWaitBudgetMs: -1 },
+      { approvalWaitBudgetMs: 0.5 }, { approvalWaitBudgetMs: 7_200_001 }, { approvalWaitBudgetMs: '0' },
+    ]) {
+      const runtime = new FakeRuntime();
+      runtime.claim = async () => JSON.parse(JSON.stringify({ ...good, ...overrides }));
+      await assert.rejects(runRemoteWorker(config, {
+        createRuntimeClient: () => runtime,
+        executeJob: async () => assert.fail('invalid claim reached execution'),
+      }), /invalid Managed Executor claim/);
+    }
+  });
+});
+
+test('forwards the claim budget and uses only acknowledged approval events for the active execution', async () => {
+  await withRemoteWorkspace(async (config) => {
+    const runtime = new FakeRuntime();
+    const claim = runtime.claim.bind(runtime);
+    runtime.claim = async () => ({ ...await claim(), approvalWaitBudgetMs: 7_200_000 });
+    const receipt = { ...mutation('WAITING_APPROVAL', false), approvalRemainingMs: 334 };
+    runtime.appendEvents = async () => receipt;
+    await runRemoteWorker(config, {
+      createRuntimeClient: () => runtime,
+      executeJob: async (job, options) => {
+        assert.equal(job.approvalWaitBudgetMs, 7_200_000);
+        assert.equal(job.approvalTimeoutMs, 30_000);
+        const requested = { ...event(), type: 'APPROVAL_REQUESTED' as const };
+        const resolved = { ...event(), type: 'APPROVAL_RESOLVED' as const };
+        assert.deepEqual(await options.eventSink.emit(requested), { approvalRemainingMs: 334 });
+        runtime.appendEvents = async () => ({ ...receipt, approvalRemainingMs: 0 });
+        assert.deepEqual(await options.eventSink.emit(requested), { approvalRemainingMs: 0 });
+        runtime.appendEvents = async () => mutation('WAITING_APPROVAL', false);
+        await assert.rejects(options.eventSink.emit(requested), /approval deadline/);
+        for (const approvalRemainingMs of [null, -1, 1.5]) {
+          runtime.appendEvents = async () => ({ ...receipt, approvalRemainingMs });
+          await assert.rejects(options.eventSink.emit(requested), /approval deadline/);
+        }
+        await assert.rejects(options.eventSink.emit(resolved), /did not acknowledge/);
+        for (const invalid of [{ lastEventSequence: 0 }, { executionId: 'wrong' }, { leaseExpiresAt: null }]) {
+          runtime.appendEvents = async () => ({ ...receipt, ...invalid });
+          await assert.rejects(options.eventSink.emit(requested), /did not acknowledge/);
+        }
+        runtime.appendEvents = async () => mutation('RUNNING', false);
+        await options.eventSink.emit(resolved);
+        runtime.appendEvents = async () => mutation('CANCELLING', true);
+        await assert.rejects(options.eventSink.emit(resolved), /cancellation/);
+        assert.equal(options.signal.aborted, true);
+        return cancelledResult();
+      },
+    });
+  });
+});
+
+test('keeps heartbeats running during approval and aborts when Runtime no longer grants the lease', async () => {
+  await withRemoteWorkspace(async (config) => {
+    const runtime = new FakeRuntime();
+    runtime.heartbeat = async () => {
+      runtime.heartbeats++;
+      const heartbeat = mutation('WAITING_APPROVAL', false);
+      if (runtime.heartbeats > 1) heartbeat.leaseExpiresAt = null;
+      return heartbeat;
+    };
+    const result = await runRemoteWorker({ ...config, monitorIntervalMs: 1_000 }, {
+      createRuntimeClient: () => runtime,
+      executeJob: async (_job, options) => {
+        const decision = await options.approvalBroker.decide({
+          id: 'approval-1', method: 'item/commandExecution/requestApproval',
+        }, options.signal);
+        assert.equal(options.signal.aborted, true);
+        assert.match(String(options.signal.reason), /lease lost/);
+        assert.equal(decision, 'cancel');
+        return cancelledResult();
+      },
+    });
+    assert.equal(result.status, 'CANCELLED');
+    assert.equal(runtime.heartbeats, 2);
+    assert.deepEqual(runtime.uploadedTypes, []);
   });
 });
 
@@ -100,6 +202,7 @@ test('loads the execution token from a file and rejects state paths inside the w
     await writeFile(tokenFile, `${'t'.repeat(48)}\n`, { mode: 0o600 });
     const environment = {
       REACHAI_RUNTIME_BASE_URL: 'https://runtime.internal',
+      REACHAI_MANAGED_EXECUTOR_PROVIDER: 'CODEX',
       REACHAI_MANAGED_EXECUTION_ID: executionId,
       REACHAI_MANAGED_WORKER_ID: 'worker-1',
       REACHAI_MANAGED_WORKER_TOKEN_FILE: tokenFile,
@@ -107,7 +210,10 @@ test('loads the execution token from a file and rejects state paths inside the w
       REACHAI_MANAGED_STATE_DIRECTORY: path.join(root, 'state'),
       REACHAI_MANAGED_OUTPUT_DIRECTORY: path.join(root, 'output'),
     };
+    const { REACHAI_MANAGED_EXECUTOR_PROVIDER: provider, ...withoutProvider } = environment;
+    await assert.rejects(loadRemoteWorkerConfig(withoutProvider), /EXECUTOR_PROVIDER/);
     const loaded = await loadRemoteWorkerConfig(environment);
+    assert.equal(loaded.expectedProvider, provider);
     assert.equal(loaded.workerToken, 't'.repeat(48));
 
     await assert.rejects(
@@ -130,6 +236,7 @@ test('loads broker mode without reading or exposing a worker token file', async 
     await mkdir(workspace);
     const loaded = await loadRemoteWorkerConfig({
       REACHAI_RUNTIME_BASE_URL: 'https://runtime.internal',
+      REACHAI_MANAGED_EXECUTOR_PROVIDER: 'CODEX',
       REACHAI_MANAGED_EXECUTION_ID: executionId,
       REACHAI_MANAGED_WORKER_ID: 'worker-1',
       REACHAI_MANAGED_RUNTIME_BROKER_SOCKET: socketPath,
@@ -202,6 +309,7 @@ class FakeRuntime implements RemoteRuntimePort {
       acceptanceProfile: 'PROJECT_DEFAULT',
       maxWallTimeMs: 60_000,
       approvalTimeoutMs: 30_000,
+      approvalWaitBudgetMs: 0,
       leaseExpiresAt: '2026-08-24T12:00:00.000Z',
     };
   }
@@ -240,7 +348,7 @@ class FakeRuntime implements RemoteRuntimePort {
 
   async complete(
     outcome: 'SUCCEEDED' | 'FAILED' | 'CANCELLED',
-    options: { errorCode?: string; errorMessage?: string; artifacts?: RuntimeArtifactDescriptorV1[] } = {},
+    options: { errorCode?: string; artifacts?: RuntimeArtifactDescriptorV1[] } = {},
   ): Promise<RuntimeWorkerMutationV1> {
     this.completion = { outcome, artifacts: options.artifacts || [] };
     return mutation(outcome, false);
@@ -254,6 +362,7 @@ async function withRemoteWorkspace(run: (config: RemoteWorkerConfig) => Promise<
     await mkdir(workspaceRoot);
     await run({
       runtimeBaseUrl: 'https://runtime.internal',
+      expectedProvider: 'CODEX',
       executionId,
       workerId: 'worker-1',
       workerToken: 'token-0123456789-abcdefghijklmnopqrstuvwxyz',

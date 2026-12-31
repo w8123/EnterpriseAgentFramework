@@ -1,8 +1,9 @@
 import { mount } from '@vue/test-utils'
-import { h, nextTick } from 'vue'
+import { h, nextTick, reactive } from 'vue'
 import ElementPlus, { ElForm } from 'element-plus'
 import { afterEach, describe, expect, it } from 'vitest'
 import StudioVariableEditor from './StudioVariableEditor.vue'
+import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import type { StudioVariableOption } from '@/types/studio'
 
 const wrappers: Array<ReturnType<typeof mount>> = []
@@ -37,15 +38,19 @@ function mountEditor(props: Record<string, unknown> = {}, formDisabled = false) 
 
 describe('StudioVariableEditor', () => {
   it('opens autocomplete on / trigger and inserts selected variable with keyboard Enter', async () => {
-    const onUpdate = (val: string) => emitted.push(val)
+    const onUpdate = (val: string) => {
+      emitted.push(val)
+      props.modelValue = val
+    }
     const onInserted = (path: string) => inserted.push(path)
     const emitted: string[] = []
     const inserted: string[] = []
-    const wrapper = mountEditor({
+    const props = reactive({
       modelValue: '请处理 ',
       'onUpdate:modelValue': onUpdate,
       onVariableInserted: onInserted,
     })
+    const wrapper = mountEditor(props)
 
     const textarea = wrapper.get('textarea')
     ;(textarea.element as HTMLTextAreaElement).value = '请处理 /que'
@@ -57,11 +62,18 @@ describe('StudioVariableEditor', () => {
     expect(wrapper.find('.sve-ac-item').text()).toContain('params.question')
     expect(wrapper.find('.sve-type-badge').text()).toBe('String')
 
+    await textarea.trigger('compositionstart')
+    await textarea.trigger('keydown', { key: 'Enter' })
+    expect(inserted).toEqual([])
+    await textarea.trigger('compositionend')
+    await textarea.trigger('keydown', { key: 'Enter', isComposing: true })
+    expect(inserted).toEqual([])
     await textarea.trigger('keydown', { key: 'Enter' })
     await nextTick()
 
     expect(emitted[emitted.length - 1]).toBe('请处理 {{ params.question }}')
     expect(inserted).toEqual(['params.question'])
+    expect(wrapper.getComponent(StudioVariableEditor).emitted('input')).toBeUndefined()
     expect(wrapper.find('.sve-autocomplete').exists()).toBe(false)
   })
 
@@ -132,5 +144,17 @@ describe('StudioVariableEditor', () => {
     await nextTick()
     expect(wrapper.get('textarea').attributes('disabled')).toBeDefined()
     expect(wrapper.find('button[aria-label="快捷补全变量"]').exists()).toBe(false)
+  })
+
+  it.each([true, false])('guards template insertion with form disabled=%s', (disabled) => {
+    const wrapper = mount({
+      setup: () => () => h(ElForm, { disabled }, () =>
+        h(StudioVariableInsertButton, { variableOptions: SAMPLE_OPTIONS })),
+    }, { global: { plugins: [ElementPlus] } })
+    wrappers.push(wrapper)
+    const button = wrapper.getComponent(StudioVariableInsertButton)
+    const state = (button.vm as unknown as { $: { setupState: { pick: (path: string) => void } } }).$.setupState
+    state.pick('params.question')
+    expect(button.emitted('insert')).toEqual(disabled ? undefined : [['{{ params.question }}']])
   })
 })

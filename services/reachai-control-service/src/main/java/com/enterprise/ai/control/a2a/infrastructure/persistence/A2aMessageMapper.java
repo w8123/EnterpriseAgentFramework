@@ -49,14 +49,13 @@ public interface A2aMessageMapper extends BaseMapper<A2aMessageEntity> {
               AND principal_id = #{principalId}
               AND tenant_scope = #{tenantScope}
               AND task_ref_id = #{taskRefId}
-              AND role = #{role}
-            ORDER BY created_at DESC, id DESC
-            LIMIT 1
+              AND role = 'ROLE_USER'
+              AND id = #{messageRefId}
             """)
-    A2aMessageEntity findLatestForTask(
+    A2aMessageEntity findTaskInput(
             @Param("direction") String direction,
             @Param("principalId") long principalId,
             @Param("tenantScope") String tenantScope,
             @Param("taskRefId") long taskRefId,
-            @Param("role") String role);
+            @Param("messageRefId") long messageRefId);
 }

@@ -2,8 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { reactive, ref } from 'vue'
 import ElementPlus from 'element-plus'
-import type { CanvasEdge, CanvasNode } from '@/types/studio'
+import type { CanvasEdge, CanvasNode, CanvasNodeData } from '@/types/studio'
 import { createDefaultNodeData } from '@/utils/studio/defaultNode'
+import { canvasNodeToGraphNode } from '@/utils/studio/toGraphNode'
+import { graphConfigToNodeData } from '@/utils/studio/fromGraphNode'
+import StudioVariableSelect from './StudioVariableSelect.vue'
 import { upstreamNodeIds } from '@/utils/studioUpstream'
 import { useWorkflowStudioGraphAnalysis } from '@/views/workflow/composables/useWorkflowStudioGraphAnalysis'
 import SubWorkflowConfigPanel from './SubWorkflowConfigPanel.vue'
@@ -35,24 +38,83 @@ describe('Workflow five-batch frontend hardening', () => {
     vi.clearAllMocks()
   })
 
-  it('unwraps AxiosResponse.data in SubWorkflowConfigPanel and auto-fills target inputSchema', async () => {
+  it('preserves native sub-workflow values across edits, rename, schema fill, deletion, save and node switches', async () => {
+    workflowApi.listWorkflows.mockResolvedValue({ data: [] })
+    workflowApi.listWorkflowVersions.mockResolvedValue({ data: [{
+      id: 12, workflowId: 'wf-child', status: 'ACTIVE', version: '1',
+      graphSpecSnapshotJson: JSON.stringify({ inputSchema: { properties: { sku: {}, note: {} } } }),
+    }] })
+    const original = {
+      enabled: false, limit: 2, items: ['x', 2, null], options: { flags: [false], filters: { min: 3 } },
+      empty: null, expression: '{{ params.source }}', text: 'false', edit: 'old', remove: 'extra',
+    }
+    const node = reactive(makeNode('sub-a', 'subWorkflow'))
+    node.data.subWorkflowConfig = { workflowId: 'wf-child', versionId: 12, inputs: { ...original } }
+    const wrapper = mount(SubWorkflowConfigPanel, {
+      props: { nodeId: node.id, data: node.data }, global: { plugins: [ElementPlus] },
+    })
+    const rows = () => wrapper.findAll('.subflow-input-row')
+    const row = (key: string) => rows().find(item => (item.get('input').element as HTMLInputElement).value === key)!
+    const select = (key: string) => row(key).getComponent(StudioVariableSelect)
+    const current = () => node.data.subWorkflowConfig!.inputs
+    const saved = () => JSON.parse(JSON.stringify(canvasNodeToGraphNode(node, {}).config))
+    try {
+      await flushPromises()
+      expect(current()).toEqual(original)
+      select('edit').vm.$emit('update:modelValue', 'params.replaced')
+      await flushPromises()
+      expect(current()).toEqual({ ...original, edit: 'params.replaced' })
+      expect(select('items').props('modelValue')).toBe(JSON.stringify(original.items))
+      expect(select('options').props('modelValue')).toBe(JSON.stringify(original.options))
+      expect(select('empty').props('modelValue')).toBe('null')
+      await row('options').get('input').setValue('filters')
+      const { options, remove, ...kept } = original
+      const renamed = { ...kept, edit: 'params.replaced', filters: options }
+      expect(current()).toEqual({ ...renamed, remove })
+      await wrapper.findAll('button').find(b => b.text().includes('补齐子流程入参'))!.trigger('click')
+      const expected = { ...renamed, sku: 'params.sku', note: 'params.note' }
+      expect(current()).toEqual({ ...expected, remove })
+      await row('remove').get('button').trigger('click')
+      expect(saved().inputs).toEqual(expected)
+      const reopened: CanvasNodeData = graphConfigToNodeData('subWorkflow', '重开', saved(), {})
+      expect(reopened.subWorkflowConfig?.inputs).toEqual(expected)
+
+      await wrapper.findAll('button').find(b => b.text() === '添加参数')!.trigger('click')
+      expect(rows()).toHaveLength(Object.keys(expected).length + 1)
+      const other = reactive(makeNode('sub-b', 'subWorkflow'))
+      const strings = Object.fromEntries(Object.entries(expected).map(([key, value]) =>
+        [key, typeof value === 'string' ? value : JSON.stringify(value)]))
+      other.data.subWorkflowConfig = { workflowId: 'wf-child', versionId: 12, inputs: strings }
+      await wrapper.setProps({ data: other.data, nodeId: other.id })
+      expect(rows()).toHaveLength(Object.keys(strings).length)
+      select('edit').vm.$emit('update:modelValue', 'params.other')
+      expect(other.data.subWorkflowConfig.inputs).toEqual({ ...strings, edit: 'params.other' })
+      await wrapper.setProps({ data: node.data, nodeId: node.id })
+      select('edit').vm.$emit('update:modelValue', 'params.final')
+      expect(saved().inputs).toEqual({ ...expected, edit: 'params.final' })
+    } finally { wrapper.unmount() }
+  })
+
+  it('fills sub-workflow inputs only from the selected published version', async () => {
     workflowApi.listWorkflows.mockResolvedValue({
       data: [
         {
           id: 'wf-child',
           name: '库存查询子流程',
           keySlug: 'stock-check',
-          inputSchemaJson: JSON.stringify({
-            fields: [
-              { name: 'sku', type: 'string', required: true },
-              { name: 'warehouse', type: 'string', required: false },
-            ],
-          }),
+          inputSchemaJson: JSON.stringify({ properties: { draft: {} } }),
         },
       ],
     })
     workflowApi.listWorkflowVersions.mockResolvedValue({
-      data: [{ id: 12, version: 'v1.2.0', status: 'ACTIVE' }],
+      data: [
+        { id: 12, version: 'v1.2.0', status: 'ACTIVE',
+          graphSpecSnapshotJson: JSON.stringify({ inputSchema: { properties: { sku: {}, warehouse: {} } } }) },
+        { id: 11, version: 'v1.1.0', status: 'RETIRED',
+          snapshotJson: JSON.stringify({ inputSchemaJson: JSON.stringify({ properties: { order: {} } }) }) },
+        { id: 10, version: 'v1.0.0', status: 'RETIRED',
+          snapshotJson: JSON.stringify({ graphSpec: { inputSchema: { properties: { stale: {} } } } }) },
+      ],
     })
     const data = reactive(createDefaultNodeData('subWorkflow', '调子流程'))
     const wrapper = mount(SubWorkflowConfigPanel, {
@@ -77,6 +139,15 @@ describe('Workflow five-batch frontend hardening', () => {
     await fillBtn!.trigger('click')
     await flushPromises()
     expect(data.subWorkflowConfig?.inputs).toEqual({ sku: 'params.sku', warehouse: 'params.warehouse' })
+    data.subWorkflowConfig!.inputs = {}
+    data.subWorkflowConfig!.versionId = 11
+    await flushPromises()
+    await wrapper.findAll('button').find(b => b.text().includes('补齐子流程入参'))!.trigger('click')
+    expect(data.subWorkflowConfig?.inputs).toEqual({ order: 'params.order' })
+    data.subWorkflowConfig!.versionId = 10
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('draft')
+    expect(wrapper.findAll('button').find(b => b.text().includes('补齐子流程入参'))).toBeUndefined()
     wrapper.unmount()
   })
 

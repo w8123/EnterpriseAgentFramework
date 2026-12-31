@@ -1,0 +1,64 @@
+.report.liquid-glass-card {
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  --report-pad: clamp(16px, 2vw, 24px);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.toolbar, .heading, .module-name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.toolbar {
+  flex-wrap: wrap;
+  padding: 13px var(--report-pad);
+  .heading { margin-right: auto; color: var(--text-muted); font-size: 12px; }
+  h2 { margin: 0; color: var(--text-primary); font-size: 18px; font-weight: 750; letter-spacing: -.015em; }
+}
+.table-container { overflow-x: auto; }
+table {
+  width: 100%;
+  min-width: 650px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  padding: 9px 10px;
+  text-align: left;
+  border-top: 1px solid var(--border-divider);
+  overflow-wrap: anywhere;
+  &:first-child { width: 20%; padding-left: var(--report-pad); }
+  &:nth-child(n+3) { width: 10%; text-align: center; }
+  &:last-child { padding-right: var(--report-pad); }
+}
+thead th { background: var(--surface-glass-inset); font-weight: 650; padding-block: 7px; }
+.module-name {
+  min-width: 0;
+  color: var(--text-primary);
+  gap: 10px;
+  overflow-wrap: anywhere;
+  .el-icon {
+    flex: 0 0 30px;
+    height: 30px;
+    border-radius: var(--radius-md);
+    background: var(--brand-soft-bg);
+    color: var(--brand-on-surface);
+    font-size: 16px;
+  }
+}
+.module:nth-of-type(4n + 3) .module-name .el-icon { background: var(--status-success-soft); color: var(--status-success); }
+.module:nth-of-type(4n) .module-name .el-icon { background: var(--status-warning-soft); color: var(--status-warning); }
+.module:nth-of-type(4n + 2) .module-name .el-icon { background: var(--status-info-soft); color: var(--status-info); }
+.total {
+  display: inline-block;
+  min-width: 30px;
+  padding: 1px 8px;
+  color: var(--brand-on-surface);
+  background: var(--brand-soft-bg);
+  border-radius: var(--radius-pill);
+}
+.empty { margin: 0; padding: 26px var(--report-pad); text-align: center; color: var(--text-secondary); }

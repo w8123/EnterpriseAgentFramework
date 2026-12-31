@@ -159,6 +159,10 @@ class ManagedExecutionApprovalServiceTest {
         execution.setProjectCode("PROJECT_A");
         execution.setRequestedByUserId("user-a");
         execution.setStatus("WAITING_APPROVAL");
+        execution.setExecutorProvider("CODEX");
+        execution.setLeaseOwner("worker-1");
+        execution.setLeaseExpiresAt(LocalDateTime.now().plusSeconds(90));
+        execution.setWorkerTokenExpiresAt(LocalDateTime.now().plusHours(3));
         execution.setApprovalTimeoutSeconds(600);
         execution.setApprovalCount(0);
         execution.setCommandSequence(0L);

@@ -9,7 +9,6 @@ defineProps<{
 
 defineEmits<{
   open: [agent: DashboardAgentRankingItem]
-  viewAll: []
   retry: []
 }>()
 

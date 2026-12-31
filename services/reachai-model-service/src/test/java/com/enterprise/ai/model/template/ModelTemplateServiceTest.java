@@ -76,13 +76,13 @@ class ModelTemplateServiceTest {
         entity.setName(name);
         entity.setProvider(provider);
         entity.setModelType(modelType);
-        entity.setModelName("deepseek-chat");
+        entity.setModelName("deepseek-v4-flash");
         entity.setProtocol("OPENAI_COMPATIBLE");
         entity.setConnectionDefaultsJson("{\"baseUrl\":\"https://api.deepseek.com\",\"chatPath\":\"/v1/chat/completions\"}");
         entity.setCredentialSchemaJson("[{\"key\":\"apiKey\",\"required\":true}]");
         entity.setDefaultOptionsJson("{\"temperature\":0.7}");
         entity.setParamsSchemaJson("[]");
-        entity.setCapabilitiesJson("{\"streaming\":true}");
+        entity.setCapabilitiesJson("{\"supportsStreaming\":true}");
         entity.setIconKey("deepseek");
         entity.setEnabled(true);
         entity.setSortOrder(10);

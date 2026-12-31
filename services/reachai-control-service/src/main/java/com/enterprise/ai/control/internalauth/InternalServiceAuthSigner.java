@@ -17,11 +17,21 @@ import java.util.UUID;
 @Component
 public class InternalServiceAuthSigner {
 
+    private static final String CANDIDATE_DRAFT_PATH = "/internal/runtime/runops/workflow-candidates/drafts";
     private final String serviceSecret;
 
     public InternalServiceAuthSigner(
             @Value("${reachai.internal.service-secret:${REACHAI_INTERNAL_SERVICE_SECRET:}}") String serviceSecret) {
         this.serviceSecret = serviceSecret == null ? "" : serviceSecret.trim();
+    }
+
+    private static void requireCandidateIdentity(String method, String path, String source, String tenantId, String userId) {
+        boolean candidate = InternalServiceAuthHeaders.IDENTITY_SOURCE_TRACE_WORKFLOW_CANDIDATE.equals(source);
+        if (!candidate && !CANDIDATE_DRAFT_PATH.equals(path)) return;
+        if (!candidate || !"POST".equals(method) || !CANDIDATE_DRAFT_PATH.equals(path)
+                || !"default".equals(tenantId) || !InternalServiceAuthHeaders.CALLER_CONTROL.equals(userId)) {
+            throw new IllegalArgumentException("workflow candidate drafts require the Control service identity");
+        }
     }
 
     public boolean secretConfigured() {
@@ -41,6 +51,7 @@ public class InternalServiceAuthSigner {
         String nonce = UUID.randomUUID().toString();
         String source = identitySource == null ? "" : identitySource.trim();
         String userId = identityUserId == null ? "" : identityUserId.trim();
+        requireCandidateIdentity(method, path, source, null, userId);
         String bodySha256 = InternalServiceHmac.bodySha256Hex(bodyBytes);
         String canonical = InternalServiceHmac.canonical(
                 method,
@@ -95,6 +106,7 @@ public class InternalServiceAuthSigner {
         String timestamp = String.valueOf(System.currentTimeMillis());
         String nonce = UUID.randomUUID().toString();
         String source = identitySource == null ? "" : identitySource.trim();
+        requireCandidateIdentity(method, path, source, identityTenantId, identityUserId);
         String tenantId = identityTenantId == null || identityTenantId.isBlank()
                 ? "default" : identityTenantId.trim();
         String userId = identityUserId == null ? "" : identityUserId.trim();

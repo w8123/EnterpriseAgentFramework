@@ -16,8 +16,7 @@ export function createReachRouter(reach: ReachAI): Router {
     if (!await reach.verifyCallback(req.get('X-ReachAI-App-Key') || '',req.get('X-ReachAI-Timestamp') || '',req.get('X-ReachAI-Nonce') || '',req.get('X-ReachAI-Signature') || '')) return res.status(401).json({error:'UNAUTHORIZED'});
     try {
       const result = await reach.sync('SDK_CALLBACK');
-      const payload = result.data && typeof result.data === 'object' ? result.data as Record<string,unknown> : result;
-      return res.json({instanceId:reach.instanceId,capabilityCount:payload.received,httpApiCount:0,registryResponse:JSON.stringify(result)});
+      return res.json({instanceId:reach.instanceId,capabilityCount:result.received,httpApiCount:0,registryResponse:JSON.stringify(result)});
     } catch { return res.status(502).json({error:'SYNC_FAILED'}); }
   }));
   router.post('/reachai/capabilities/:name/invoke', safe(async (req,res) => {

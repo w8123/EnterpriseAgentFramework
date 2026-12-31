@@ -26,8 +26,8 @@ class RuntimeCapabilityGatewayWiringTest {
     @Test
     void runtimeComponentScanProvidesExactlyOneGuardedCatalogGateway() {
         RuntimeCapabilityCatalogFeignClient transport = mock(RuntimeCapabilityCatalogFeignClient.class);
-        Map<String, Object> definition = Map.of("qualifiedName", "orders.find");
-        when(transport.getToolDefinition("orders.find")).thenReturn(definition);
+        Map<String, Object> definition = Map.of("qualifiedName", "orders:find");
+        when(transport.getToolDefinition("orders:find")).thenReturn(definition);
 
         new ApplicationContextRunner()
                 .withUserConfiguration(CatalogGatewayScan.class)
@@ -39,8 +39,8 @@ class RuntimeCapabilityGatewayWiringTest {
                     assertThat(context).hasNotFailed().hasSingleBean(RuntimeCapabilityCatalogClient.class);
                     RuntimeCapabilityCatalogClient client = context.getBean(RuntimeCapabilityCatalogClient.class);
                     assertThat(client).isInstanceOf(RuntimeCapabilityCatalogGateway.class);
-                    assertThat(client.getToolDefinition("orders.find")).isSameAs(definition);
-                    verify(transport).getToolDefinition("orders.find");
+                    assertThat(client.getToolDefinition("orders:find")).isSameAs(definition);
+                    verify(transport).getToolDefinition("orders:find");
                 });
     }
 

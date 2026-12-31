@@ -36,13 +36,14 @@ public final class PlatformConsolePermissionPolicy {
             return safe(method) ? read : write;
         }
 
-        /** The project code carried by {@code /api/registry/projects/{projectCode}/...} routes. */
+        /** The project code carried by project-scoped console routes. */
         public String projectCode(String path) {
             if (!projectInPath || path == null) {
                 return null;
             }
             String[] segments = path.split("/");
-            return segments.length > 4 ? segments[4] : null;
+            int index = pattern.startsWith("/api/projects/") ? 3 : 4;
+            return segments.length > index ? segments[index] : null;
         }
     }
 
@@ -57,15 +58,13 @@ public final class PlatformConsolePermissionPolicy {
             // Platform administration.
             rule("/api/sandbox/options", List.of(PLATFORM_ADMIN, PLATFORM_READ, WORKFLOW_READ, AGENT_READ, SKILL_READ), List.of(PLATFORM_ADMIN)),
             rule("/api/sandbox/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
+            // ResourceAccessService checks the registered owner and the exact resource on every request.
+            rule("/api/platform/resource-access/**", ResourceAccessPolicy.MANAGERS, ResourceAccessPolicy.MANAGERS),
             rule("/api/platform/project-members/**", List.of(PROJECT_MEMBER_MANAGE), List.of(PROJECT_MEMBER_MANAGE)),
             rule("/api/platform/personnel/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/account-management/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/platform/auth-providers/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
-            rule("/api/platform/users/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
-            rule("/api/platform/roles/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
             rule("/api/compliance/**", List.of(MEMORY_ERASURE_MANAGE), List.of(MEMORY_ERASURE_MANAGE)),
-            rule("/api/runtime-user-mappings/**",
-                    List.of(RUNTIME_USER_MAPPING_MANAGE), List.of(RUNTIME_USER_MAPPING_MANAGE)),
             rule("/api/runtime/session-retention/**",
                     List.of(SESSION_RETENTION_MANAGE), List.of(SESSION_RETENTION_MANAGE)),
 
@@ -81,6 +80,17 @@ public final class PlatformConsolePermissionPolicy {
                     List.of(EMBED_READ), List.of(EMBED_MANAGE)),
             projectRule("/api/registry/projects/*/page-workbench/**",
                     List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/internal-tools/applications", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/internal-tools/preview", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/internal-tools/write-preview", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/host-grants", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/host-grants/*/decision", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            projectRule("/api/projects/*/input-default-policy", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/internal-tools", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/business-resources", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/business-resources/**", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/semantics", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
+            projectRule("/api/registry/projects/*/semantics/**", List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
             projectRule("/api/registry/projects/*/retrofit-records",
                     List.of(PLATFORM_READ), List.of(PLATFORM_WRITE)),
             projectRule("/api/registry/projects/*/retrofit-records/**",
@@ -97,9 +107,17 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/ai-coding-console/**",
                     List.of(PLATFORM_READ, WORKFLOW_READ), List.of(PLATFORM_WRITE, WORKFLOW_WRITE)),
             // Capability controllers check write/invoke and project scope themselves.
-            rule("/api/capabilities/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
             rule("/api/capability-review/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
-            rule("/api/api-market/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
+            // The market controller checks which applications and connection options each user can see.
+            rule("/api/api-market/entries", AUTHENTICATED, List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/entries/*", AUTHENTICATED, List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/stats", AUTHENTICATED, List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/categories", AUTHENTICATED, List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/sources", AUTHENTICATED, List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/applications", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/connections/list", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/connections/save", List.of(PLATFORM_WRITE), List.of(PLATFORM_WRITE)),
+            rule("/api/api-market/connections/options", List.of(PLATFORM_WRITE), AUTHENTICATED),
             rule("/api/tools/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
             rule("/api/business-methods/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
             rule("/api/business-capabilities/**", List.of(PLATFORM_READ), List.of(PLATFORM_READ)),
@@ -113,6 +131,8 @@ public final class PlatformConsolePermissionPolicy {
             rule("/api/knowledge/**", List.of(KNOWLEDGE_READ), List.of(KNOWLEDGE_WRITE)),
 
             // Models.
+            // Independent model pickers expose basic metadata only after an exact USE check.
+            rule("/model/instances", List.of(MODEL_READ, MODEL_MANAGE, AGENT_WRITE, WORKFLOW_WRITE, KNOWLEDGE_WRITE), List.of(MODEL_MANAGE)),
             rule("/model/instances/**", List.of(MODEL_READ), List.of(MODEL_MANAGE)),
             rule("/model/templates/**", List.of(MODEL_READ), List.of(MODEL_MANAGE)),
             rule("/model/catalog/**", List.of(MODEL_READ), List.of(MODEL_MANAGE)),
@@ -132,10 +152,10 @@ public final class PlatformConsolePermissionPolicy {
                     List.of(PLATFORM_READ, WORKFLOW_READ, AGENT_READ),
                     List.of(PLATFORM_WRITE, WORKFLOW_WRITE, AGENT_WRITE)),
             rule("/api/workflows/**", List.of(WORKFLOW_READ), List.of(WORKFLOW_READ)),
+            rule("/api/agents/business-systems", List.of(AGENT_READ, WORKFLOW_READ), List.of(AGENT_READ, WORKFLOW_READ)),
+            rule("/api/agents/business-catalog", List.of(AGENT_READ, WORKFLOW_READ), List.of(AGENT_READ, WORKFLOW_READ)),
             rule("/api/agents/**", List.of(AGENT_READ), List.of(AGENT_READ)),
-            rule("/api/market/**", List.of(AGENT_READ), List.of(AGENT_PUBLISH)),
             rule("/api/runtime/evals/**", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
-            rule("/api/learned-flows/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/flow-evolution/**", List.of(AGENT_READ), List.of(AGENT_READ)),
             rule("/api/runtime/agents/route-evaluation", List.of(AGENT_EVALUATE), List.of(AGENT_EVALUATE)),
             rule("/api/runtime/agents/sessions/**", List.of(AGENT_DEBUG), List.of(AGENT_DEBUG)),
@@ -148,11 +168,16 @@ public final class PlatformConsolePermissionPolicy {
                     List.of(AGENT_READ, WORKFLOW_READ), List.of(AGENT_READ, WORKFLOW_READ)),
             rule("/api/skills/**", List.of(SKILL_READ), List.of(SKILL_READ)),
             rule("/api/skill-market/**", List.of(SKILL_READ), List.of(SKILL_READ)),
-            // Only the draft endpoints accept non-admin POSTs. Studio also checks global scope and read access.
+            // Page execution and Studio check global permissions in their controllers as well.
             rule("/api/plugins/studio/check", List.of(PLATFORM_READ, PLATFORM_ADMIN), List.of(PLATFORM_READ, PLATFORM_ADMIN)),
             rule("/api/plugins/studio/test", List.of(PLATFORM_READ, PLATFORM_ADMIN), List.of(PLATFORM_WRITE, PLATFORM_ADMIN)),
             rule("/api/plugins/studio/submit", List.of(PLATFORM_READ, PLATFORM_ADMIN), List.of(PLATFORM_WRITE, PLATFORM_ADMIN)),
+            rule("/api/plugins/*/pages/*/run", List.of(PLATFORM_READ, PLATFORM_ADMIN), List.of(PLATFORM_READ, PLATFORM_ADMIN)),
+            rule("/api/plugins", List.of(PLATFORM_READ, PLATFORM_ADMIN, AGENT_READ, WORKFLOW_READ), List.of(PLATFORM_ADMIN)),
             rule("/api/plugins/**", List.of(PLATFORM_READ, PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)),
+            rule("/api/mcp/usage/range", List.of(RUNOPS_READ, MCP_HUB_READ), List.of(MCP_HUB_READ)),
+            rule("/api/mcp/usage/cost", List.of(RUNOPS_READ), List.of(MCP_HUB_READ)),
+            rule("/api/mcp/usage/routes", List.of(RUNOPS_READ), List.of(MCP_HUB_READ)),
             rule("/api/mcp/**", List.of(MCP_HUB_READ), List.of(MCP_HUB_READ)),
             rule("/api/a2a-hub/**", List.of(A2A_HUB_READ), List.of(A2A_HUB_READ)),
             rule("/api/automations/**", List.of(AUTOMATION_READ), List.of(AUTOMATION_READ)),
@@ -161,7 +186,6 @@ public final class PlatformConsolePermissionPolicy {
                     List.of(RUNOPS_READ, WORKFLOW_READ),
                     List.of(RUNOPS_READ, RUNOPS_OPERATE, WORKFLOW_READ, WORKFLOW_WRITE, WORKFLOW_DEBUG)),
             rule("/api/runops/**", List.of(RUNOPS_READ), List.of(RUNOPS_READ)),
-            rule("/api/trace-center/**", List.of(RUNOPS_READ), List.of(RUNOPS_READ)),
 
             // Remaining platform routes are administrative until classified.
             rule("/api/platform/**", List.of(PLATFORM_ADMIN), List.of(PLATFORM_ADMIN)));
@@ -184,6 +208,16 @@ public final class PlatformConsolePermissionPolicy {
         }
         if (session == null || session.permissions() == null) {
             return false;
+        }
+        if (rule.pattern().equals("/api/api-market/applications")
+                || rule.pattern().equals("/api/api-market/connections/list")
+                || rule.pattern().equals("/api/api-market/connections/save")) {
+            return session.hasGlobalPermission(PLATFORM_WRITE);
+        }
+        if (rule.pattern().equals("/api/platform/resource-access/**")) {
+            return ResourceAccessPolicy.interactive(session) && session.permissionGrants().stream()
+                    .anyMatch(g -> ResourceAccessPolicy.usableScope(g)
+                            && (ALL.equals(g.permissionCode()) || anyOf.contains(g.permissionCode())));
         }
         String projectCode = rule.projectCode(path);
         if (projectCode != null) {

@@ -1,3 +1,4 @@
+import { formatFileSize } from './index'
 import type { DocumentImportJob, DocumentImportJobStatus } from '@/types/import'
 
 export const MAX_DOCUMENT_FILE_BYTES = 50 * 1024 * 1024
@@ -83,20 +84,19 @@ export function documentElementLabel(elementType?: string | null): string {
 }
 
 export function parseDocumentSourceLocator(
-  value?: string | DocumentSourceLocator | null,
+  value?: string | null,
 ): DocumentSourceLocator | null {
   if (!value) return null
-  if (typeof value === 'object') return value
   try {
     const parsed = JSON.parse(value)
-    return parsed && typeof parsed === 'object' ? parsed as DocumentSourceLocator : null
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as DocumentSourceLocator : null
   } catch {
     return null
   }
 }
 
 export function formatDocumentSourceLocator(
-  value?: string | DocumentSourceLocator | null,
+  value?: string | null,
 ): string {
   const locator = parseDocumentSourceLocator(value)
   if (!locator) return ''
@@ -123,13 +123,6 @@ export function formatDocumentSourceLocator(
 export function validateDocumentFileSize(file: Pick<File, 'size'>): string | null {
   if (file.size <= MAX_DOCUMENT_FILE_BYTES) return null
   return `文件超过 50 MB，当前大小为 ${formatFileSize(file.size)}`
-}
-
-export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 export function formatDocumentJobDuration(job: DocumentImportJob, now = Date.now()): string {

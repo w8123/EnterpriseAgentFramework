@@ -16,12 +16,10 @@ import {
   resizeRectFromEdge,
   resolveCollisions,
 } from './layoutEngine'
-import { dashboardLayoutLocalRepository } from './dashboardLayoutLocalRepository'
+import { createDashboardLayoutLocalRepository } from './dashboardLayoutLocalRepository'
 import {
   dashboardWidgetRegistry,
   defaultConsoleLayout,
-  migrateLegacyDefaultLayout,
-  removeRetiredWidgets,
   sanitizeLayoutItems,
 } from './widgetRegistry'
 
@@ -118,7 +116,7 @@ describe('layoutEngine 碰撞下推', () => {
     const b = item('b', 0, 2, 4, 2)
     const c = item('c', 0, 4, 4, 2)
     const result = resolveCollisions(
-      [a, b, c].map((entry) => ({ ...entry, rect: { ...entry.rect, y: entry.rect.y + 1 } })),
+      [{ ...a, rect: { ...a.rect, y: 1 } }, b, c],
       'a',
     )
     // a 保持 y=1，b 推到 3，c 连锁推到 5
@@ -166,11 +164,19 @@ describe('layoutEngine 像素换算', () => {
 })
 
 describe('layoutEngine schema 校验与回退', () => {
-  it('接受当前文档及待升级的 v1 文档', () => {
+  it('只接受当前布局格式', () => {
     const result = parseLayoutDocument(JSON.parse(JSON.stringify(defaultConsoleLayout)))
     expect(result.ok).toBe(true)
     const legacy = parseLayoutDocument({ ...defaultConsoleLayout, schemaVersion: 1 })
-    expect(legacy.ok && legacy.document.schemaVersion).toBe(1)
+    expect(legacy.ok).toBe(false)
+  })
+
+  it.each(['2', null, false, 1.1, Number.MAX_SAFE_INTEGER + 1])('拒绝非安全整数坐标、尺寸和修订 %j', value => {
+    expect(parseLayoutDocument({ ...defaultConsoleLayout, revision: value }).ok).toBe(false)
+    const item = defaultConsoleLayout.items[0]
+    for (const key of ['x', 'y', 'w', 'h']) {
+      expect(parseLayoutDocument({ ...defaultConsoleLayout, items: [{ ...item, rect: { ...item.rect, [key]: value } }] }).ok).toBe(false)
+    }
   })
 
   it('拒绝未知 schemaVersion、错误 mode / columns、畸形项与重复 id', () => {
@@ -254,29 +260,36 @@ describe('widgetRegistry 收口', () => {
 })
 
 describe('dashboardLayoutLocalRepository', () => {
+  const dashboardLayoutLocalRepository = createDashboardLayoutLocalRepository(() => 7)
+  it('isolates each user and role and ignores the prototype key', () => {
+    localStorage.setItem('reachai.dashboard.consoleLayout.local.v1.user.7', JSON.stringify(defaultConsoleLayout))
+    expect(dashboardLayoutLocalRepository.load()).toBeNull()
+    dashboardLayoutLocalRepository.save(defaultConsoleLayout)
+    expect(createDashboardLayoutLocalRepository(() => 8).load()).toBeNull()
+    expect(createDashboardLayoutLocalRepository(() => 7, () => 'manager').load()).toBeNull()
+    expect(createDashboardLayoutLocalRepository(() => undefined).load()).toBeNull()
+  })
   beforeEach(() => {
     localStorage.clear()
   })
 
-  it('save 自增 revision 并可 load 回来；clear 后回退 null', () => {
+  it('保存后可回读自增的 revision', () => {
     expect(dashboardLayoutLocalRepository.load()).toBeNull()
     const saved = dashboardLayoutLocalRepository.save(defaultConsoleLayout)
     expect(saved.revision).toBe(defaultConsoleLayout.revision + 1)
     const loaded = dashboardLayoutLocalRepository.load()
     expect(loaded).not.toBeNull()
     expect(loaded!.revision).toBe(saved.revision)
-    dashboardLayoutLocalRepository.clear()
-    expect(dashboardLayoutLocalRepository.load()).toBeNull()
   })
 
   it('畸形 / 未知版本 localStorage 数据回退 null，不抛异常', () => {
-    localStorage.setItem('reachai.dashboard.consoleLayout.local.v1', '{not-json')
+    localStorage.setItem('reachai.dashboard.consoleLayout.local.v2.user.7', '{not-json')
     expect(dashboardLayoutLocalRepository.load()).toBeNull()
     const bad: DashboardLayoutDocument = {
       ...defaultConsoleLayout,
       schemaVersion: 99,
     }
-    localStorage.setItem('reachai.dashboard.consoleLayout.local.v1', JSON.stringify(bad))
+    localStorage.setItem('reachai.dashboard.consoleLayout.local.v2.user.7', JSON.stringify(bad))
     expect(dashboardLayoutLocalRepository.load()).toBeNull()
   })
 
@@ -308,45 +321,8 @@ describe('dashboardLayoutLocalRepository', () => {
         },
       ],
     }
-    localStorage.setItem('reachai.dashboard.consoleLayout.local.v1', JSON.stringify(stale))
+    localStorage.setItem('reachai.dashboard.consoleLayout.local.v2.user.7', JSON.stringify(stale))
     expect(dashboardLayoutLocalRepository.load()).toBeNull()
-  })
-
-  it('仅迁移未改动的旧版默认布局，并保留 revision', () => {
-    const legacyItems = [
-      ['kpi.agent-inventory', 0, 0, 2, 2, {}],
-      ['kpi.enabled-agents', 2, 0, 2, 2, {}],
-      ['kpi.business-runs', 4, 0, 2, 2, {}],
-      ['kpi.active-runtime-users', 6, 0, 2, 2, {}],
-      ['kpi.recorded-tokens', 8, 0, 2, 2, {}],
-      ['kpi.technical-completion-rate', 10, 0, 2, 2, {}],
-      ['ranking.agent-top', 0, 2, 4, 8, { topN: 5 }],
-      ['trend.usage', 4, 2, 5, 8, {}],
-      ['ranking.project-top', 9, 2, 3, 4, {}],
-      ['quality.attention', 9, 6, 3, 4, {}],
-      ['projects.operations-cards', 0, 10, 9, 7, { displayCount: 6 }],
-      ['distribution.token-by-project', 9, 10, 3, 7, {}],
-      ['activity.runtime-stream', 0, 17, 8, 3, {}],
-      ['service.data-source-status', 8, 17, 4, 3, {}],
-    ].map(([widgetKey, x, y, w, h, config]) => ({
-      instanceId: `${widgetKey}#default`,
-      widgetKey,
-      rect: { x, y, w, h },
-      config,
-    }))
-    localStorage.setItem('reachai.dashboard.consoleLayout.local.v1', JSON.stringify({
-      schemaVersion: 1,
-      revision: 7,
-      mode: 'CONSOLE',
-      columns: 12,
-      items: legacyItems,
-    }))
-
-    const loaded = dashboardLayoutLocalRepository.load()
-    expect(loaded?.revision).toBe(7)
-    expect(loaded?.items).toHaveLength(defaultConsoleLayout.items.length)
-    expect(loaded?.items.some((item) => item.widgetKey === 'service.data-source-status')).toBe(false)
-    expect(loaded?.items.some(item => item.widgetKey === 'activity.runtime-stream')).toBe(false)
   })
 
   it('存储写入失败时抛出受控错误而不是静默成功', () => {
@@ -362,58 +338,6 @@ describe('dashboardLayoutLocalRepository', () => {
     } finally {
       spy.mockRestore()
     }
-  })
-})
-
-
-describe('概览默认布局迁移', () => {
-  it('只迁移未经修改的旧默认布局，保留自定义布局', () => {
-    const keys = ['kpi.agent-inventory', 'kpi.enabled-agents', 'kpi.business-runs', 'kpi.active-runtime-users', 'kpi.recorded-tokens', 'kpi.technical-completion-rate']
-    const old = structuredClone(defaultConsoleLayout)
-    old.items = [
-      ...keys.map((key, index) => ({ instanceId: `${key}#default`, widgetKey: key, rect: { x: index * 2, y: 0, w: 2, h: 2 }, config: {} })),
-      ...old.items.filter(item => !item.widgetKey.startsWith('kpi.')).map(item => item.widgetKey === 'quality.attention' ? { ...item, rect: { x: 9, y: 5, w: 3, h: 3 } } : item.widgetKey === 'distribution.token-by-project' ? { ...item, rect: { x: 9, y: 8, w: 3, h: 4 } } : item),
-      { instanceId: 'ranking.project-top#default', widgetKey: 'ranking.project-top', rect: { x: 9, y: 2, w: 3, h: 3 }, config: {} },
-      { instanceId: 'activity.runtime-stream#default', widgetKey: 'activity.runtime-stream', rect: { x: 0, y: 12, w: 12, h: 1 }, config: {} },
-    ]
-    const migrated = migrateLegacyDefaultLayout(old)
-    expect(migrated.items.filter(item => item.widgetKey.startsWith('kpi.')).map(item => item.rect.w)).toEqual([3, 3, 3, 3])
-    const customized = structuredClone(old)
-    customized.items[0].rect.w = 3
-    expect(migrateLegacyDefaultLayout(customized)).toBe(customized)
-  })
-})
-
-
-describe('退役概览组件迁移', () => {
-  it('移除快捷入口及实时动态，收回独占行并保留其他配置', () => {
-    const old = structuredClone(defaultConsoleLayout)
-    old.items = [
-      { instanceId: 'nav', widgetKey: 'navigation.shortcuts', rect: { x: 0, y: 0, w: 12, h: 1 }, config: {} },
-      ...old.items.map(item => ({ ...item, rect: { ...item.rect, y: item.rect.y + 1 } })),
-      { instanceId: 'stream', widgetKey: 'activity.runtime-stream', rect: { x: 0, y: 13, w: 12, h: 1 }, config: {} },
-    ]
-    old.items[1].config.title = '自定义标题'
-    const result = removeRetiredWidgets(old)
-    expect(result.items.map(item => item.widgetKey)).not.toContain('navigation.shortcuts')
-    expect(result.items.map(item => item.widgetKey)).not.toContain('activity.runtime-stream')
-    expect(result.items[0].rect.y).toBe(0)
-    expect(result.items[0].config.title).toBe('自定义标题')
-  })
-})
-
-
-describe('业务系统排行退役', () => {
-  it('调整原默认右侧布局，且保留用户自定义布局', () => {
-    const previous = structuredClone(defaultConsoleLayout)
-    previous.items = previous.items.map(item => item.widgetKey === 'quality.attention' ? { ...item, rect: { x: 9, y: 5, w: 3, h: 3 } } : item.widgetKey === 'distribution.token-by-project' ? { ...item, rect: { x: 9, y: 8, w: 3, h: 4 } } : item)
-    previous.items.push({ instanceId: 'old-ranking', widgetKey: 'ranking.project-top', rect: { x: 9, y: 2, w: 3, h: 3 }, config: {} })
-    const updated = removeRetiredWidgets(previous)
-    expect(updated.items.some(item => item.widgetKey === 'ranking.project-top')).toBe(false)
-    expect(updated.items.find(item => item.widgetKey === 'quality.attention')?.rect).toEqual({ x: 9, y: 2, w: 3, h: 3 })
-    expect(updated.items.find(item => item.widgetKey === 'distribution.token-by-project')?.rect).toEqual({ x: 9, y: 5, w: 3, h: 7 })
-    previous.items.find(item => item.widgetKey === 'distribution.token-by-project')!.rect.h = 5
-    expect(removeRetiredWidgets(previous).items.find(item => item.widgetKey === 'distribution.token-by-project')?.rect).toEqual({ x: 9, y: 8, w: 3, h: 5 })
   })
 })
 

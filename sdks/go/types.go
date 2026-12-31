@@ -95,6 +95,5 @@ type Capability struct {
 	RequiredRoles            []string
 	InputSchema              map[string]any
 	OutputSchema             map[string]any
-	BusinessIndexResolver    bool
 	Handler                  HandlerFunc
 }

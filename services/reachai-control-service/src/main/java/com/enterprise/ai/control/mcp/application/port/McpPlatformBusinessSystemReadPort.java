@@ -9,9 +9,9 @@ import java.util.Map;
 public interface McpPlatformBusinessSystemReadPort {
     enum Operation { PROJECT, OPERATION_BLOCKERS }
     enum Action { RESCAN, SDK_ACCESS_CHECK, SDK_SYNC_SCAN }
-    ResponseEntity<?> read(PlatformAuthenticatedSession actor, Operation operation, long projectId, Long scanToolId, Map<String, String> query);
+    ResponseEntity<?> read(PlatformAuthenticatedSession actor, Operation operation, long projectId, Map<String, String> query);
     /** Refreshes derived scan data through the console endpoint; owner guards (blockers, stale results) still apply. */
-    ResponseEntity<?> act(PlatformAuthenticatedSession actor, Action action, long projectId, Long scanToolId, Map<String, String> query);
+    ResponseEntity<?> act(PlatformAuthenticatedSession actor, Action action, long projectId);
 
     /** Configuration writes; callers gate them behind owner approval. */
     enum Change { CREATE, UPDATE, REGISTRY_CREDENTIAL, DELETE }
@@ -24,7 +24,5 @@ public interface McpPlatformBusinessSystemReadPort {
      * Adds or updates HTTP APIs the caller's AI tool found in code (manual source). They land as
      * not-yet-accepted APIs; a person still accepts each one before it can be called.
      */
-    default ResponseEntity<?> uploadHttpApis(PlatformAuthenticatedSession actor, long projectId, java.util.List<?> apis) {
-        throw new UnsupportedOperationException("HTTP API upload is not available");
-    }
+    ResponseEntity<?> uploadHttpApis(PlatformAuthenticatedSession actor, long projectId, java.util.List<?> apis);
 }

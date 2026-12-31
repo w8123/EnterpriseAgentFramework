@@ -1,4 +1,6 @@
-import { withoutTrailingSlashes } from './url';
+import { validateNodeFields } from './graph-config';
+import { BusinessIndex } from './index-client';
+import { readEvents, validateProjectOptions } from './project-client';
 import { createHash, randomUUID } from 'node:crypto';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
@@ -14,7 +16,6 @@ import {
   WorkflowStreamEvent,
 } from './workflow';
 
-const PROJECT_CODE_RE = /^[a-z0-9][a-z0-9_-]{0,95}$/;
 const ALIAS_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const STORE_SEGMENT_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
 const STORE_KEY_RE = /^[A-Za-z0-9_][A-Za-z0-9_.:@-]{0,127}$/;
@@ -106,9 +107,6 @@ export const ChatMessages = {
   user(content: string, imageUrls?: string[]): ChatMessage {
     return imageUrls?.length ? { role: 'user', content, imageUrls: [...imageUrls] } : { role: 'user', content };
   },
-  userWithImages(content: string, imageUrls: string[]): ChatMessage {
-    return { role: 'user', content, imageUrls: [...imageUrls] };
-  },
   assistant(content = '', toolCalls?: ToolCall[], reasoningContent?: string): ChatMessage {
     return {
       role: 'assistant',
@@ -132,6 +130,18 @@ export interface TokenUsage {
   completionTokens: number;
   totalTokens: number;
   reasoningTokens?: number;
+}
+
+/** Project-scoped alias and effective capabilities. Verification is specific to the current connection. */
+export interface AvailableModel {
+  alias: string;
+  modelType: string;
+  capabilities: string[];
+  capabilityMode?: 'STANDARD' | 'DYNAMIC' | 'DECISION';
+  capabilitySources?: Record<string, string>;
+  capabilityLimits?: { contextWindow?: number; maxInputTokens?: number; maxOutputTokens?: number };
+  tests?: Record<string, string>;
+  capabilityTestTimes?: Record<string, number>;
 }
 
 export interface ChatOptions {
@@ -259,28 +269,21 @@ export interface PromptMessageItem {
 }
 
 export interface PromptTemplateView {
-  id?: string;
   projectCode?: string;
   promptKey: string;
   name?: string;
-  description?: string;
   version?: number;
-  versionNo?: number;
   resolvedLabel?: string;
-  label?: string;
   labels?: Record<string, number>;
   modelAlias?: string;
   modelOptions?: Record<string, unknown>;
   systemTemplate?: string;
-  systemPrompt?: string;
   userTemplate?: string;
-  userPrompt?: string;
   messagesTemplate?: PromptMessageItem[];
   variablesSchema?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   commitMessage?: string;
   contentDigest?: string;
-  digest?: string;
   createdBy?: string;
   createdAt?: string;
 }
@@ -289,9 +292,7 @@ export interface RenderedPrompt {
   projectCode?: string;
   promptKey: string;
   version?: number;
-  versionNo?: number;
   resolvedLabel?: string;
-  label?: string;
   modelAlias?: string;
   modelOptions?: Record<string, unknown>;
   systemPrompt?: string;
@@ -300,36 +301,17 @@ export interface RenderedPrompt {
   resolvedVariables?: Record<string, unknown>;
   outputSchema?: Record<string, unknown>;
   contentDigest?: string;
-  digest?: string;
   toChatMessages(): ChatMessage[];
 }
 
 export function promptToChatMessages(
-  rendered: Pick<RenderedPrompt, 'messages' | 'systemPrompt' | 'userPrompt'>,
+  rendered: Pick<RenderedPrompt, 'messages'>,
 ): ChatMessage[] {
-  if (Array.isArray(rendered.messages) && rendered.messages.length > 0) {
-    const multi: ChatMessage[] = [];
-    for (const item of rendered.messages) {
-      const role = typeof item?.role === 'string' ? item.role.trim() : '';
-      if (role) {
-        multi.push({
-          role: role as ChatMessage['role'],
-          content: item.content === undefined || item.content === null ? '' : String(item.content),
-        });
-      }
-    }
-    if (multi.length > 0) {
-      return multi;
-    }
-  }
-  const msgs: ChatMessage[] = [];
-  if (rendered.systemPrompt && rendered.systemPrompt.trim()) {
-    msgs.push(ChatMessages.system(rendered.systemPrompt));
-  }
-  if (rendered.userPrompt && rendered.userPrompt.trim()) {
-    msgs.push(ChatMessages.user(rendered.userPrompt));
-  }
-  return msgs;
+  if (!Array.isArray(rendered.messages)) throw new Error('Missing rendered prompt messages');
+  return rendered.messages.map((item) => {
+    if (!item || typeof item.role !== 'string' || !item.role.trim()) throw new Error('Invalid rendered prompt message');
+    return { role: item.role.trim() as ChatMessage['role'], content: String(item.content ?? '') };
+  });
 }
 
 export type ReachClientOptions = WorkflowClientOptions;
@@ -371,17 +353,7 @@ export class ReachAiResources {
   private readonly fetcher: typeof fetch;
 
   constructor(options: ReachClientOptions) {
-    const u = new URL(options.registryUrl);
-    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) {
-      throw new Error('registryUrl must be a valid HTTP(S) URL without credentials');
-    }
-    if (!PROJECT_CODE_RE.test(options.projectCode)) {
-      throw new Error('projectCode must be lowercase alphanumeric with _ or -');
-    }
-    if (!options.appKey || !options.appSecret) {
-      throw new Error('appKey and appSecret are required');
-    }
-    this.registryUrl = withoutTrailingSlashes(options.registryUrl);
+    this.registryUrl = validateProjectOptions(options);
     this.projectCode = options.projectCode;
     this.appKey = options.appKey;
     this.appSecret = options.appSecret;
@@ -409,7 +381,18 @@ export class ReachAiResources {
   }
 
   private async invoke<T>(operation: string, payload: Record<string, unknown>): Promise<T> {
-    const path = this.resourcePath(operation);
+    const envelope = await this.projectPost(this.resourcePath(operation), payload) as {code?:number;message?:string;data?:T};
+    if (!envelope || envelope.code !== 200 || envelope.data === undefined || envelope.data === null) {
+      throw new Error('ReachAI resource request failed: ' + (envelope?.message || 'empty data'));
+    }
+    return envelope.data;
+  }
+
+  businessIndex(code:string):BusinessIndex {
+    return new BusinessIndex(this.projectCode, code, (path, body) => this.projectPost(path, body));
+  }
+
+  private async projectPost(path:string, payload:unknown):Promise<Record<string,unknown>> {
     const raw = Buffer.from(JSON.stringify(payload), 'utf8');
     const headers = this.signHeaders('POST', path, raw);
     const response = await this.fetcher(this.registryUrl + path, {
@@ -421,15 +404,12 @@ export class ReachAiResources {
     if (!response.ok) {
       throw new Error(`ReachAI resource request returned HTTP ${response.status}`);
     }
-    const envelope = (await response.json()) as { code?: number; message?: string; data?: T };
-    if (!envelope || envelope.code !== 200 || envelope.data === undefined || envelope.data === null) {
-      throw new Error(`ReachAI resource request failed: ${envelope?.message || 'empty data'}`);
-    }
-    return envelope.data;
+    return await response.json() as Record<string,unknown>;
+
   }
 
   listAvailableModels(alias?: string) {
-    return this.invoke<Array<{ alias: string; modelType: string; capabilities: string[] }>>('model/capabilities', alias ? {alias: requireAlias(alias)} : {});
+    return this.invoke<AvailableModel[]>('model/capabilities', alias ? {alias: requireAlias(alias)} : {});
   }
 
   async uploadModelFile(alias: string, bytes: Uint8Array, mimeType: string) {
@@ -585,12 +565,6 @@ export class ReachAiResources {
     if (!response.ok || !response.body) {
       throw new Error(`ReachAI chat stream returned HTTP ${response.status}`);
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-    let eventName = 'message';
-    let dataLines: string[] = [];
-
     const parseChatEvent = (name: string, joined: string): ChatStreamEvent => {
       const parsed = joined.trim() ? (JSON.parse(joined) as Record<string, unknown>) : {};
       const type = typeof parsed.type === 'string' ? parsed.type : name;
@@ -624,36 +598,7 @@ export class ReachAiResources {
       };
     };
 
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (line === '') {
-          if (dataLines.length > 0) {
-            yield parseChatEvent(eventName, dataLines.join('\n'));
-            dataLines = [];
-          }
-          eventName = 'message';
-        } else if (line.startsWith(':')) {
-          continue;
-        } else if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim();
-        } else if (line.startsWith('data:')) {
-          const piece = line.slice(5);
-          dataLines.push(piece.startsWith(' ') ? piece.slice(1) : piece);
-        }
-      }
-    }
-    if (buffer.startsWith('data:')) {
-      const piece = buffer.slice(5);
-      dataLines.push(piece.startsWith(' ') ? piece.slice(1) : piece);
-    }
-    if (dataLines.length > 0) {
-      yield parseChatEvent(eventName, dataLines.join('\n'));
-    }
+    yield* readEvents(response.body, parseChatEvent);
   }
 
   async embed(modelAlias: string, texts: string[], fallbackAliases?: string[]): Promise<EmbeddingResult> {
@@ -714,20 +659,7 @@ export class ReachAiResources {
     const payload: Record<string, unknown> = { promptKey: promptKey.trim() };
     if (options.version !== undefined) payload.version = options.version;
     if (options.label?.trim()) payload.label = options.label.trim();
-    const raw = await this.invoke<PromptTemplateView>('prompts/get', payload);
-    const version = raw.version ?? raw.versionNo;
-    const resolvedLabel = raw.resolvedLabel ?? raw.label;
-    const systemTemplate = raw.systemTemplate ?? raw.systemPrompt;
-    const userTemplate = raw.userTemplate ?? raw.userPrompt;
-    const contentDigest = raw.contentDigest ?? raw.digest;
-    return {
-      ...raw,
-      ...(version !== undefined ? { version, versionNo: version } : {}),
-      ...(resolvedLabel !== undefined ? { resolvedLabel, label: resolvedLabel } : {}),
-      ...(systemTemplate !== undefined ? { systemTemplate, systemPrompt: systemTemplate } : {}),
-      ...(userTemplate !== undefined ? { userTemplate, userPrompt: userTemplate } : {}),
-      ...(contentDigest !== undefined ? { contentDigest, digest: contentDigest } : {}),
-    };
+    return this.invoke<PromptTemplateView>('prompts/get', payload);
   }
 
   async renderPrompt(
@@ -740,19 +672,10 @@ export class ReachAiResources {
     if (options.version !== undefined) payload.version = options.version;
     if (options.label?.trim()) payload.label = options.label.trim();
     const raw = await this.invoke<Omit<RenderedPrompt, 'toChatMessages'>>('prompts/render', payload);
-    const version = raw.version ?? raw.versionNo;
-    const resolvedLabel = raw.resolvedLabel ?? raw.label;
-    const contentDigest = raw.contentDigest ?? raw.digest;
-    const normalized: Omit<RenderedPrompt, 'toChatMessages'> = {
-      ...raw,
-      ...(version !== undefined ? { version, versionNo: version } : {}),
-      ...(resolvedLabel !== undefined ? { resolvedLabel, label: resolvedLabel } : {}),
-      ...(contentDigest !== undefined ? { contentDigest, digest: contentDigest } : {}),
-    };
     return {
-      ...normalized,
+      ...raw,
       toChatMessages(): ChatMessage[] {
-        return promptToChatMessages(normalized);
+        return promptToChatMessages(raw);
       },
     };
   }
@@ -777,10 +700,6 @@ export class ReachAiResources {
     const data = await this.invoke<KnowledgeEvidence[]>('knowledge/search', payload);
     if (!Array.isArray(data)) throw new Error('Expected knowledge evidence list');
     return data;
-  }
-
-  async search(knowledgeAlias: string, query: string, topK = 5): Promise<KnowledgeEvidence[]> {
-    return this.searchKnowledge(knowledgeAlias, query, topK);
   }
 
   async storePut(
@@ -858,6 +777,7 @@ export class ReachAiClient {
     this.fetcher = options.fetch || fetch;
   }
 
+  businessIndex(code:string) { return this.resources.businessIndex(code); }
   listAvailableModels(alias?: string) { return this.resources.listAvailableModels(alias); }
   uploadModelFile(alias: string, bytes: Uint8Array, mimeType: string) { return this.resources.uploadModelFile(alias, bytes, mimeType); }
   ocr(alias: string, fileRef: string) { return this.resources.ocr(alias, fileRef); }
@@ -987,29 +907,36 @@ export class ReachAiClient {
     graphs: Array<ReachGraph | Record<string, unknown>>,
     apply = true,
   ): Promise<Record<string, unknown>> {
-    const items = graphs.map((g) => (g instanceof ReachGraph ? g.toDefinition() : { ...g }));
+    const items = graphs.map((graph) => {
+      if (graph instanceof ReachGraph) return graph.toDefinition();
+      const spec = graph.graphSpec as { nodes?: Array<{ type: string; config?: Record<string, unknown> }> } | undefined;
+      for (const node of spec?.nodes ?? []) {
+        validateNodeFields(node.type.trim().toUpperCase(), node.config ?? {});
+      }
+      return { ...graph };
+    });
     return this.syncRegistryDefinitions('agent-graphs', 'graphs', items, apply);
   }
 
   async syncAgents(
     agents: Array<ReachAgent | ReachAgentDefinition>,
-    apply = true,
   ): Promise<Record<string, unknown>> {
+    if (arguments.length !== 1) throw new TypeError('Agent registration does not support preview');
     const items = agents.map((a) => (a instanceof ReachAgent ? a.toJSON() : { ...a }));
-    return this.syncRegistryDefinitions('agents', 'agents', items, apply);
+    return this.syncRegistryDefinitions('agents', 'agents', items);
   }
 
   private async syncRegistryDefinitions(
     resource: string,
     collectionKey: string,
-    items: unknown[],
-    apply: boolean,
+    items: Array<{ code?: unknown; revision?: unknown }>,
+    apply?: boolean,
   ): Promise<Record<string, unknown>> {
     const path = `/api/registry/projects/${encodeURIComponent(this.resources.projectCode)}/${resource}/sync`;
     const body = {
       syncId: randomUUID(),
       source: 'SDK',
-      apply: Boolean(apply),
+      ...(collectionKey === 'graphs' ? { apply } : {}),
       [collectionKey]: items,
     };
     const raw = Buffer.from(JSON.stringify(body), 'utf8');
@@ -1023,10 +950,22 @@ export class ReachAiClient {
     if (!response.ok) {
       throw new Error(`ReachAI ${resource}/sync returned HTTP ${response.status}`);
     }
-    const envelope = (await response.json()) as { code?: number; data?: Record<string, unknown> };
-    if (envelope && envelope.code !== undefined && envelope.code !== 200) {
-      throw new Error(`ReachAI ${resource}/sync failed`);
+    const result = await response.json() as Record<string, unknown>;
+    const receipts = result?.items;
+    if (!Array.isArray(receipts) || 'code' in result || 'data' in result || receipts.length !== items.length
+        || (collectionKey === 'graphs' && result.received !== items.length)) {
+      throw new Error('Invalid registry sync response');
     }
-    return envelope?.data && typeof envelope.data === 'object' ? envelope.data : (envelope as Record<string, unknown>);
+    for (const [index, item] of items.entries()) {
+      const receipt = receipts[index];
+      if (collectionKey === 'graphs') {
+        if (!receipt?.graphCode || receipt.graphCode !== item.code) throw new Error('Invalid workflow receipt');
+      } else if (!receipt?.code || receipt.code !== item.code || !Number.isSafeInteger(receipt.revision)
+          || typeof item.revision !== 'number' || receipt.revision < item.revision
+          || !['CREATED', 'UPDATED', 'UNCHANGED', 'STALE', 'SUPERSEDED'].includes(receipt.status)) {
+        throw new Error('Invalid Agent receipt');
+      }
+    }
+    return result;
   }
 }

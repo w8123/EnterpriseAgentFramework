@@ -26,9 +26,8 @@ class RuntimeWorkflowDocumentCanonicalizerTest {
                     {
                       "id": "lookup",
                       "type": "TOOL",
-                      "config": {
-                        "qualifiedName": "orders.lookup"
-                      }
+                      "ref": {"kind":"TOOL","qualifiedName":"orders.lookup"},
+                      "config": {"inputMapping":{"qualifiedName":"params.name"}}
                     },
                     {"id": "answer", "type": "ANSWER"}
                   ],
@@ -55,7 +54,24 @@ class RuntimeWorkflowDocumentCanonicalizerTest {
         assertFalse(graph.has("runtimeHint"));
         assertFalse(graph.has("layout"));
         JsonNode lookupConfig = graph.path("nodes").get(0).path("config");
-        assertEquals("orders.lookup", lookupConfig.path("qualifiedName").asText());
+        assertEquals("orders.lookup", graph.path("nodes").get(0).path("ref").path("qualifiedName").asText());
+        assertEquals("params.name", lookupConfig.path("inputMapping").path("qualifiedName").asText());
+        assertFalse(lookupConfig.has("qualifiedName"));
+    }
+
+    @Test
+    void rejectsRetiredOrMalformedFieldsOnWorkingCopyAndSdkSync() {
+        for (String pair : java.util.List.of("TOOL:qualifiedName", "TOOL:ref", "TOOL:toolName", "TOOL:arguments",
+                "PAGE_ACTION:route", "PAGE_ACTION:confirmRequired", "INTERACTION:type", "INTERACTION:mode",
+                "PAGE_ACTION:confirm", "PAGE_ACTION:routePattern", "INTERACTION:interactionType",
+                "TOOL:args", "TOOL:inputMapping", "PAGE_ACTION:args", "PAGE_ACTION:inputMapping")) {
+            var parts = pair.split(":");
+            var error = assertThrows(IllegalArgumentException.class, () -> canonicalizer.canonicalizeGraphSpecJson("""
+                    {"schemaVersion":2,"entryNodeId":"x","exitNodeIds":["x"],"edges":[],
+                     "nodes":[{"id":"x","type":"%s","config":{"%s":null}}]}
+                    """.formatted(parts[0], parts[1])));
+            assertTrue(error.getMessage().contains("config." + parts[1]), pair);
+        }
     }
 
     @Test

@@ -3,9 +3,7 @@ package com.enterprise.ai.control.mcp.application.platform;
 import com.enterprise.ai.control.identity.*;
 import com.enterprise.ai.control.mcp.application.port.McpPlatformApiMarketPort;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.server.ResponseStatusException;
 import java.util.*;
 import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -17,18 +15,18 @@ class McpPlatformApiMarketServiceTest {
             new PlatformAuthenticatedSession(new PlatformPrincipal(42L, "operator", "操作员"), "session", null, List.of(),
                     List.of("platform:read", "platform:write"), List.of()));
 
-    @Test void lostSelectionIsUnknownAndNotResent() {
-        Map<String, Object> body = Map.of("projectId", 3);
-        doThrow(new IllegalStateException("lost")).when(market).select(actor.session(), "erp.customer", body);
-        assertEquals(202, service.select(actor, "erp.customer", body).getStatusCode().value());
-        verify(market, times(1)).select(actor.session(), "erp.customer", body);
-
-        doReturn(ResponseEntity.status(503).build()).when(market).updateStatus(actor.session(), 7L, Map.of("status", "DISABLED"));
-        assertEquals(202, service.updateStatus(actor, 7L, Map.of("status", "DISABLED")).getStatusCode().value());
-    }
-
-    @Test void definiteRefusalsAreReturnedAsTheyAre() {
-        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(market).select(actor.session(), "erp.customer", Map.of());
-        assertThrows(ResponseStatusException.class, () -> service.select(actor, "erp.customer", Map.of()));
+    @Test void onlyDiscoveryOperationsDelegateWithTheAuthenticatedSession() {
+        assertEquals(List.of("ENTRIES", "ENTRY", "STATS", "CATEGORIES", "SOURCES"),
+                Arrays.stream(McpPlatformApiMarketPort.Read.values()).map(Enum::name).toList());
+        for (var operation : McpPlatformApiMarketPort.Read.values()) {
+            String key = operation == McpPlatformApiMarketPort.Read.ENTRY ? "erp.customer" : null;
+            Map<String, String> query = operation == McpPlatformApiMarketPort.Read.ENTRIES
+                    ? Map.of("keyword", "customer") : Map.of();
+            var response = ResponseEntity.ok(Map.of("result", operation.name()));
+            doReturn(response).when(market).read(actor.session(), operation, key, query);
+            assertSame(response, service.read(actor, operation, key, query));
+            verify(market).read(actor.session(), operation, key, query);
+        }
+        verifyNoMoreInteractions(market);
     }
 }

@@ -69,7 +69,7 @@ class RuntimeMcpTracePersistenceTest {
         roots = (RuntimeTraceRootService) proxy.getProxy();
         service = new RuntimeMcpToolExecutionService(capabilities, graph,
                 new com.enterprise.ai.runtime.workflow.RuntimePublishedWorkflowSnapshotReader(versions), roots,
-                new RuntimeTraceEvidenceWriter(spans, mock(RuntimeToolCallLogMapper.class)), runs, json, executor, scheduler);
+                new RuntimeTraceEvidenceWriter(spans, mock(RuntimeToolCallLogMapper.class)), runs, json, executor, scheduler, null, null);
     }
 
     @AfterEach
@@ -297,7 +297,7 @@ class RuntimeMcpTracePersistenceTest {
         version.setWorkflowId("wf-orders");
         version.setStatus("ACTIVE");
         version.setGraphSpecSnapshotJson("{\"nodes\":[],\"edges\":[]}");
-        version.setSnapshotJson("{\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
+        version.setSnapshotJson("{\"id\":\"wf-orders\",\"projectId\":8,\"projectCode\":\"orders\",\"defaultModelInstanceId\":null}");
         when(versions.selectById(44L)).thenReturn(version);
         when(graph.execute(any(), anyMap(), any(), any(), any())).thenReturn(new RuntimeGraphSpecExecutionResult(
                 true, "OK", "private-answer", null, null, List.of(Map.of("nodeId", "start")), Map.of("workflowNodeTraces", traces)));

@@ -1,3 +1,4 @@
+import { businessMethodFixture } from '@/test/fixtures/businessMethod'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import ProjectBackgroundDraft from './ProjectBackgroundDraft.vue'
@@ -22,10 +23,10 @@ beforeEach(() => {
     { id: 'llm', name: '对话模型', status: 'ACTIVE', modelType: 'LLM' },
     { id: 'ignored', name: '其他项目模型', status: 'ACTIVE', modelType: 'LLM', projectCode: 'other' },
   ] })
-  const method = { projectId: 5, projectCode: 'store', status: 'ACCEPTED', title: '出库登记' }
-  calls.methods.mockResolvedValue({ data: { records: [
-    method, { ...method, title: '旧方法', status: 'REMOVED' },
-    { ...method, title: '其他项目', projectId: 6 }, { ...method, title: '密码重置' },
+  const method = businessMethodFixture({ projectId: 5, projectCode: 'store', title: '出库登记' })
+  calls.methods.mockResolvedValue({ data: { current: 1, size: 50, pages: 1, total: 3, records: [
+    method, { ...method, assetId: 502, title: '其他项目', projectCode: 'other' },
+    { ...method, assetId: 503, title: '密码重置' },
   ] } })
   calls.apis.mockResolvedValue({ data: { records: [
     { ...method, sourceStatus: 'ACCEPTED', qualifiedName: '库存查询', url: 'https://internal.invalid' },
@@ -52,6 +53,20 @@ it('requires review before calling the model, then an explicit apply before appe
   expect(ui.emitted('apply')).toBeUndefined()
   await ui.findAll('button')[2].trigger('click')
   expect(ui.emitted('apply')).toEqual([['已有说明\n\n仓库管理系统']])
+  ui.unmount()
+})
+
+it('excludes the entire invalid method page from the draft while preserving other sources', async () => {
+  const method = businessMethodFixture({ projectId: 5, projectCode: 'store', title: '出库登记' })
+  calls.methods.mockResolvedValueOnce({ data: { current: 1, size: 50, pages: 1, total: 2, records: [
+    method, { ...method, assetId: 502, title: '旧方法', status: 'REMOVED' },
+  ] } })
+  const ui = render()
+  await ui.get('button').trigger('click')
+  await flushPromises()
+  expect(ui.text()).toContain('库存查询')
+  expect(ui.text()).not.toMatch(/旧方法|出库登记/)
+  expect(calls.chat).not.toHaveBeenCalled()
   ui.unmount()
 })
 

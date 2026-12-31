@@ -2,6 +2,104 @@ import { describe, expect, it } from 'vitest'
 import { generateJavaReachGraphCode } from './workflowJavaCodegen'
 
 describe('workflowJavaCodegen', () => {
+  it('keeps safe long values, fractions and native arrays in child inputs', () => {
+    const inputs = { data: [2147483648, -2147483649, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 1.5, false, null] }
+    const graphSpec = { nodes: [{ id: 'a', type: 'SUB_WORKFLOW', config: { workflowId: 'child', versionId: 7, inputs } }] }
+    const { javaSource } = generateJavaReachGraphCode({ graphSpec })
+    expect(javaSource).toContain('Arrays.<Object>asList(Long.valueOf(2147483648L), Long.valueOf(-2147483649L), '
+      + 'Long.valueOf(9007199254740991L), Long.valueOf(-9007199254740991L), Double.valueOf(1.5), Boolean.FALSE, null)')
+  })
+
+  it.each([1e20, 1e21, Number.MAX_SAFE_INTEGER + 1, Number.MIN_SAFE_INTEGER - 1, NaN, Infinity, -Infinity])(
+    'rejects unsafe or non-finite numbers in nested Java values (%s)', budget => {
+      const inputs = { options: [{ budget }] }
+      const graphSpec = { nodes: [{ id: 'a', type: 'SUB_WORKFLOW', config: { workflowId: 'child', versionId: 7, inputs } }] }
+      expect(() => generateJavaReachGraphCode({ graphSpec })).toThrow('Java 导出不支持非有限数或超出 JavaScript 安全整数范围')
+    },
+  )
+
+  it('keeps snapshot writes separate from repeated ordered set calls', () => {
+    const graphSpec = { nodes: [
+      { id: 'seed', type: 'VARIABLE_ASSIGN', config: { assignments: { n: 0, old: 'var.n' }, operations: [] } },
+      { id: 'steps', type: 'VARIABLE_ASSIGN', config: { assignments: {}, operations: [
+        { target: 'n', operator: 'set', value: false },
+        { target: 'copy', value: 'var.n' },
+        { target: 'var.n', operator: 'set', value: null },
+      ], outputAlias: 'done' } },
+    ] }
+    const { javaSource } = generateJavaReachGraphCode({ graphSpec })
+    expect(javaSource.split('\n').map(line => line.trim()).filter(line => /^\.(variableAssign|assign|outputAlias)/.test(line)))
+      .toEqual([
+        '.variableAssign("seed")', '.assign("n", Integer.valueOf(0))', '.assign("old", "var.n")',
+        '.variableAssign("steps")', '.assignOp("n", "set", Boolean.FALSE)', '.assignOp("copy", "set", "var.n")',
+        '.assignOp("var.n", "set", null)', '.outputAlias("done")',
+      ])
+  })
+
+  it.each([
+    {}, { assignments: { n: 1 }, operations: [{ target: 'other', operator: 'clear' }] },
+    { assignments: { n: 1, '$.var.n': 2 } }, { operations: [null] }, { operations: [{ target: '' }] },
+    { assignments: [], operations: [{ target: 'n' }] }, { assignments: { n: 1 }, operations: null },
+    { operations: [{ target: 'n', operator: 'invalid' }] },
+    ...['overwrite', 'add', 'subtract'].map(operator => ({ operations: [{ target: 'n', operator, value: 1 }] })),
+  ])('rejects malformed VARIABLE_ASSIGN before emitting Java %#', config => {
+    const graphSpec = { nodes: [{ id: 'bad', type: 'VARIABLE_ASSIGN', config }] }
+    expect(() => generateJavaReachGraphCode({ graphSpec })).toThrow(/VARIABLE_ASSIGN/)
+  })
+
+  it('exports node-local aliases for the workflow default, media, retrieval and query rewriting without platform pins', () => {
+    const model = { kind: 'MODEL', alias: 'summary', target: 'physical-default' }
+    const graphSpec = { nodes: [
+      { id: 'summary', type: 'LLM', config: {
+        modelInstanceId: model.target, sdkResourceAccess: { bindings: [model] },
+      } },
+      { id: 'ocr', type: 'LLM', config: {
+        modelInstanceId: 'physical-scan', modelOperation: 'OCR', mediaInput: 'params.receipt',
+        sdkResourceAccess: { bindings: [{ kind: 'MODEL_OCR', alias: 'receipt', target: 'physical-scan' }] },
+      } },
+      { id: 'kb', type: 'KNOWLEDGE_RETRIEVAL', config: {
+        queryRewriteEnabled: true, queryRewriteModelInstanceId: 'physical-rewrite', maxRewriteQueries: 2,
+        knowledgeBaseCodes: ['physical-a', 'physical-b'],
+        sdkKnowledgeBindings: [
+          { baseId: 11, code: 'physical-a', projectCode: 'erp', workspaceId: 'team-one' },
+          { baseId: 12, code: 'physical-b', projectCode: 'erp' },
+        ],
+        sdkResourceAccess: { projectId: 7, projectCode: 'erp', bindings: [
+          { kind: 'MODEL', alias: 'rewrite', target: 'physical-rewrite' },
+          { kind: 'KNOWLEDGE', alias: 'returns', target: '12' },
+          { kind: 'KNOWLEDGE', alias: 'orders', target: '11', workspaceId: 'team-one' },
+        ] },
+      } },
+    ] }
+    const original = JSON.stringify(graphSpec)
+    const result = generateJavaReachGraphCode({ defaultModelInstanceId: model.target, graphSpec })
+    expect(JSON.stringify(graphSpec)).toBe(original)
+    expect(result.warnings).toEqual([])
+    expect(result.javaSource).toContain('.modelInstanceId("summary")')
+    expect(result.javaSource).toContain('.nodeModel("receipt")')
+    expect(result.javaSource).toContain('.config("modelOperation", "OCR")')
+    expect(result.javaSource).toContain('.retrieve("kb", "orders"')
+    expect(result.javaSource).toContain('.knowledgeBase("returns")')
+    expect(result.javaSource).toContain('.queryRewrite(true, "rewrite", Integer.valueOf(2))')
+    expect(result.javaSource).not.toMatch(/physical-|sdkResourceAccess|sdkKnowledgeBindings|team-one/)
+  })
+
+  it('retains distinct aliases for the same model and does not choose an arbitrary default', () => {
+    const graphSpec = { nodes: ['classify', 'extract'].map((alias, index) => ({
+      id: alias, type: index ? 'PARAMETER_EXTRACT' : 'INTENT_CLASSIFIER',
+      config: {
+        modelInstanceId: 'physical-default', ...(index ? { extractMode: 'llm' } : { strategy: 'HYBRID' }),
+        sdkResourceAccess: { bindings: [{ kind: 'MODEL', target: 'physical-default', alias }] },
+      },
+    })) }
+    const result = generateJavaReachGraphCode({ defaultModelInstanceId: 'physical-default', graphSpec })
+    expect(result.warnings).toEqual([])
+    expect(result.javaSource).toContain('.nodeModel("classify")')
+    expect(result.javaSource).toContain('.nodeModel("extract")')
+    expect(result.javaSource).not.toContain('.modelInstanceId(')
+    expect(result.javaSource).not.toContain('physical-default')
+  })
+
   it('generates Java 8 ReachGraph DSL and ReachWorkflowClient snippet for full-featured workflows', () => {
     const graphSpec = {
       schemaVersion: 2,
@@ -29,8 +127,7 @@ describe('workflowJavaCodegen', () => {
           errorPolicy: { timeoutMs: 15000 },
           config: {
             modelInstanceId: 'qwen-max',
-            systemPrompt: '输出风控 JSON',
-            userPrompt: '订单 {{ params.orderId }}',
+            messages: [{ role: 'system', content: '输出风控 JSON' }, { role: 'user', content: '订单 {{ params.orderId }}' }],
             outputFormat: 'json',
             structuredOutput: true,
             strictJsonSchema: true,
@@ -87,7 +184,8 @@ describe('workflowJavaCodegen', () => {
             title: '高风险退款确认',
             prompt: '确认退款订单 {{ params.orderId }}？',
             timeoutSeconds: 7200,
-            approverRoleCodes: ['FINANCE_LEAD'],
+            approverMode: 'ASSIGNED',
+            approverRoles: ['FINANCE_LEAD'],
           },
         },
         {
@@ -141,10 +239,11 @@ describe('workflowJavaCodegen', () => {
 
     expect(result.className).toBe('OrderRefundFlowWorkflowConfiguration')
     expect(result.methodName).toBe('orderRefundFlowWorkflow')
-    expect(result.warnings).toEqual([])
+    expect(result.warnings).toEqual([expect.stringContaining('模型实例 ID')])
+    expect(result.javaSource).toContain('登记前请将未匹配授权的模型实例 ID')
     expect(result.javaSource).toContain('ReachGraph.workflow("order-refund-flow")')
     expect(result.javaSource).toContain('.env("refundLimit", Integer.valueOf(500))')
-    expect(result.javaSource).toContain('.inputField("orderId", "string", true, "订单号")')
+    expect(result.javaSource).toContain('.config("fields", Arrays.<Object>asList(mapOf("name", "orderId", "type", "string", "required", Boolean.TRUE, "description", "订单号")')
     expect(result.javaSource).toContain('.outputSchemaField("riskLevel", "string", true, "风险等级")')
     expect(result.javaSource).toContain('.strictJsonSchema(true)')
     expect(result.javaSource).toContain('.contextVariable("params.orderId")')
@@ -162,7 +261,10 @@ describe('workflowJavaCodegen', () => {
     expect(result.javaSource).toContain('.entry("start_input")')
     expect(result.javaSource).toContain('.exit("approved_reply", "rejected_reply")')
     expect(result.clientSnippet).toContain('reachWorkflowClient.run("order-refund-flow", inputs)')
-    expect(result.clientSnippet).toContain('reachWorkflowClient.approve(')
+    expect(result.clientSnippet).not.toContain('reachWorkflowClient.approve(')
+    expect(result.clientSnippet).not.toContain('reachWorkflowClient.stream(')
+    expect(result.clientSnippet.match(/reachWorkflowClient[.]run[(]/g)).toHaveLength(1)
+    expect(result.clientSnippet).toContain('授权审批人')
     expect(result.clientSnippet).toContain('inputs.put("orderId"')
   })
 
@@ -208,6 +310,7 @@ describe('workflowJavaCodegen', () => {
           },
         },
         { id: 'par', type: 'PARALLEL', config: { maxConcurrency: 3, failureMode: 'CONTINUE' } },
+        { id: 'branch', type: 'TEMPLATE', config: { template: '订单 {{ params.q }}' } },
         { id: 'sub', type: 'SUB_WORKFLOW', config: { workflowId: 'wf_sub', versionId: 9, inputs: { q: 'params.q' } } },
         {
           id: 'agg',
@@ -221,6 +324,8 @@ describe('workflowJavaCodegen', () => {
       edges: [
         { from: 'list_op', to: 'loop1', condition: 'always' },
         { from: 'loop1', to: 'par', condition: 'always' },
+        { from: 'par', to: 'branch', condition: 'always' },
+        { from: 'branch', to: 'agg', condition: 'always' },
         { from: 'par', to: 'sub', condition: 'always' },
         { from: 'sub', to: 'agg', condition: 'always' },
       ],
@@ -257,7 +362,7 @@ describe('workflowJavaCodegen', () => {
           id: 'vlm',
           type: 'LLM',
           config: {
-            userPrompt: '核对票据',
+            messages: [{ role: 'user', content: '核对票据' }],
             visionEnabled: true,
             visionInputs: ['params.photoUrl'],
           },
@@ -271,7 +376,7 @@ describe('workflowJavaCodegen', () => {
     expect(result.javaSource).toContain('.vision("params.photoUrl")')
   })
 
-  it('emits conversationVariables, MCP_CALL, PAGE_ACTION, Python CODE, canonical HUMAN_APPROVAL, KNOWLEDGE, and INTERACTION fields without warnings', () => {
+  it('exports general workflow fields and warns about unbound knowledge, unsupported writes and secrets', () => {
     const graphSpec = {
       schemaVersion: 2,
       entryNodeId: 'py_code',
@@ -308,8 +413,6 @@ describe('workflowJavaCodegen', () => {
             knowledgeBaseCode: 'kb_faq',
             titleExpression: '新知识',
             contentExpression: 'lastOutput',
-            tags: ['auto', 'verified'],
-            writeMode: 'publish',
           },
         },
         {
@@ -379,15 +482,18 @@ describe('workflowJavaCodegen', () => {
     }
 
     const result = generateJavaReachGraphCode({ code: 'poly-parity', graphSpec })
-    expect(result.warnings).toHaveLength(1)
-    expect(result.warnings[0]).toContain('REACHAI_APPROVAL_WEBHOOK_SECRET')
+    expect(result.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('知识库编码'),
+      expect.stringContaining('KNOWLEDGE_WRITE'),
+      expect.stringContaining('REACHAI_APPROVAL_WEBHOOK_SECRET'),
+    ]))
     expect(result.javaSource).toContain('.conversationVar("turnCount", "integer", Integer.valueOf(0), "轮次计数")')
     expect(result.javaSource).toContain('.language("python")')
     expect(result.javaSource).toContain('.rerankEnabled(true)')
     expect(result.javaSource).toContain('.metadataFilters(')
     expect(result.javaSource).toContain('.metadataFilterLogic("OR")')
-    expect(result.javaSource).toContain('.tags("auto", "verified")')
-    expect(result.javaSource).toContain('.mode("publish")')
+    expect(result.javaSource).not.toContain('.tags(')
+    expect(result.javaSource).not.toContain('.mode("publish")')
     expect(result.javaSource).toContain('.mcpCall("mcp_node", "https://mcp.example.com/rpc", "inventory.lookup")')
     expect(result.javaSource).toContain('.approverMode("ASSIGNED")')
     expect(result.javaSource).toContain('.approverUsers("alice")')
@@ -428,7 +534,6 @@ describe('workflowJavaCodegen', () => {
           id: 'llm_nested',
           type: 'LLM',
           config: {
-            userPrompt: '{{ nodeOutput.doc_ext }}',
             structuredOutput: true,
             schemaRepairRetries: 2,
             memoryEnabled: true,
@@ -457,6 +562,7 @@ describe('workflowJavaCodegen', () => {
           type: 'PARALLEL',
           config: { mode: 'DYNAMIC_MAP', itemsExpression: 'nodeOutput.llm_nested.items', maxConcurrency: 4, failureMode: 'CONTINUE' },
         },
+        { id: 'worker', type: 'TEMPLATE', config: { template: '{{ item }}' } },
         { id: 'f_out', type: 'FILE_OUTPUT', name: '输出报表', config: { fileName: 'out.xlsx', sourceExpression: 'nodeOutput.llm_nested.items' } },
       ],
       edges: [
@@ -465,12 +571,13 @@ describe('workflowJavaCodegen', () => {
         { from: 'param_ext', to: 'llm_nested', condition: 'always' },
         { from: 'llm_nested', to: 'mcp_ext', condition: 'always' },
         { from: 'mcp_ext', to: 'dyn_par', condition: 'always' },
-        { from: 'dyn_par', to: 'f_out', condition: 'always' },
+        { from: 'dyn_par', to: 'worker', condition: 'always' },
+        { from: 'worker', to: 'f_out', condition: 'always' },
       ],
     }
 
     const res = generateJavaReachGraphCode({ code: 's4-java-suite', graphSpec })
-    expect(res.warnings).toEqual([])
+    expect(res.warnings).toContainEqual(expect.stringContaining('模型实例 ID'))
     expect(res.javaSource).toContain('.fileInput("f_in", "params.file")')
     expect(res.javaSource).toContain('.maxChars(16000)')
     expect(res.javaSource).toContain('.nodeModel("qwen-turbo")')

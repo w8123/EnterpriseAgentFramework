@@ -40,7 +40,9 @@ public class PersonnelController {
     record UnitChange(String revision, Unit unit, boolean remove) {}
     record Assignment(String revision, String employeeNo, List<Appointment> appointments, List<Long> teamIds) {}
     record SignIn(String revision, String username, String password, String loginProvider, String loginSubject) {}
-    record Association(String revision, long businessId, long previousUserId, String reason) {}
+    record BoundAccount(String projectCode, String externalUserId) {}
+    record Association(String revision, long businessId, long previousUserId, String reason, List<BoundAccount> accounts) {}
+    record Disassociation(String revision, String reason, List<BoundAccount> accounts) {}
     record Effective(String role, String scope, String project, List<String> permissions) {}
     record Derived(String project, String rule, String role) {}
 
@@ -139,6 +141,18 @@ public class PersonnelController {
         audit.record(actor,"PERSONNEL_SIGN_IN_ENABLED","PLATFORM_USER",String.valueOf(id),Map.of("source",source));
     }
 
+    // Account changes can arrive independently of a personnel-directory revision (for example, SDK sync).
+    private void verifyAccounts(long businessId, List<BoundAccount> expected) {
+        var current = db.query("""
+                select app_id,external_user_id from control_external_user_binding
+                where business_user_id=? order by id for update
+                """, (rs,n) -> new BoundAccount(rs.getString(1),rs.getString(2)), businessId);
+        if (expected == null || current.isEmpty() || current.size() != expected.size()
+                || !new HashSet<>(current).equals(new HashSet<>(expected))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "业务账号已变化，请刷新后重新核对全部账号");
+        }
+    }
+
     @PostMapping("/{id}/associate")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
@@ -161,10 +175,51 @@ public class PersonnelController {
                 for update
                 """,Long.class,from,command.businessId());
         if (source.size()!=1) throw bad("只能关联尚未登录、任职或授权的独立 SDK 档案");
+        directory.requireHandoverComplete(from);
+        if (!db.queryForList("""
+                select resource_id from control_resource_grant where subject_type='USER' and subject_id=? limit 1 for update
+                """,String.class,Long.toString(from)).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"独立 SDK 档案仍有资源授权，请先移除");
+        }
+        verifyAccounts(command.businessId(), command.accounts());
         db.update("update control_personnel_identity set user_id=? where business_user_id=? and user_id=?",id,command.businessId(),from);
-        db.update("update control_platform_user set status='INACTIVE',source_provider='ARCHIVED_SDK' where id=?",from);
+        // Keep a unique archive key even when this same business subject is detached and associated again.
+        db.update("update control_platform_user set status='INACTIVE',source_provider='ARCHIVED_SDK',external_subject=? where id=?",
+                "archived:" + from, from);
         audit.record(actor,"PERSONNEL_IDENTITY_LINKED","PLATFORM_USER",String.valueOf(id),
                 Map.of("previousUserId",from,"businessId",command.businessId(),"reason",reason));
+    }
+
+    @PostMapping("/{id}/identities/{businessId}/unbind")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Transactional
+    public void unbindIdentity(HttpServletRequest request, @PathVariable long id, @PathVariable long businessId,
+                               @RequestBody Disassociation command) {
+        var actor = admin(request);
+        directory.lock(command.revision());
+        String reason = required(command.reason(), 256);
+        var currentUser = users.selectById(id);
+        if (currentUser == null) throw bad("人员不存在");
+        if (!detachable(currentUser.getSourceProvider(), currentUser.getExternalSubject(), businessId)) {
+            throw bad("独立自动建档的业务身份无需解除关联");
+        }
+        var bound = db.queryForList(
+                "select business_user_id from control_personnel_identity where user_id=? and business_user_id=? for update",
+                Long.class, id, businessId);
+        if (bound.size() != 1) throw bad("该业务身份未关联到此人员");
+        verifyAccounts(businessId, command.accounts());
+        var names = db.queryForList("select coalesce(display_name, global_user_id) from control_business_user where id=?",
+                String.class, businessId);
+        if (names.size() != 1) throw bad("业务身份不存在");
+        String detachedName = names.get(0) == null || names.get(0).isBlank()
+                ? "业务用户 #" + businessId
+                : names.get(0);
+        long detachedUserId = directory.provision("SDK", "business:" + businessId, detachedName,
+                "ACTIVE".equals(currentUser.getStatus()) ? "ACTIVE" : "INACTIVE");
+        db.update("update control_personnel_identity set user_id=? where business_user_id=? and user_id=?",
+                detachedUserId, businessId, id);
+        audit.record(actor, "PERSONNEL_IDENTITY_UNLINKED", "PLATFORM_USER", String.valueOf(id),
+                Map.of("businessId", businessId, "detachedUserId", detachedUserId, "reason", reason));
     }
 
     @PostMapping("/import/preview")

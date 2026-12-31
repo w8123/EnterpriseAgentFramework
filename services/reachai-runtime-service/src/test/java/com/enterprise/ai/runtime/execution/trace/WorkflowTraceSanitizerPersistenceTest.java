@@ -152,7 +152,7 @@ class WorkflowTraceSanitizerPersistenceTest {
         input.put("traceId", "trace-1");
         input.put("entryType", "API");
 
-        SupervisorExecutionTraceService.TraceHandle handle = service.begin(agent, config, List.of(), input);
+        SupervisorExecutionTraceService.TraceHandle handle = service.begin(agent, config, List.of(), input, null);
         service.plan(handle, agent, config, input, 1, Map.of(
                 "reason", planReason,
                 "steps", List.of(planReason), "workflowToolNames", List.of("wf_tool")));
@@ -164,7 +164,7 @@ class WorkflowTraceSanitizerPersistenceTest {
                 new com.enterprise.ai.runtime.runops.RuntimeGuardDecisionWriter(guardLogMapper),
                 mock(com.enterprise.ai.runtime.supervisor.SupervisorApprovalInteractionService.class), new ObjectMapper());
         policy.evaluate(handle, agent, config, deniedTool, input,
-                Map.of("q", q, "searchText", searchText, "customerValue", customerValue), null);
+                Map.of("q", q, "searchText", searchText, "customerValue", customerValue), null, null, com.enterprise.ai.runtime.execution.policy.RuntimeEvalExecutionContext.none());
 
         Map<String, Object> resultMetadata = new LinkedHashMap<>();
         resultMetadata.put("answer", httpBody);
@@ -206,7 +206,7 @@ class WorkflowTraceSanitizerPersistenceTest {
                         "customerValue", customerValue,
                         "nested", Map.of("q", q),
                         "toolName", "wf_tool"),
-                false, "RUNTIME_HTTP_STATUS_500", httpBody, 12L, resultMetadata);
+                false, "RUNTIME_HTTP_STATUS_500", httpBody, 12L, resultMetadata, null);
         lifecycle.rejectAgent("rejected-trace",
                 new AgentTarget(agent.id(), agent.keySlug(), agent.name(), agent.projectId(), agent.projectCode()),
                 input, "AGENT_POLICY_DENIED", rejectionMessage, null);
@@ -221,6 +221,10 @@ class WorkflowTraceSanitizerPersistenceTest {
         verify(runMapper, atLeast(2)).insert(runs.capture());
         verify(guardLogMapper).insert(guardLogs.capture());
 
+        var workflowNodes = spans.getAllValues().stream()
+                .filter(span -> "WORKFLOW_NODE".equals(span.getSpanType())).toList();
+        assertEquals(2, workflowNodes.size());
+        assertTrue(workflowNodes.stream().allMatch(span -> "GRAPH_SPEC".equals(span.getRuntimeType())));
         RuntimeTraceSpanEntity planSpan = spans.getAllValues().stream()
                 .filter(span -> "PLAN".equals(span.getSpanType()))
                 .findFirst()
@@ -281,8 +285,8 @@ class WorkflowTraceSanitizerPersistenceTest {
         RuntimeAgentConfigSnapshot config = RuntimeAgentConfigSnapshot.builder()
                 .id(10L)
                 .versionNo(1)
-                .policyProfile("DEFAULT")
-                .toolCatalogMode("WHITELIST")
+                .policyProfile("STANDARD")
+                .toolCatalogMode("ALLOW_LIST")
                 .modelInstanceId("model-1")
                 .build();
         return config;

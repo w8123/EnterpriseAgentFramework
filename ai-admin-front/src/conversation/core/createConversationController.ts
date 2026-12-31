@@ -1,6 +1,6 @@
 import type { ConversationEventEnvelope } from './conversationEvents'
-import { createEvent, isDebugEventType } from './conversationEvents'
-import { conversationReducer, initialConversationState, type ConversationAction } from './conversationReducer'
+import { createEvent, isDebugEventType, isTerminalTurn, unconfirmedTurn } from './conversationEvents'
+import { conversationReducer, initialConversationState, isWorkflowInput, rejectedWorkflowInput, type ConversationAction } from './conversationReducer'
 import type {
   ApprovalStatusView,
   ConversationTransport,
@@ -9,6 +9,7 @@ import type {
 import type { ConversationSnapshot as Snapshot } from './conversationTypes'
 import { createId } from './conversationTypes'
 import { isAbortError } from './parseSseStream'
+import { StreamFallbackForbiddenError } from './streamFallbackPolicy'
 
 export interface ConversationControllerOptions {
   transport: ConversationTransport
@@ -102,12 +103,7 @@ export function createConversationController(options: ConversationControllerOpti
       emittedUiKeys.add(key)
       return true
     }
-    if (
-      event.type === 'turn.completed'
-      || event.type === 'turn.waiting'
-      || event.type === 'turn.failed'
-      || event.type === 'turn.cancelled'
-    ) {
+    if (isTerminalTurn(event.type)) {
       // sessionId 可能在 envelope / data / state 任一处；须取稳定值，避免同 turn 第二次终态因 state 已写入而换 key
       const sessionId = event.sessionId
         || (data.sessionId != null ? String(data.sessionId) : '')
@@ -200,13 +196,19 @@ export function createConversationController(options: ConversationControllerOpti
 
       if (generation !== turnGeneration) return
       if (state.turnStatus === 'sending' || state.turnStatus === 'streaming') {
-        dispatch({ type: 'set_turn_status', status: 'completed' })
+        applyEnvelope(signal.aborted
+          ? createEvent('turn.cancelled', {}, { sessionId: state.sessionId })
+          : unconfirmedTurn(state.sessionId))
       }
     } catch (error) {
       if (generation !== turnGeneration) return
       if (isAbortError(error) || signal.aborted) {
         dispatch({ type: 'cancel_turn' })
         emitPublic(createEvent('turn.cancelled', {}, { sessionId: state.sessionId, turnId: currentTurnId }))
+        return
+      }
+      if (error instanceof StreamFallbackForbiddenError) {
+        applyEnvelope(unconfirmedTurn(state.sessionId))
         return
       }
       const message = error instanceof Error ? error.message : String(error)
@@ -240,11 +242,17 @@ export function createConversationController(options: ConversationControllerOpti
     async submitInteraction(interactionId, action, values = {}) {
       if (!interactionId) return
       if (submittingInteractions.has(interactionId)) return
-      if (state.messages.some((message) => message.blocks.some((block) =>
-        block.type === 'interaction' && block.request.interactionId === interactionId && block.retryable === false,
-      ))) return
+      if (state.messages.some(message => message.blocks.some(block => {
+        if (block.type !== 'interaction' || block.request.interactionId !== interactionId) return false
+        if (block.retryable === false) return true
+        if (isWorkflowInput(block.request)) return block.state !== 'waiting' && block.state !== 'failed'
+        // Discard stale events from a completed surface, including SDK calls after remount.
+        return block.request.component === 'a2ui' && (block.request.type !== 'AGENT_INPUT'
+          || (block.state !== 'waiting' && block.state !== 'failed'))
+      }))) return
       submittingInteractions.add(interactionId)
       const isCancelAction = action === 'cancel'
+      const ownerSession = state.sessionId
       dispatch({
         type: 'update_interaction_state',
         interactionId,
@@ -261,20 +269,14 @@ export function createConversationController(options: ConversationControllerOpti
           },
           'resume',
         )
-        // cancel 成功优先按 cancelled；失败才 failed（不可伪装成功）
-        if (isCancelAction && state.turnStatus === 'cancelled') {
-          dispatch({
-            type: 'update_interaction_state',
-            interactionId,
-            state: 'cancelled',
-            result: { action, values },
-          })
-          emitPublic(createEvent(
-            'interaction.cancelled',
-            { interactionId, action, values },
-            { sessionId: state.sessionId, turnId: currentTurnId },
-          ))
-        } else if (state.turnStatus === 'failed') {
+        if (!isCancelAction && ownerSession && ownerSession === state.sessionId && state.turnStatus === 'waiting') {
+          const reopened = rejectedWorkflowInput(state, interactionId)
+          if (reopened) {
+            dispatch({ type: 'restore', snapshot: reopened })
+            return
+          }
+        }
+        if (state.turnStatus === 'failed') {
           dispatch({
             type: 'update_interaction_state',
             interactionId,
@@ -283,7 +285,7 @@ export function createConversationController(options: ConversationControllerOpti
             retryable: state.errorRetryable,
           })
         } else if (isCancelAction) {
-          // 服务端以非 failed 终态确认取消（例如 completed+空 answer 的兼容路径）
+          // 仅在服务端未返回失败时标记取消
           dispatch({
             type: 'update_interaction_state',
             interactionId,

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
 const endpoint = process.argv[2]
+const reviewCard = process.argv[3] === '--review-card'
 const token = process.env.REACHAI_FIXTURE_TOKEN
 if (!/^http:\/\/127\.0\.0\.1:\d+\/mcp\/platform$/.test(endpoint ?? '') || !token) {
   throw new Error('A loopback fixture endpoint and fixture token are required')
@@ -30,9 +31,8 @@ for (const entry of existing) {
   if (typeof entry.name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(entry.name)) {
     throw new Error('Cannot safely isolate a local MCP server name')
   }
-  // Some app-provided entries are not materialized in config.toml; supply a
-  // harmless complete disabled transport rather than creating an invalid fragment.
-  overrides.push('-c', `mcp_servers.${entry.name}={enabled=false,command="__disabled__"}`)
+  // Preserve the transport of any inherited managed entries. Adding a command to an HTTP entry is invalid.
+  overrides.push('-c', `mcp_servers.${entry.name}.enabled=false`)
 }
 overrides.push('-c', `mcp_servers.${server}.url=${JSON.stringify(endpoint)}`)
 overrides.push('-c', `mcp_servers.${server}.bearer_token_env_var="REACHAI_FIXTURE_TOKEN"`)
@@ -61,7 +61,7 @@ createInterface({ input: child.stdout }).on('line', line => {
   if (!waiting) return
   pending.delete(message.id)
   clearTimeout(waiting.timer)
-  if (message.error) waiting.reject(new Error(`${message.error.code}: ${message.error.message}`))
+  if (message.error) waiting.reject(new Error(`Codex RPC error ${Number(message.error.code)}`))
   else waiting.resolve(message.result)
 })
 
@@ -74,24 +74,97 @@ function call(method, params) {
   })
 }
 
-try {
+async function checkReviewCard(threadId, entry) {
+  const resourceUri = 'ui://reachai/approval-v1.html'
+  const mime = 'text/html;profile=mcp-app'
+  const tool = entry.tools.reachai_review
+  const managed = entry.tools.reachai_managed_review
+  if (tool?._meta?.ui?.resourceUri !== resourceUri || !tool.annotations?.readOnlyHint
+      || tool.inputSchema?.additionalProperties !== false || Object.keys(tool.inputSchema.properties).join() !== 'approvalIds'
+      || managed?._meta?.ui?.resourceUri !== resourceUri || !managed.annotations?.readOnlyHint
+      || managed.inputSchema?.additionalProperties !== false || Object.keys(managed.inputSchema.properties).join() !== 'taskId'
+      || Object.entries(entry.tools).some(([key, op]) => !['reachai_review','reachai_managed_review'].includes(key) && op._meta?.ui?.resourceUri)) {
+    throw new Error('Codex did not expose the isolated read-only card descriptor')
+  }
+  if (!entry.resources?.some(item => item.uri === resourceUri && item.mimeType === mime)) {
+    throw new Error('Codex did not discover the approval resource')
+  }
+  const resource = await call('mcpServer/resource/read', { threadId, server, uri: resourceUri })
+  const content = resource.contents?.[0]
+  if (content?.uri !== resourceUri || content.mimeType !== mime || !content.text?.includes('ui/initialize')
+      || !content.text.includes('"https://reach.example/review"') || !content.text.includes('"https://cards.example"')
+      || content.text.includes('__REACHAI_REVIEW_') || content.text.includes(token)
+      || content._meta?.ui?.csp?.connectDomains?.join() !== 'https://reach.example') {
+    throw new Error('Codex returned an incomplete approval UI resource')
+  }
+  const id = '10000000-0000-4000-8000-000000000019'
+  const pending = await call('mcpServer/tool/call', {threadId,server,tool:'reachai_read',
+    arguments:{tool:'reachai_platform_approval_status',arguments:{approvalId:id}}})
+  const hint = pending.structuredContent?.decision?.card
+  if (hint?.tool !== 'reachai_review' || JSON.stringify(hint.arguments) !== JSON.stringify({approvalIds:[id]})
+      || pending.structuredContent.decision.submit || !pending.structuredContent.decision.reviewPath) {
+    throw new Error('Missing isolated card navigation or original console fallback')
+  }
+  const review = args => call('mcpServer/tool/call', { threadId, server, tool: 'reachai_review', arguments: args })
+  const response = await review(hint.arguments)
+  const { data, decision, approvedTool } = response.structuredContent ?? {}
+  if (response.isError || data?.id !== id || data.connectionId !== 19 || data.status !== 'PENDING'
+      || data.requestDigest !== 'f'.repeat(64) || data.arguments != null || approvedTool || decision?.submit || decision?.card
+      || decision?.requiresOwner !== true || decision.resume?.arguments?.approvalId !== id) {
+    throw new Error('Codex approval UI did not receive original pending metadata')
+  }
+  // A schema rejection in the client or a server refusal is acceptable. The fixture checks no write was made.
+  for (const extra of [{ approve: true }, { stage: 'EXECUTE', tool: 'reachai_approval' }]) {
+    let rejected = false
+    try { rejected = (await review({ approvalIds: [id], ...extra })).isError === true }
+    catch (error) {
+      if (!error.message.startsWith('Codex RPC error')) throw error
+      rejected = true
+    }
+    if (!rejected) throw new Error('Codex card accepted a decision or an execution parameter')
+  }
+  const taskId = 'ait_'+'1'.repeat(24)
+  const readTask = args => call('mcpServer/tool/call', {threadId, server, tool:'reachai_managed_review', arguments:args})
+  const task = await readTask({taskId})
+  const locator = task.structuredContent
+  if (task.isError || locator?.kind !== 'MANAGED_EXECUTION' || locator.data?.taskId !== taskId
+      || locator.data.connectionId !== 19 || locator.data.executionId !== 'mex_'+'2'.repeat(32)
+      || locator.data.interactionId !== 'mei_'+'3'.repeat(32) || locator.data.status !== 'WAITING_APPROVAL'
+      || locator.decision?.kind !== 'MANAGED_APPROVAL' || locator.decision.resume?.executor !== 'reachai_managed_review'
+      || !locator.decision.requiresOwner || locator.decision.submit || JSON.stringify(task).includes('server-only')) {
+    throw new Error('Managed approval card did not return just the bound task location and read-only continuation')
+  }
+  for (const extra of [{decision:'accept'}, {interactionId:locator.data.interactionId}]) {
+    let rejected = false
+    try { rejected = (await readTask({taskId,...extra})).isError === true }
+    catch (error) {
+      if (!error.message.startsWith('Codex RPC error')) throw error
+      rejected = true
+    }
+    if (!rejected) throw new Error('Managed card accepted a decision or caller-selected interaction')
+  }
+  process.stdout.write('Codex approval card discovery and read passed.\n')
+}
+
+async function run() {
   await call('initialize', { clientInfo: { name: 'reachai-mcp-smoke', version: '1.0', title: null },
     capabilities: { experimentalApi: true, requestAttestation: false } })
   child.stdin.write(`${JSON.stringify({ method: 'initialized' })}\n`)
   const started = await call('thread/start', { cwd: process.cwd(), ephemeral: true })
   const threadId = started.thread.id
-  let found = false
+  let found = false, entry
   for (let attempt = 0; attempt < 20 && !found; attempt++) {
-    const status = await call('mcpServerStatus/list', { threadId, detail: 'toolsAndAuthOnly' })
-    const entry = status.data.find(item => item.name === server)
+    const status = await call('mcpServerStatus/list', { threadId, detail: reviewCard ? 'full' : 'toolsAndAuthOnly' })
+    entry = status.data.find(item => item.name === server)
     found = Boolean(entry?.tools?.reachai_context && entry?.tools?.reachai_guide
       && entry?.tools?.reachai_catalog && entry?.tools?.reachai_tool_schema
       && entry?.tools?.reachai_read && entry?.tools?.reachai_trial
       && entry?.tools?.reachai_write_draft && entry?.tools?.reachai_approval
-      && Object.keys(entry.tools).length === 8)
+      && Object.keys(entry.tools).length === (reviewCard ? 10 : 8))
     if (!found) await new Promise(resolve => setTimeout(resolve, 250))
   }
-  if (!found) throw new Error('Codex did not discover the 8 permanent platform gateway tools')
+  if (!found) throw new Error('Codex did not discover the 8 permanent platform gateway tools'+(reviewCard?' and 2 optional review tools':''))
+  if (reviewCard) return checkReviewCard(threadId, entry)
   const ctx = await call('mcpServer/tool/call', {
     threadId, server, tool: 'reachai_context', arguments: { includeProjects: false },
   })
@@ -226,7 +299,10 @@ try {
       || agentOps.items.length !== 4 || agentOps.items.some(item => item.approvalStage)
       || agentOps.items.find(item => item.name === 'reachai_agent_create')?.writeEffect !== 'IMMEDIATE'
       || agentOps.items.find(item => item.name === 'reachai_agent_save_draft')?.writeEffect !== 'DRAFT') {
-    throw new Error('Incomplete task context or unexpected publication action')
+    const tools = agentOps?.items?.map(item => [item.name, item.writeEffect, item.approvalStage])
+    throw new Error('Incomplete task context or unexpected publication action ' + JSON.stringify({
+      toolError: start.isError, hasGuide: agentOps?.guide?.includes('reachai_agents_list'), tools,
+    }))
   }
   const changes = agentOps.items.find(item => item.name === 'reachai_agent_save_draft')?.inputSchema?.properties.changes
   if (changes?.properties?.systemPrompt?.type !== 'string' || changes.properties.tools?.type !== 'array'
@@ -285,6 +361,26 @@ try {
   if (approval.isError || approval.structuredContent?.data?.status !== 'PENDING' || approval.structuredContent.approvedTool) {
     throw new Error('Codex fixture Agent publication approval status failed')
   }
+  for (const response of [publication, approval]) {
+    const { decision, data } = response.structuredContent
+    if (decision?.kind !== 'PLATFORM_APPROVAL' || !decision.requiresOwner || decision.submit
+        || decision.reviewPath !== '/me/work?tab=todo&reviews=' + data.id
+        || decision.resume?.executor !== 'reachai_read' || decision.resume.tool !== 'reachai_platform_approval_status'
+        || decision.resume.arguments?.approvalId !== data.id || decision.resume.arguments.waitSeconds !== 20) {
+      throw new Error('Codex lost the owner review or resume contract')
+    }
+  }
+  const interaction = await call('mcpServer/tool/call', {
+    threadId, server, tool: 'reachai_tool_schema',
+    arguments: { names: ['reachai_onboarding_modules_select', 'reachai_platform_approval_group'] },
+  })
+  const selection = interaction.structuredContent?.tools?.find(item => item.name === 'reachai_onboarding_modules_select')
+  const group = interaction.structuredContent?.tools?.find(item => item.name === 'reachai_platform_approval_group')
+  if (interaction.isError || selection?.executor !== 'reachai_write_draft'
+      || !['projectCode', 'expectedRevision', 'selectedModuleKeys'].every(field => selection.required.includes(field))
+      || group?.executor !== 'reachai_read' || !group.required.includes('approvalIds')) {
+    throw new Error('Codex did not distinguish module selection from a read-only approval group')
+  }
   const workflowPublication = await invoke(contracts, 'reachai_workflow_request_publish', {
     workflowId: 'fixture-draft', baseRevision: '2026-10-29T10:00:00', version: 'v1',
     invocationId: '00000000-0000-0000-0000-000000000004',
@@ -293,6 +389,10 @@ try {
     throw new Error('Codex fixture Workflow publication request failed')
   }
   process.stdout.write('Codex MCP initialization, discovery and fixture tool calls passed.\n')
+}
+
+try {
+  await run()
 } catch (error) {
   // No request bodies, credentials, or inherited server configuration are printed.
   process.stderr.write(`Codex MCP smoke test failed: ${error.message}\n`)
@@ -301,13 +401,20 @@ try {
   }
   process.exitCode = 1
 } finally {
+  // Let the app-server close its SQLite files before JUnit removes the disposable home on Windows.
+  const closed = new Promise(resolve => child.once('close', resolve))
   child.stdin.end()
-  if (process.platform === 'win32' && child.pid) {
-    // The npm wrapper starts the native app-server as a child process.
-    try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { child.kill() }
-  } else {
-    child.kill()
+  if (child.exitCode === null && child.signalCode === null) {
+    await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 5000).unref())])
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32' && child.pid) {
+      try { execFileSync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' }) } catch { child.kill() }
+    } else child.kill()
+    await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 2000).unref())])
   }
   child.stdout.destroy()
   child.stderr.destroy()
+  // The Windows npm launcher can exit just before its native helpers release the disposable home.
+  if (process.platform === 'win32') await new Promise(resolve => setTimeout(resolve, 3000))
 }

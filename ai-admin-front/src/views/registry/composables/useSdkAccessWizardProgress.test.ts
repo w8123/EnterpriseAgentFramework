@@ -21,7 +21,6 @@ function createProgress(language: SdkAccessLanguage = 'java') {
     activeStep,
     project,
     instances: selectedInstances,
-    onboardingTask: ref(null),
     checkResult,
     isSdkBackedProject: computed(() => true),
     onlineInstanceCount: computed(
@@ -33,7 +32,8 @@ function createProgress(language: SdkAccessLanguage = 'java') {
   return { ...progress, instances, checkResult, manualChecks }
 }
 
-const javaInstance = { id: 1, projectId: 27, projectCode: 'demo', instanceId: 'x', status: 'ONLINE' } as ProjectInstance
+const javaInstance = { id: 1, projectId: 27, projectCode: 'demo', instanceId: 'x', status: 'ONLINE',
+  metadataJson: JSON.stringify({ sdkLanguage: 'java' }) } as ProjectInstance
 
 function projectCheck(callbackStatus: 'PASS' | 'WARN' = 'PASS'): SdkAccessCheckResponse {
   return {
@@ -51,10 +51,12 @@ function projectCheck(callbackStatus: 'PASS' | 'WARN' = 'PASS'): SdkAccessCheckR
 }
 
 describe('useSdkAccessWizardProgress', () => {
-  it('keeps legacy Java instances separate from explicitly reported SDK languages', () => {
+  it('requires an explicit SDK language in the heartbeat for every stack', () => {
     expect(instanceMatchesSdkLanguage(javaInstance, 'java')).toBe(true)
-    expect(instanceMatchesSdkLanguage({ ...javaInstance, metadataJson: '{invalid' }, 'java')).toBe(false)
-    for (const language of ['csharp', 'python', 'node', 'go'] as const) {
+    for (const metadataJson of [undefined, '', '{}', '{invalid', '{"sdkLanguage":null}', '{"sdkLanguage":42}']) {
+      expect(instanceMatchesSdkLanguage({ ...javaInstance, metadataJson }, 'java')).toBe(false)
+    }
+    for (const language of ['csharp', 'python', 'node', 'go', 'php'] as const) {
       const instance = { ...javaInstance, metadataJson: JSON.stringify({ sdkLanguage: language }) }
       expect(instanceMatchesSdkLanguage(javaInstance, language)).toBe(false)
       expect(instanceMatchesSdkLanguage(instance, language)).toBe(true)
@@ -62,34 +64,35 @@ describe('useSdkAccessWizardProgress', () => {
     }
   })
 
-  it.each(['csharp', 'python', 'node', 'go'] as const)(
-    'requires a %s instance and an explicit review of the synced capabilities',
+  it.each(['csharp', 'python', 'node', 'go', 'php'] as const)(
+    'requires a %s instance and an explicit connection check',
     (language) => {
       const progress = createProgress(language)
       progress.checkResult.value = projectCheck()
       progress.instances.value = [javaInstance]
       expect(progress.steps.value.find((step) => step.key === 'starter')?.done).toBe(false)
-      expect(progress.canConfirmSync.value).toBe(false)
+      expect(progress.canConfirmConnection.value).toBe(false)
 
       progress.instances.value.push({ ...javaInstance, metadataJson: JSON.stringify({ sdkLanguage: language }) })
-      expect(progress.canConfirmSync.value).toBe(true)
+      expect(progress.canConfirmConnection.value).toBe(true)
       expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(false)
-      progress.manualChecks.sync = true
+      progress.manualChecks.connection = true
       expect(progress.steps.value.find((step) => step.key === 'backend-check')?.status).toBe('已确认')
     },
   )
 
-  it('keeps configured callbacks pending and omits the optional AI Coding setting from the SDK check', () => {
+  it('allows zero resources and ignores optional diagnostics, but requires verified credentials', () => {
     const progress = createProgress()
     progress.instances.value = [javaInstance]
     progress.checkResult.value = projectCheck('WARN')
-    expect(progress.manualSdkCheck.value?.status).toBe('WARN')
-    expect(progress.canConfirmSync.value).toBe(false)
-
-    progress.checkResult.value = projectCheck()
     expect(progress.manualSdkCheck.value?.status).toBe('PASS')
-    expect(progress.manualSdkCheck.value?.checks.map((item) => item.key)).not.toContain('AI_CODING_ACCESS')
-    expect(progress.canConfirmSync.value).toBe(true)
+    expect(progress.manualSdkCheck.value?.checks.map(item => item.key)).toEqual(['REGISTRY_CREDENTIAL', 'INSTANCE_HEARTBEAT'])
+    expect(progress.canConfirmConnection.value).toBe(true)
+    progress.manualChecks.connection = true
+    expect(progress.completedPercent.value).toBe(100)
+    progress.checkResult.value.checks[0]!.status = 'FAIL'
+    expect(progress.canConfirmConnection.value).toBe(false)
+    expect(progress.completedPercent.value).toBe(50)
   })
 
   it('does not treat a stored credential alone as proof that Starter is integrated', () => {
@@ -104,29 +107,29 @@ describe('useSdkAccessWizardProgress', () => {
     progress.checkResult.value = projectCheck()
 
     expect(progress.steps.value.map((step) => step.key)).toEqual([
-      'starter', 'capabilities', 'identity', 'gateway', 'backend-check', 'frontend',
+      'starter', 'identity', 'gateway', 'backend-check', 'frontend',
     ])
     expect(progress.steps.value.find((step) => step.key === 'starter')?.status).toBe('已注册')
     expect(progress.steps.value.find((step) => step.key === 'gateway')?.status).toBe('已确认')
-    expect(progress.completedStepCount.value).toBe(2)
+    expect(progress.completedStepCount.value).toBe(1)
   })
 
-  it('keeps confirmed synchronization when the instance goes offline while signature evidence remains valid', () => {
+  it('preserves a previously checked registration when offline until the credential fails', () => {
     const progress = createProgress()
     progress.instances.value = [javaInstance]
     progress.checkResult.value = projectCheck()
-    progress.manualChecks.sync = true
+    progress.manualChecks.connection = true
 
     progress.instances.value = [{ ...javaInstance, status: 'OFFLINE' }]
     const offlineCheck = projectCheck()
     offlineCheck.checks.find((item) => item.key === 'INSTANCE_HEARTBEAT')!.status = 'WARN'
     progress.checkResult.value = offlineCheck
 
-    expect(progress.canConfirmSync.value).toBe(false)
+    expect(progress.canConfirmConnection.value).toBe(false)
     expect(progress.backendChecks.value.find((item) => item.label === '实例心跳')?.status).toBe('warn')
     expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(true)
 
-    progress.checkResult.value = projectCheck('WARN')
+    progress.checkResult.value.checks[0]!.status = 'FAIL'
     expect(progress.steps.value.find((step) => step.key === 'backend-check')?.done).toBe(false)
   })
 })

@@ -31,6 +31,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.copyOptionalText;
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.invalid;
+import static com.enterprise.ai.control.runtime.WorkflowExecutionFields.validateExecutionId;
+
 /**
  * Signed public Control boundary for business code to execute, stream, inspect, signal/resume,
  * and cancel published Workflows owned by the verified project.
@@ -42,7 +46,6 @@ public class ProjectWorkflowExecutionsController {
 
     private static final int MAX_BODY_BYTES = 262_144;
     private static final String PROJECT_CODE_PATTERN = "[a-z0-9][a-z0-9_-]{0,95}";
-    private static final String EXECUTION_ID_PATTERN = "[A-Za-z0-9_-]{4,96}";
 
     private static final Set<String> RUN_ALLOWED_FIELDS = Set.of(
             "workflowCode", "workflowId", "versionId", "message", "inputs", "timeoutMs", "actorId",
@@ -73,7 +76,7 @@ public class ProjectWorkflowExecutionsController {
         byte[] body = readBody(request);
         var identity = verify(request, "POST", projectCode, body);
         Map<String, Object> runtimeBody = buildRunPayload(identity, parseAllowedObject(body, RUN_ALLOWED_FIELDS));
-        recordAudit(identity, "RUN", String.valueOf(runtimeBody.getOrDefault("workflowCode", runtimeBody.getOrDefault("workflowId", ""))));
+        recordAudit(identity, "RUN", auditTarget(runtimeBody));
         return forwardJson("/internal/runtime/project-workflows/run", "POST", identity, runtimeBody,
                 (headers, exactBody) -> runtime.runProjectWorkflow(headers, exactBody));
     }
@@ -84,7 +87,7 @@ public class ProjectWorkflowExecutionsController {
         byte[] body = readBody(request);
         var identity = verify(request, "POST", projectCode, body);
         Map<String, Object> runtimeBody = buildRunPayload(identity, parseAllowedObject(body, RUN_ALLOWED_FIELDS));
-        recordAudit(identity, "STREAM", String.valueOf(runtimeBody.getOrDefault("workflowCode", runtimeBody.getOrDefault("workflowId", ""))));
+        recordAudit(identity, "STREAM", auditTarget(runtimeBody));
         byte[] exactBody = json.writeValueAsBytes(runtimeBody);
         Map<String, String> signedHeaders = signRuntime("POST", RuntimeAgentStreamProxy.PROJECT_WORKFLOW_STREAM, identity, exactBody);
         StreamingResponseBody stream = outputStream ->
@@ -101,7 +104,7 @@ public class ProjectWorkflowExecutionsController {
         byte[] body = readBody(request);
         var identity = verify(request, "POST", projectCode, body);
         Map<String, Object> runtimeBody = buildRunPayload(identity, parseAllowedObject(body, RUN_ALLOWED_FIELDS));
-        recordAudit(identity, "START", String.valueOf(runtimeBody.getOrDefault("workflowCode", runtimeBody.getOrDefault("workflowId", ""))));
+        recordAudit(identity, "START", auditTarget(runtimeBody));
         return forwardJson("/internal/runtime/project-workflows/start", "POST", identity, runtimeBody,
                 (headers, exactBody) -> runtime.startProjectWorkflow(headers, exactBody));
     }
@@ -120,7 +123,7 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -138,7 +141,7 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -221,7 +224,7 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -241,7 +244,7 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -341,7 +344,7 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
     }
 
@@ -364,6 +367,10 @@ public class ProjectWorkflowExecutionsController {
         String path = "/internal/runtime/project-workflows/executions/" + id + "/spans";
         return forwardJson(path, "POST", identity, runtimeBody,
                 (headers, exactBody) -> runtime.appendProjectWorkflowClientSpans(id, headers, exactBody));
+    }
+
+    static String auditTarget(Map<String, Object> runtimeBody) {
+        return (String) runtimeBody.getOrDefault("workflowId", runtimeBody.get("workflowCode"));
     }
 
     private Map<String, Object> buildRunPayload(CapabilityProjectRequestVerificationGateway.VerifiedProject identity,
@@ -389,7 +396,11 @@ public class ProjectWorkflowExecutionsController {
         copyOptionalText(input, "callbackUrl", runtimeBody, 2_048);
         copyOptionalText(input, "callbackSecret", runtimeBody, 256);
         copyOptionalText(input, "webhookFormat", runtimeBody, 32);
-        copyOptionalText(input, "conversationId", runtimeBody, 128);
+        copyOptionalText(input, "conversationId", runtimeBody, 60);
+        if (runtimeBody.containsKey("conversationId")
+                && !String.valueOf(runtimeBody.get("conversationId")).matches("[A-Za-z0-9._:-]{1,60}")) {
+            throw invalid("conversationId must match [A-Za-z0-9._:-]{1,60}");
+        }
         if (input.has("timeoutMs") && !input.get("timeoutMs").isNull()) {
             if (!input.get("timeoutMs").isIntegralNumber() || input.get("timeoutMs").longValue() <= 0) {
                 throw invalid("timeoutMs must be positive");
@@ -466,26 +477,8 @@ public class ProjectWorkflowExecutionsController {
                     .cacheControl(CacheControl.noStore())
                     .body(ApiResult.ok(upstream.getBody()));
         } catch (FeignException ex) {
-            return mapRuntimeFailure(ex);
+            return WorkflowRuntimeFailure.response(json, ex);
         }
-    }
-
-    private ResponseEntity<ApiResult<Object>> mapRuntimeFailure(FeignException ex) {
-        int status = ex.status() > 0 ? ex.status() : 502;
-        String message = "Workflow execution failed";
-        try {
-            JsonNode err = json.readTree(ex.contentUTF8());
-            if (err != null && err.hasNonNull("message")) {
-                message = err.get("message").asText();
-            } else if (err != null && err.hasNonNull("code")) {
-                message = err.get("code").asText();
-            }
-        } catch (Exception ignored) {
-            // Keep safe message.
-        }
-        return ResponseEntity.status(status)
-                .cacheControl(CacheControl.noStore())
-                .body(ApiResult.fail(status, message));
     }
 
     private Map<String, String> signRuntime(String method,
@@ -551,27 +544,6 @@ public class ProjectWorkflowExecutionsController {
         }
     }
 
-    private static void copyOptionalText(JsonNode input, String field, Map<String, Object> target, int maxLength) {
-        if (!input.has(field) || input.get(field).isNull()) {
-            return;
-        }
-        JsonNode node = input.get(field);
-        if (!node.isTextual() || node.textValue().length() > maxLength) {
-            throw invalid("Invalid field: " + field);
-        }
-        String text = node.textValue().trim();
-        if (!text.isEmpty()) {
-            target.put(field, text);
-        }
-    }
-
-    private static String validateExecutionId(String executionId) {
-        if (executionId == null || !executionId.matches(EXECUTION_ID_PATTERN)) {
-            throw invalid("Invalid executionId");
-        }
-        return executionId;
-    }
-
     private void recordAudit(CapabilityProjectRequestVerificationGateway.VerifiedProject identity,
                              String action,
                              String target) {
@@ -579,9 +551,5 @@ public class ProjectWorkflowExecutionsController {
                 "projectCode", identity.projectCode(),
                 "projectId", identity.projectId(),
                 "credentialId", identity.credentialId()));
-    }
-
-    private static ResponseStatusException invalid(String message) {
-        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
     }
 }

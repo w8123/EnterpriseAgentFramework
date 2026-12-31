@@ -70,12 +70,10 @@ public final class ControlJavaSdkArtifactSupport {
                 VERSION,
                 SOURCE_POLICY,
                 List.of(),
-                installCommand,
                 NOTES.get(artifactId),
                 "maven-jar",
                 jarUrl,
                 jarSha256,
-                installCommand,
                 "fail-closed",
                 List.of(
                         artifactId + "-" + VERSION + ".jar",

@@ -38,6 +38,16 @@ class McpPlatformAgentLifecycleServiceTest {
         verify(approvals).finish(actor, "approval", "SUCCEEDED", null);
     }
 
+    @Test void onlyAnExplicitBooleanInTheAgentViewCanAuthorizeALifecycleChange() {
+        for (var invalid : List.of(Map.of("id", "erp"), Map.of("id", "erp", "enabled", "true"),
+                Map.of("data", Map.of("id", "erp", "enabled", true)))) {
+            doReturn(ResponseEntity.ok(invalid)).when(reads).getAgent(actor.session(), "erp");
+            assertEquals(true, service.request(actor, McpPlatformAgentLifecycleService.Change.DISABLE, "erp", "inv")
+                    .getStatusCode().isError());
+        }
+        verifyNoInteractions(approvals, agents);
+    }
+
     @Test void enablingAnEnabledAgentIsRefused() {
         stub(true, 7, 0);
         assertEquals(409, service.request(actor, McpPlatformAgentLifecycleService.Change.ENABLE, "erp", "inv").getStatusCode().value());

@@ -46,12 +46,6 @@ public class KnowledgeConsoleCatalogController {
         this.external = external;
     }
 
-    public KnowledgeConsoleCatalogController(KnowledgeService knowledge,
-                                             DocumentImportJobService scopes,
-                                             KnowledgeDependencyInfoContributor dependencies) {
-        this(knowledge, scopes, dependencies, null);
-    }
-
     @PostMapping(value = "/read", consumes = "application/json", produces = "application/json")
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ApiResult<Map<String, Object>> read(HttpServletRequest request, @RequestBody Map<String, Object> command) {

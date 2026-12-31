@@ -2,16 +2,24 @@ package com.enterprise.ai.runtime.sandbox;
 
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.sandbox.SandboxAdminModels.EnvironmentConfig;
+import com.enterprise.ai.runtime.sandbox.SandboxAdminModels.HourlyTaskMetric;
 import com.enterprise.ai.runtime.sandbox.SandboxAdminModels.PolicyConfig;
 import com.enterprise.ai.runtime.sandbox.SandboxAdminModels.SandboxConfigSnapshot;
 import com.enterprise.ai.runtime.sandbox.SandboxAdminModels.TaskStatusView;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionRequest;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxExecutor.ExecutionResult;
 import com.enterprise.ai.runtime.sandbox.SkillSandboxWorkerRegistry.WorkerDefinition;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -20,7 +28,9 @@ import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Objects;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -40,11 +50,16 @@ public class SandboxTaskCoordinator {
 
     public static final int MAX_COMPLETED_TASKS = 50;
     public static final int MAX_VISIBLE_TASKS = 50;
+    public static final String TASK_METRICS_FILE_NAME = "sandbox-task-metrics.json";
+    private static final long HOUR_BUCKET_MS = 3_600_000L;
+    private static final int MAX_HOURLY_BUCKETS = 192;
+    private static final ObjectMapper METRICS_MAPPER = new ObjectMapper();
     private static final long CANCEL_POLL_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(200L);
 
     private final SandboxAdminConfigStore configStore;
     private final SkillSandboxWorkerRegistry workerRegistry;
     private final Clock clock;
+    private final Path metricsFile;
 
     private final ReentrantLock concurrencyLock = new ReentrantLock(true);
     private final Condition slotAvailable = concurrencyLock.newCondition();
@@ -55,6 +70,7 @@ public class SandboxTaskCoordinator {
     private final Object taskHistoryLock = new Object();
     private final Map<String, ActiveTaskEntry> activeTasks = new HashMap<>();
     private final Deque<TaskStatusView> completedTasks = new LinkedList<>();
+    private final NavigableMap<Long, MutableHourlyMetric> hourlyBuckets = new TreeMap<>();
     private final AtomicLong taskSequence = new AtomicLong();
 
     @Autowired
@@ -69,6 +85,11 @@ public class SandboxTaskCoordinator {
         this.configStore = Objects.requireNonNull(configStore, "configStore");
         this.workerRegistry = Objects.requireNonNull(workerRegistry, "workerRegistry");
         this.clock = Objects.requireNonNull(clock, "clock");
+        Path cfg = configStore.configFile();
+        this.metricsFile = cfg != null && cfg.getParent() != null
+                ? cfg.getParent().resolve(TASK_METRICS_FILE_NAME)
+                : null;
+        loadPersistedHourlyMetrics();
     }
 
     public SandboxAdminConfigStore configStore() {
@@ -99,17 +120,13 @@ public class SandboxTaskCoordinator {
      * Captures the latest validated configuration snapshot for a newly starting task and resolves
      * the target environment and deployment worker. In-flight tasks keep their own bound snapshot.
      */
-    public BoundTaskPlan bindNewTask(String skillIdentity) {
-        return bindNewTask(skillIdentity, null);
-    }
-
     public BoundTaskPlan bindNewTask(String skillIdentity, String environmentId) {
         SandboxConfigSnapshot snapshot = configStore.currentSnapshot();
         EnvironmentConfig env = environmentId == null || environmentId.isBlank()
                 ? snapshot.resolveForSkill(skillIdentity) : snapshot.environmentsById().get(environmentId.trim());
         if (env == null) throw SandboxAdminException.badRequest("指定的沙箱环境不存在，请检查配置");
-        WorkerDefinition workerDef = env == null ? null : workerRegistry.worker(env.worker());
-        SkillSandboxExecutor executor = env == null ? null : workerRegistry.executor(env.worker());
+        WorkerDefinition workerDef = workerRegistry.worker(env.worker());
+        SkillSandboxExecutor executor = workerRegistry.executor(env.worker());
         return new BoundTaskPlan(snapshot, env, workerDef, executor);
     }
 
@@ -207,9 +224,9 @@ public class SandboxTaskCoordinator {
             return badImg;
         }
 
-        if (!env.required().isEmpty() || "opensandbox".equals(effectiveBackend)) {
+        if (!env.required().isEmpty() || "opensandbox".equalsIgnoreCase(effectiveBackend)) {
             List<String> needed = new java.util.ArrayList<>(env.required());
-            if ("opensandbox".equals(effectiveBackend)) needed.add(runtime);
+            if ("opensandbox".equalsIgnoreCase(effectiveBackend)) needed.add(runtime);
             List<String> missing;
             try {
                 missing = workerRegistry.findMissingRequiredComponents(env.worker(), env.image(), needed);
@@ -347,19 +364,23 @@ public class SandboxTaskCoordinator {
         }
     }
 
+    public List<HourlyTaskMetric> hourlyMetrics() {
+        long minHour = alignToHour(clock.millis()) - (MAX_HOURLY_BUCKETS * HOUR_BUCKET_MS);
+        synchronized (taskHistoryLock) {
+            pruneHourlyBucketsLocked(minHour);
+            List<HourlyTaskMetric> snapshot = new ArrayList<>(hourlyBuckets.size());
+            for (var entry : hourlyBuckets.entrySet()) {
+                MutableHourlyMetric m = entry.getValue();
+                snapshot.add(new HourlyTaskMetric(entry.getKey(), m.total, m.settled, m.success, m.totalDurationMs));
+            }
+            return List.copyOf(snapshot);
+        }
+    }
+
     public int activeCountForEnvironment(String envId) {
         concurrencyLock.lock();
         try {
             return activeByEnvironment.getOrDefault(envId, 0);
-        } finally {
-            concurrencyLock.unlock();
-        }
-    }
-
-    public int activeCountForUserKey(String concurrencyKey) {
-        concurrencyLock.lock();
-        try {
-            return activeByUser.getOrDefault(concurrencyKey, 0);
         } finally {
             concurrencyLock.unlock();
         }
@@ -375,7 +396,11 @@ public class SandboxTaskCoordinator {
                                           String runtime,
                                           String scriptPath) {
         String envId = env.id();
-        int workerMax = workerRegistry.capacity(env.worker());
+        int workerMax = workerRegistry.capacity(env.worker(), runtime);
+        if (workerMax < 1) {
+            return new AcquireOutcome(null, ExecutionResult.failure(backendName, runtime, scriptPath,
+                    "SANDBOX_WORKER_UNAVAILABLE", "Worker 无有效并发或运行语言授权", elapsedMillis(startedNs)));
+        }
         int envMax = Math.max(1, env.max());
         int userLimit = Math.max(1, policy.limit());
         boolean queueEnabled = policy.queue() && policy.waitSeconds() > 0;
@@ -458,9 +483,14 @@ public class SandboxTaskCoordinator {
                 file,
                 startedAt,
                 initialState);
+        List<HourlyTaskMetric> toPersist;
         synchronized (taskHistoryLock) {
             activeTasks.put(id, entry);
+            MutableHourlyMetric bucket = getOrCreateHourBucketLocked(startedAt);
+            bucket.total += 1;
+            toPersist = snapshotHourlyBucketsLocked();
         }
+        persistHourlyMetricsQuietly(toPersist);
         return entry;
     }
 
@@ -471,6 +501,7 @@ public class SandboxTaskCoordinator {
     }
 
     private void finalizeTask(ActiveTaskEntry entry, long durationMs, String terminalState, String errorCode) {
+        long safeDuration = Math.max(0L, durationMs);
         TaskStatusView completed = new TaskStatusView(
                 entry.id,
                 entry.envId,
@@ -480,16 +511,25 @@ public class SandboxTaskCoordinator {
                 entry.source,
                 entry.file,
                 entry.startedAt,
-                Math.max(0L, durationMs),
+                safeDuration,
                 terminalState,
                 StringUtils.hasText(errorCode) ? errorCode : null);
+        List<HourlyTaskMetric> toPersist;
         synchronized (taskHistoryLock) {
             activeTasks.remove(entry.id);
             completedTasks.addFirst(completed);
             while (completedTasks.size() > MAX_COMPLETED_TASKS) {
                 completedTasks.removeLast();
             }
+            MutableHourlyMetric bucket = getOrCreateHourBucketLocked(entry.startedAt);
+            bucket.settled += 1;
+            if ("SUCCESS".equals(terminalState)) {
+                bucket.success += 1;
+            }
+            bucket.totalDurationMs += safeDuration;
+            toPersist = snapshotHourlyBucketsLocked();
         }
+        persistHourlyMetricsQuietly(toPersist);
     }
 
     private void recordImmediateTerminalTask(String id,
@@ -502,6 +542,7 @@ public class SandboxTaskCoordinator {
                                              long durationMs,
                                              String state,
                                              String errorCode) {
+        long safeDuration = Math.max(0L, durationMs);
         TaskStatusView completed = new TaskStatusView(
                 id,
                 envId,
@@ -511,15 +552,129 @@ public class SandboxTaskCoordinator {
                 caller.source(),
                 file,
                 startedAt,
-                Math.max(0L, durationMs),
+                safeDuration,
                 state,
                 StringUtils.hasText(errorCode) ? errorCode : null);
+        List<HourlyTaskMetric> toPersist;
         synchronized (taskHistoryLock) {
             completedTasks.addFirst(completed);
             while (completedTasks.size() > MAX_COMPLETED_TASKS) {
                 completedTasks.removeLast();
             }
+            MutableHourlyMetric bucket = getOrCreateHourBucketLocked(startedAt);
+            bucket.total += 1;
+            bucket.settled += 1;
+            if ("SUCCESS".equals(state)) {
+                bucket.success += 1;
+            }
+            bucket.totalDurationMs += safeDuration;
+            toPersist = snapshotHourlyBucketsLocked();
         }
+        persistHourlyMetricsQuietly(toPersist);
+    }
+
+    private static long alignToHour(long epochMs) {
+        long safe = Math.max(0L, epochMs);
+        return (safe / HOUR_BUCKET_MS) * HOUR_BUCKET_MS;
+    }
+
+    private MutableHourlyMetric getOrCreateHourBucketLocked(long timestampMs) {
+        long hour = alignToHour(timestampMs);
+        long minHour = alignToHour(Math.max(timestampMs, clock.millis())) - (MAX_HOURLY_BUCKETS * HOUR_BUCKET_MS);
+        pruneHourlyBucketsLocked(minHour);
+        MutableHourlyMetric bucket = hourlyBuckets.computeIfAbsent(hour, ignored -> new MutableHourlyMetric());
+        while (hourlyBuckets.size() > MAX_HOURLY_BUCKETS + 1) {
+            hourlyBuckets.pollFirstEntry();
+        }
+        return bucket;
+    }
+
+    private void pruneHourlyBucketsLocked(long minHourInclusive) {
+        while (!hourlyBuckets.isEmpty() && hourlyBuckets.firstKey() < minHourInclusive) {
+            hourlyBuckets.pollFirstEntry();
+        }
+    }
+
+    private List<HourlyTaskMetric> snapshotHourlyBucketsLocked() {
+        List<HourlyTaskMetric> list = new ArrayList<>(hourlyBuckets.size());
+        for (var entry : hourlyBuckets.entrySet()) {
+            MutableHourlyMetric m = entry.getValue();
+            list.add(new HourlyTaskMetric(entry.getKey(), m.total, m.settled, m.success, m.totalDurationMs));
+        }
+        return list;
+    }
+
+    private void loadPersistedHourlyMetrics() {
+        if (metricsFile == null || !Files.isRegularFile(metricsFile, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try {
+            if (Files.size(metricsFile) > 256 * 1024) {
+                return;
+            }
+            HourlyTaskMetric[] loaded = METRICS_MAPPER.readValue(
+                    Files.readAllBytes(metricsFile), HourlyTaskMetric[].class);
+            if (loaded == null) return;
+            long minHour = alignToHour(clock.millis()) - (MAX_HOURLY_BUCKETS * HOUR_BUCKET_MS);
+            synchronized (taskHistoryLock) {
+                for (HourlyTaskMetric item : loaded) {
+                    if (item == null || item.hourEpochMs() <= 0L || item.total() < 0
+                            || item.settled() < 0 || item.success() < 0 || item.totalDurationMs() < 0L) {
+                        continue;
+                    }
+                    long hour = alignToHour(item.hourEpochMs());
+                    if (hour < minHour) continue;
+                    MutableHourlyMetric bucket = hourlyBuckets.computeIfAbsent(hour, ignored -> new MutableHourlyMetric());
+                    bucket.total += item.total();
+                    bucket.settled += item.settled();
+                    bucket.success += item.success();
+                    bucket.totalDurationMs += item.totalDurationMs();
+                }
+                while (hourlyBuckets.size() > MAX_HOURLY_BUCKETS + 1) {
+                    hourlyBuckets.pollFirstEntry();
+                }
+            }
+        } catch (Exception ignored) {
+            // Best-effort metrics load; never fail task execution or startup on metrics corruption.
+        }
+    }
+
+    private void persistHourlyMetricsQuietly(List<HourlyTaskMetric> snapshot) {
+        if (metricsFile == null || snapshot == null) {
+            return;
+        }
+        Path parent = metricsFile.getParent();
+        if (parent == null || Files.isSymbolicLink(parent)) {
+            return;
+        }
+        Path temp = null;
+        try {
+            Files.createDirectories(parent);
+            byte[] bytes = METRICS_MAPPER.writeValueAsBytes(snapshot);
+            temp = Files.createTempFile(parent, "sandbox-task-metrics-", ".tmp");
+            Files.write(temp, bytes);
+            try {
+                Files.move(temp, metricsFile, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temp, metricsFile, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (Exception ignored) {
+            // Best-effort metrics persistence.
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static final class MutableHourlyMetric {
+        int total;
+        int settled;
+        int success;
+        long totalDurationMs;
     }
 
     private static long elapsedMillis(long startedNs) {

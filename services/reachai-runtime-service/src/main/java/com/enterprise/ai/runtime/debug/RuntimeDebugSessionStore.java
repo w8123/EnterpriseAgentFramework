@@ -103,7 +103,6 @@ public class RuntimeDebugSessionStore {
         if (!ACTIVE.contains(row.getStatus())) return row;
         if (row.getResultJson() == null) return deadlineReached(row, now) ? expire(row, now) : row;
         CompletionReceipt receipt = receipt(row.getResultJson());
-        if (receipt == null) return row;
         if (receipt.expectedRevision() != revision(row)) throw conflict(row.getId(), "completion revision does not match");
         Completion result = receipt.completion();
         var update = expected(row, row.getStatus(), receipt.expectedRevision())
@@ -259,12 +258,10 @@ public class RuntimeDebugSessionStore {
     private CompletionReceipt receipt(String value) {
         try {
             var node = json.readTree(value);
-            // Existing terminal summaries are not incomplete receipts and are never backfilled as such.
-            if (node == null || !node.has("completionSchema")) return null;
             // These fields identify a committed attempt. Jackson coercion/defaults must not
             // turn malformed evidence into schema 1 or the initial attempt's revision 0.
             var schema = node.get("completionSchema");
-            if (!schema.isIntegralNumber() || !schema.canConvertToInt() || schema.intValue() != 1)
+            if (schema == null || !schema.isIntegralNumber() || !schema.canConvertToInt() || schema.intValue() != 1)
                 throw new IllegalArgumentException("unsupported completion schema");
             var expectedRevision = node.get("expectedRevision");
             if (expectedRevision == null || !expectedRevision.isIntegralNumber()

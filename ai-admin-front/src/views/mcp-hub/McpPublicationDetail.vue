@@ -10,6 +10,7 @@ import McpEmployeeAccessPanel from './McpEmployeeAccessPanel.vue'
 import { LiquidGlassButton, LiquidGlassCard, LiquidGlassDropdown, LiquidGlassEmptyState, LiquidGlassNotice, LiquidGlassTable, LiquidGlassTabs } from '@/components/common/liquid-glass'
 import {
   addMcpPublicationItem,
+  addMcpPublicationItemsBatch,
   archiveMcpPublication,
   createMcpClient,
   getMcpPublication,
@@ -26,8 +27,12 @@ import {
   updateMcpPublication,
 } from '@/api/mcp'
 import { listAllTools } from '@/api/tool'
+import { listHttpApis } from '@/api/httpApi'
+import { getScanProjects } from '@/api/scanProject'
 import { listToolAclRoles } from '@/api/toolAcl'
 import { listWorkflows } from '@/api/workflow'
+import type { HttpApiSummary } from '@/types/httpApi'
+import type { ScanProject } from '@/types/scanProject'
 import type { ToolInfo } from '@/types/tool'
 import type { WorkflowWorkingCopy } from '@/types/workflow'
 import type {
@@ -61,7 +66,7 @@ watch(() => route.query.tab, (tab) => {
   if (tab === 'connect' || tab === 'employees') {
     activeTab.value = 'connect'
     connectionMode.value = 'employees'
-  } else if (tab === 'clients' || tab === 'onboarding') {
+  } else if (tab === 'clients') {
     activeTab.value = 'connect'
     connectionMode.value = 'clients'
   } else {
@@ -232,8 +237,10 @@ async function submitEdit() {
 
 // ── 状态操作 ──
 async function publishFlow() {
-  const publication = detail.value?.publication
-  if (!publication) return
+  const source = detail.value
+  const publication = source?.publication
+  if (!publication || !canManage.value || publishing.value) return
+  const active = () => canManage.value && detail.value === source && publicationId.value === publication.id
   try {
     await ElMessageBox.confirm(
       `确认发布「${publication.name}」？发布内容保存为新版本，后续调用立即使用该版本。`,
@@ -243,14 +250,19 @@ async function publishFlow() {
   } catch {
     return
   }
+  if (!active()) return
   publishing.value = true
   try {
-    detail.value = (await publishMcpPublication(publicationId.value)).data
+    const result = await publishMcpPublication(publication.id)
+    if (!active()) return
+    detail.value = result.data
     ElMessage.success('发布成功，请配置接入方式')
     activeTab.value = 'connect'
   } catch (error) {
     const message = extractErrorMessage(error)
-    if (/irreversible|不可逆/i.test(message)) {
+    if (!active()) return
+    const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code
+    if (code === 'MCP_IRREVERSIBLE_ACKNOWLEDGEMENT_REQUIRED') {
       try {
         await ElMessageBox.confirm(
           `包含不可逆操作：${message}。确认后才会放行并发布。`,
@@ -261,7 +273,10 @@ async function publishFlow() {
         return
       }
       try {
-        detail.value = (await publishMcpPublication(publicationId.value, { irreversibleAcknowledged: true })).data
+        if (!active()) return
+        const result = await publishMcpPublication(publication.id, { irreversibleAcknowledged: true })
+        if (!active()) return
+        detail.value = result.data
         ElMessage.success('发布成功，请配置接入方式')
         activeTab.value = 'connect'
       } catch (retryError) {
@@ -301,6 +316,12 @@ async function runStateAction(kind: 'suspend' | 'resume' | 'archive') {
 // ── Tab 1：条目 ──
 const tools = ref<ToolInfo[]>([])
 const workflows = ref<WorkflowWorkingCopy[]>([])
+const projects = ref<ScanProject[]>([])
+const httpApis = ref<HttpApiSummary[]>([])
+const httpApisLoading = ref(false)
+const httpApiProjectId = ref<number | null>(null)
+const httpApiKeyword = ref('')
+const selectedHttpApiRefs = ref<string[]>([])
 const assetsLoading = ref(false)
 
 const itemDialogOpen = ref(false)
@@ -316,12 +337,65 @@ const itemForm = reactive({
 async function loadAssets() {
   assetsLoading.value = true
   try {
-    const [toolResult, workflowResult] = await Promise.all([listAllTools(), listWorkflows()])
-    tools.value = toolResult.filter(tool => tool.assetType === 'BUSINESS_METHOD' && tool.enabled)
-    workflows.value = workflowResult.data ?? []
+    const [toolResult, workflowResult, projectResult] = await Promise.all([
+      listAllTools(),
+      listWorkflows({ status: 'ACTIVE' }),
+      getScanProjects({}, { errorFeedback: 'local' }).catch(() => ({ data: [] as ScanProject[] })),
+    ])
+    tools.value = toolResult.filter(tool => tool.assetType === 'BUSINESS_METHOD' && tool.enabled && tool.sourceAvailability === 'READY')
+    workflows.value = workflowResult.data.filter(flow => flow.status === 'ACTIVE')
+    projects.value = projectResult.data ?? []
+    if (!httpApiProjectId.value && projects.value.length) {
+      httpApiProjectId.value = projects.value[0].id
+    }
   } finally {
     assetsLoading.value = false
   }
+}
+
+let httpSequence = 0
+async function loadAcceptedHttpApis() {
+  const turn = ++httpSequence
+  const projectId = httpApiProjectId.value
+  httpApis.value = []
+  selectedHttpApiRefs.value = []
+  httpApisLoading.value = !!projectId
+  if (!projectId) return
+  try {
+    const { data } = await listHttpApis({
+      projectId,
+      sourceStatus: 'ACCEPTED',
+      keyword: httpApiKeyword.value.trim() || undefined,
+      current: 1,
+      size: 200,
+    })
+    if (turn !== httpSequence || projectId !== httpApiProjectId.value) return
+    httpApis.value = data.records.filter(item => item.projectId === projectId && item.sourceStatus === 'ACCEPTED'
+      && item.sourceConfirmed === true && !!item.qualifiedName)
+  } catch {
+    if (turn === httpSequence) ElMessage.error('无法读取当前项目已接纳的 HTTP API')
+  } finally {
+    if (turn === httpSequence) httpApisLoading.value = false
+  }
+}
+
+function handleSourceKindChange() {
+  itemForm.sourceRef = ''
+  selectedHttpApiRefs.value = []
+  if (itemForm.sourceKind === 'HTTP_API') {
+    if (!httpApiProjectId.value && projects.value.length) {
+      httpApiProjectId.value = projects.value[0].id
+    }
+    void loadAcceptedHttpApis()
+  }
+}
+
+function selectAllHttpApis(readOnlyGetOnly: boolean) {
+  const existingRefs = new Set((detail.value?.items ?? []).filter(item => item.sourceKind === 'HTTP_API').map(item => item.sourceRef))
+  selectedHttpApiRefs.value = httpApis.value
+    .filter(api => !existingRefs.has(api.qualifiedName))
+    .filter(api => !readOnlyGetOnly || api.httpMethod === 'GET' || api.httpMethod === 'HEAD')
+    .map(api => api.qualifiedName)
 }
 
 function openItemDialog() {
@@ -330,14 +404,54 @@ function openItemDialog() {
   itemForm.alias = ''
   itemForm.descriptionOverride = ''
   itemForm.riskLevelOverride = ''
+  selectedHttpApiRefs.value = []
   itemDialogOpen.value = true
-  if (!tools.value.length && !workflows.value.length) {
-    loadAssets()
+  if (!tools.value.length && !workflows.value.length && !projects.value.length) {
+    void loadAssets()
   }
 }
 
 async function submitItem() {
-  if (!itemForm.sourceRef) {
+  if (!canManage.value || itemSubmitting.value) return
+  if (itemForm.sourceKind === 'HTTP_API') {
+    if (httpApisLoading.value || !selectedHttpApiRefs.value.length || selectedHttpApiRefs.value.some(ref =>
+      !httpApis.value.some(api => api.projectId === httpApiProjectId.value && api.qualifiedName === ref))) {
+      ElMessage.warning('请选择要发布的已接纳 HTTP API')
+      return
+    }
+    itemSubmitting.value = true
+    try {
+      const riskLevelOverride = itemForm.riskLevelOverride || null
+      if (selectedHttpApiRefs.value.length === 1) {
+        await addMcpPublicationItem(publicationId.value, {
+          sourceKind: 'HTTP_API',
+          sourceRef: selectedHttpApiRefs.value[0],
+          alias: itemForm.alias.trim() || null,
+          descriptionOverride: itemForm.descriptionOverride.trim() || null,
+          riskLevelOverride,
+        })
+        ElMessage.success('HTTP API 条目已添加')
+      } else {
+        const { data } = await addMcpPublicationItemsBatch(publicationId.value, {
+          skipExisting: true,
+          items: selectedHttpApiRefs.value.map(sourceRef => ({
+            sourceKind: 'HTTP_API' as const,
+            sourceRef,
+            riskLevelOverride,
+          })),
+        })
+        ElMessage.success(`已批量添加 ${data.addedCount} 个 HTTP API（跳过已存在 ${data.skippedCount} 个）`)
+      }
+      itemDialogOpen.value = false
+      previewRows.value = null
+      await reload()
+    } finally {
+      itemSubmitting.value = false
+    }
+    return
+  }
+  if (!itemForm.sourceRef || (itemForm.sourceKind === 'WORKFLOW' && !workflows.value.some(flow => flow.id === itemForm.sourceRef))
+    || (itemForm.sourceKind === 'CAPABILITY' && !tools.value.some(tool => tool.name === itemForm.sourceRef))) {
     ElMessage.warning('请选择要发布的资产')
     return
   }
@@ -387,19 +501,27 @@ async function runResolvePreview() {
   }
 }
 
-watch([publicationId, detail], () => { previewRows.value = null })
 
 const precheckReport = ref<McpPrecheckReport | null>(null)
 const precheckLoading = ref(false)
+let precheckSequence = 0
+watch([publicationId, detail], () => {
+  previewRows.value = precheckReport.value = null
+  precheckSequence++
+  precheckLoading.value = false
+}, { flush: 'sync' })
 
 async function runPrecheck() {
+  const turn = ++precheckSequence
+  precheckReport.value = null
   precheckLoading.value = true
   try {
     const { data } = await precheckMcpPublication(publicationId.value)
+    if (turn !== precheckSequence) return
     precheckReport.value = data
     if (data?.ok) ElMessage.success('预检通过，可以发布')
   } finally {
-    precheckLoading.value = false
+    if (turn === precheckSequence) precheckLoading.value = false
   }
 }
 
@@ -719,7 +841,7 @@ onMounted(reload)
             <div class="tab-toolbar">
               <div class="tab-heading">
                 <h3>配置工具 <span>{{ detail.items.length }}</span></h3>
-                <p v-if="detail.items.length" class="tab-hint">选择要开放的业务方法或已发布 Workflow。</p>
+                <p v-if="detail.items.length" class="tab-hint">选择要开放的业务方法、已接纳 HTTP API 或已发布 Workflow。</p>
               </div>
               <div v-if="detail.items.length" class="tab-actions">
                 <LiquidGlassButton link :icon="View" :loading="previewLoading" @click="runResolvePreview">解析预览</LiquidGlassButton>
@@ -731,7 +853,7 @@ onMounted(reload)
             <LiquidGlassTable source="backdrop" presentation="collection" :show-pagination="false" class="items-table">
               <el-table :data="detail.items">
                 <template #empty>
-                  <LiquidGlassEmptyState compact title="选择要开放的工具" description="从业务方法或已发布 Workflow 中选择。">
+                  <LiquidGlassEmptyState compact title="选择要开放的工具" description="从业务方法、已接纳 HTTP API 或已发布 Workflow 中选择。">
                     <LiquidGlassButton v-if="canManage" type="primary" :icon="Plus" @click="openItemDialog">添加工具</LiquidGlassButton>
                   </LiquidGlassEmptyState>
                 </template>
@@ -747,8 +869,12 @@ onMounted(reload)
                 <el-table-column label="来源资产" min-width="240">
                   <template #default="{ row }">
                     <div class="item-source">
-                      <el-tag :type="row.sourceKind === 'CAPABILITY' ? 'primary' : 'success'" size="small" effect="plain">
-                        {{ row.sourceKind === 'CAPABILITY' ? '业务能力' : 'Workflow' }}
+                      <el-tag
+                        :type="row.sourceKind === 'CAPABILITY' ? 'primary' : row.sourceKind === 'HTTP_API' ? 'warning' : 'success'"
+                        size="small"
+                        effect="plain"
+                      >
+                        {{ row.sourceKind === 'CAPABILITY' ? '业务能力' : row.sourceKind === 'HTTP_API' ? 'HTTP API' : 'Workflow' }}
                       </el-tag>
                       <code>{{ row.sourceRef }}</code>
                     </div>
@@ -898,7 +1024,7 @@ onMounted(reload)
                         <template #default="{ row }">{{ row.roles.length ? row.roles.join(', ') : '-' }}</template>
                       </el-table-column>
                       <el-table-column label="工具范围" min-width="150" show-overflow-tooltip>
-                        <template #default="{ row }">{{ row.toolScope.length ? row.toolScope.join(', ') : '整包' }}</template>
+                        <template #default="{ row }">{{ row.toolScope.length ? row.toolScope.join(', ') : '未限制范围（不可逆工具除外）' }}</template>
                       </el-table-column>
                       <el-table-column prop="expiresAt" label="过期时间" width="170">
                         <template #default="{ row }">{{ formatDateTime(row.expiresAt) }}</template>
@@ -1025,12 +1151,63 @@ onMounted(reload)
     >
       <el-form label-position="top" v-loading="assetsLoading">
         <el-form-item label="来源类型">
-          <el-radio-group v-model="itemForm.sourceKind" @change="itemForm.sourceRef = ''">
+          <el-radio-group v-model="itemForm.sourceKind" @change="handleSourceKindChange">
             <el-radio-button value="CAPABILITY">业务方法</el-radio-button>
+            <el-radio-button value="HTTP_API">HTTP API</el-radio-button>
             <el-radio-button value="WORKFLOW">Workflow</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item required label="资产">
+        <template v-if="itemForm.sourceKind === 'HTTP_API'">
+          <el-form-item required label="所属项目">
+            <el-select
+              v-model="httpApiProjectId"
+              filterable
+              placeholder="选择业务项目以读取已接纳的 HTTP API"
+              @change="() => { selectedHttpApiRefs = []; void loadAcceptedHttpApis() }"
+            >
+              <el-option
+                v-for="proj in projects"
+                :key="proj.id"
+                :label="`${proj.name}（${proj.projectCode}）`"
+                :value="proj.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="筛选与批量选择">
+            <div style="display: flex; width: 100%; gap: 8px; flex-wrap: wrap">
+              <el-input
+                v-model="httpApiKeyword"
+                clearable
+                placeholder="按路径、方法或标识搜索（回车刷新，单次最多读取 200 条）"
+                style="flex: 1 1 240px"
+                @keyup.enter="loadAcceptedHttpApis"
+                @clear="loadAcceptedHttpApis"
+              />
+              <el-button :loading="httpApisLoading" @click="loadAcceptedHttpApis">查询</el-button>
+              <el-button :disabled="!httpApis.length" @click="selectAllHttpApis(true)">全选当前 GET</el-button>
+              <el-button :disabled="!httpApis.length" @click="selectAllHttpApis(false)">全选当前已接纳</el-button>
+            </div>
+          </el-form-item>
+          <el-form-item required :label="`已接纳 HTTP API（已选 ${selectedHttpApiRefs.length} 项）`">
+            <el-select
+              v-model="selectedHttpApiRefs"
+              multiple
+              collapse-tags
+              collapse-tags-tooltip
+              filterable
+              :loading="httpApisLoading"
+              placeholder="搜索并勾选一个或多个已接纳且来源已确认的 HTTP API"
+            >
+              <el-option
+                v-for="apiItem in httpApis"
+                :key="apiItem.qualifiedName"
+                :label="`${apiItem.httpMethod} ${apiItem.routeTemplate}（${apiItem.qualifiedName}）`"
+                :value="apiItem.qualifiedName"
+              />
+            </el-select>
+          </el-form-item>
+        </template>
+        <el-form-item v-else required label="资产">
           <el-select
             v-if="itemForm.sourceKind === 'CAPABILITY'"
             v-model="itemForm.sourceRef"
@@ -1058,14 +1235,14 @@ onMounted(reload)
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="对外别名（可选）">
+        <el-form-item v-if="itemForm.sourceKind !== 'HTTP_API' || selectedHttpApiRefs.length <= 1" label="对外别名（可选）">
           <el-input v-model="itemForm.alias" placeholder="留空使用解析出的默认工具名" />
         </el-form-item>
-        <el-form-item label="说明覆盖（可选）">
-          <el-input v-model="itemForm.descriptionOverride" type="textarea" :rows="2" placeholder="留空使用资产自身描述" />
+        <el-form-item v-if="itemForm.sourceKind !== 'HTTP_API' || selectedHttpApiRefs.length <= 1" label="说明覆盖（可选）">
+          <el-input v-model="itemForm.descriptionOverride" type="textarea" :rows="2" placeholder="留空使用资产自身描述与业务语义摘要" />
         </el-form-item>
         <el-form-item :required="itemForm.sourceKind === 'WORKFLOW'" label="风险等级">
-          <el-select v-model="itemForm.riskLevelOverride" clearable placeholder="业务方法可继承；Workflow 需选择">
+          <el-select v-model="itemForm.riskLevelOverride" clearable placeholder="业务方法与 HTTP API 可继承（仅允许上调）；Workflow 需选择">
             <el-option label="只读（READ）" value="READ" />
             <el-option label="写入（WRITE）" value="WRITE" />
             <el-option label="页面操作（PAGE_ACTION）" value="PAGE_ACTION" />
@@ -1083,7 +1260,7 @@ onMounted(reload)
     <AppDialog
       v-model="clientDialogOpen"
       :title="editingClient ? `编辑凭证：${editingClient.name}` : '创建凭证'"
-      description="创建成功后明文 API Key 仅显示一次；工具范围留空表示整包，填写则只能选本发布内的工具名。"
+      description="创建成功后明文 API Key 仅显示一次；留空时不含不可逆工具。使用不可逆工具必须明确选择其名称。"
       width="min(620px, 94vw)"
       :close-on-click-modal="false"
     >
@@ -1121,7 +1298,7 @@ onMounted(reload)
             v-model="clientForm.toolScope"
             multiple
             filterable
-            placeholder="留空表示整包；选项来自当前发布可服务的工具名"
+            placeholder="留空不含不可逆工具，请按需明确选择"
           >
             <el-option v-for="name in availableToolNames" :key="name" :label="name" :value="name" />
           </el-select>

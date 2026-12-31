@@ -1,6 +1,12 @@
 import type { ApprovalBroker, ManagedApprovalDecision } from './approval.js';
-import { FailClosedApprovalBroker, normalizeApprovalDecision } from './approval.js';
-import type { JsonRpcConnection } from './json-rpc-connection.js';
+import { FailClosedApprovalBroker, normalizeApprovalDecision, RuntimeApprovalBroker } from './approval.js';
+import {
+  APPROVAL_TIMEOUT_MS,
+  APPROVAL_WAIT_BUDGET_MS,
+  ExecutionBudget,
+  type ExecutionClock,
+  monotonicClock,
+} from './execution-budget.js';
 import { ManagedEventProjector, type ManagedExecutionEventV1 } from './managed-events.js';
 import { isRecord, type JsonRpcId, type JsonRpcNotification, type JsonRpcRequest } from './protocol.js';
 
@@ -14,7 +20,7 @@ export interface ManagedExecutorRunOptions {
   model?: string;
   maxWallTimeMs?: number;
   approvalTimeoutMs?: number;
-  serviceVersion?: string;
+  approvalWaitBudgetMs?: number;
   signal?: AbortSignal;
 }
 
@@ -24,8 +30,10 @@ export interface ManagedExecutorRunResult {
   status: string;
 }
 
+type EventReceipt = void | { approvalRemainingMs: number };
+
 export interface ManagedEventSink {
-  emit(event: ManagedExecutionEventV1): Promise<void>;
+  emit(event: ManagedExecutionEventV1): Promise<EventReceipt>;
 }
 
 export interface AppServerPort {
@@ -42,9 +50,10 @@ export class ManagedExecutorRunner {
   private started = false;
 
   constructor(
-    private readonly port: AppServerPort | JsonRpcConnection,
+    private readonly port: AppServerPort,
     private readonly sink: ManagedEventSink,
     private readonly approvalBroker: ApprovalBroker = new FailClosedApprovalBroker(),
+    private readonly clock: ExecutionClock = monotonicClock,
   ) {
   }
 
@@ -59,11 +68,21 @@ export class ManagedExecutorRunner {
     });
     const completion = deferred<{ status: string; turnId: string }>();
     void completion.promise.catch(() => undefined);
-    let eventQueue = Promise.resolve();
+    let eventQueue: Promise<EventReceipt> = Promise.resolve();
     let threadId = '';
     let turnId = '';
+    let announcedTurn = '';
+    let finished = false;
     let stopped = false;
+    let pending: string | undefined;
+    const seen = new Set<string>();
     const runAbort = new AbortController();
+    const timeoutMs = bounded(options.approvalTimeoutMs, APPROVAL_TIMEOUT_MS, 1_000, APPROVAL_TIMEOUT_MS);
+    const budget = new ExecutionBudget(
+      bounded(options.maxWallTimeMs, 30 * 60_000, 1_000, 4 * 60 * 60_000),
+      options.approvalWaitBudgetMs ?? APPROVAL_WAIT_BUDGET_MS,
+      this.clock, () => runAbort.abort(new Error('Managed Executor wall-time limit exceeded')),
+    );
     const abortFromCaller = () => runAbort.abort(
       options.signal?.reason instanceof Error
         ? options.signal.reason
@@ -74,19 +93,45 @@ export class ManagedExecutorRunner {
 
     const fail = (error: Error) => {
       if (stopped) return;
+      runAbort.abort(error);
       completion.reject(error);
     };
     const enqueue = (events: ManagedExecutionEventV1[]) => {
       eventQueue = eventQueue.then(async () => {
-        for (const event of events) await this.sink.emit(event);
+        let receipt: EventReceipt = undefined;
+        for (const event of events) {
+          if (event.type === 'APPROVAL_REQUESTED' || event.type === 'APPROVAL_RESOLVED') {
+            budget.check();
+            if (runAbort.signal.aborted) return;
+          }
+          receipt = await this.sink.emit(event);
+        }
+        return receipt;
       });
       eventQueue.catch((error: unknown) => fail(toError(error, 'Managed event sink failed')));
       return eventQueue;
     };
 
     const removeNotification = this.port.onNotification((notification) => {
+      if (finished || runAbort.signal.aborted) return;
+      if (notification.method === 'turn/started') {
+        const params = record(notification.params);
+        const id = nestedText(params, 'turn', 'id') || text(params.turnId);
+        if (!id || !threadId || params.threadId !== threadId || (turnId && turnId !== id)
+            || (announcedTurn && announcedTurn !== id)) {
+          fail(new Error('Codex app-server announced an unexpected turn'));
+          return;
+        }
+        if (announcedTurn) return;
+        announcedTurn = id;
+      }
+      if (pending !== undefined && notification.method === 'turn/completed') {
+        fail(new Error('Codex turn completed during a pending approval'));
+        return;
+      }
       void enqueue(projector.projectNotification(notification));
       if (notification.method === 'turn/completed') {
+        finished = true;
         const params = record(notification.params);
         const turn = record(params.turn);
         completion.resolve({
@@ -95,14 +140,42 @@ export class ManagedExecutorRunner {
         });
       }
     });
+    const handleRequest = async (request: JsonRpcRequest) => {
+      const id = String(request.id);
+      const params = record(request.params);
+      const supported = request.method === 'item/commandExecution/requestApproval'
+        || request.method === 'item/fileChange/requestApproval';
+      const currentTurn = announcedTurn;
+      if (pending === id) {
+        fail(new Error('Duplicate pending approval request'));
+        return;
+      }
+      const duplicate = seen.has(id);
+      if (id.length <= 160) seen.add(id);
+      if (finished || !supported || !threadId || !currentTurn || params.threadId !== threadId || params.turnId !== currentTurn
+          || !id.trim() || id !== id.trim() || id.length > 160 || duplicate || pending !== undefined || budget.exhausted) {
+        // No corresponding Runtime interaction exists. Never resolve an unrelated pending request.
+        this.port.respond(request.id, { decision: 'cancel' });
+        return;
+      }
+      pending = id;
+      const receipt = await enqueue(projector.projectServerRequest(request));
+      budget.check();
+      if (runAbort.signal.aborted) return;
+      const remaining = receipt?.approvalRemainingMs ?? timeoutMs;
+      if (!Number.isSafeInteger(remaining) || remaining < 0) throw new Error('Invalid approval deadline');
+      const decision = await this.awaitDecision(request, Math.min(timeoutMs, remaining), budget, runAbort.signal);
+      budget.check();
+      if (runAbort.signal.aborted) return;
+      // A command read is not authorization to proceed if the lease was lost or the task was cancelled.
+      await enqueue([projector.approvalResolved(request, decision)]);
+      budget.check();
+      if (runAbort.signal.aborted) return;
+      pending = undefined;
+      this.port.respond(request.id, { decision });
+    };
     const removeServerRequest = this.port.onServerRequest((request) => {
-      void this.handleApprovalRequest(
-        request,
-        projector,
-        enqueue,
-        options.approvalTimeoutMs,
-        runAbort.signal,
-      ).catch(fail);
+      if (!stopped && !runAbort.signal.aborted) void handleRequest(request).catch(fail);
     });
     const removeProtocolError = this.port.onProtocolError((error) => {
       void enqueue([projector.protocolError(error)]);
@@ -110,20 +183,12 @@ export class ManagedExecutorRunner {
     });
     const removeClose = this.port.onClose((error) => fail(error));
 
-    const maxWallTimeMs = bounded(options.maxWallTimeMs, 30 * 60_000, 1_000, 4 * 60 * 60_000);
-    const wallTimer = setTimeout(() => {
-      runAbort.abort(new Error('Managed Executor wall-time limit exceeded'));
-      if (threadId && turnId) {
-        void this.port.request('turn/interrupt', { threadId, turnId }, 5_000).catch(() => undefined);
-      }
-      fail(new Error('Managed Executor wall-time limit exceeded'));
-    }, maxWallTimeMs);
     try {
       await raceWithAbort(this.port.request('initialize', {
         clientInfo: {
           name: 'reachai_managed_executor',
           title: 'ReachAI Managed Executor Worker',
-          version: options.serviceVersion || '0.1.0',
+          version: '0.1.0',
         },
       }), runAbort.signal);
       this.port.notify('initialized');
@@ -151,15 +216,20 @@ export class ManagedExecutorRunner {
       }), runAbort.signal);
       turnId = nestedText(record(turnResponse), 'turn', 'id') || '';
       if (!turnId) throw new Error('Codex app-server did not return a turn id');
+      if (announcedTurn && turnId !== announcedTurn) throw new Error('Codex app-server returned a different turn id');
 
       const completed = await raceWithAbort(completion.promise, runAbort.signal);
-      await eventQueue;
+      // Drain only on success. A lost Runtime must not block cancellation on a pending receipt.
+      await raceWithAbort(eventQueue, runAbort.signal);
+      budget.check();
+      if (runAbort.signal.aborted) throw abortReason(runAbort.signal);
       return {
         threadId,
         turnId: completed.turnId || turnId,
         status: completed.status,
       };
     } catch (error) {
+      runAbort.abort(error);
       if (threadId && turnId) {
         await this.port.request('turn/interrupt', { threadId, turnId }, 5_000).catch(() => undefined);
       }
@@ -167,53 +237,55 @@ export class ManagedExecutorRunner {
     } finally {
       stopped = true;
       runAbort.abort();
-      clearTimeout(wallTimer);
+      budget.stop();
       removeNotification();
       removeServerRequest();
       removeProtocolError();
       removeClose();
       options.signal?.removeEventListener('abort', abortFromCaller);
-      await eventQueue.catch(() => undefined);
     }
   }
 
-  private async handleApprovalRequest(
+  private async awaitDecision(
     request: JsonRpcRequest,
-    projector: ManagedEventProjector,
-    enqueue: (events: ManagedExecutionEventV1[]) => Promise<void>,
-    configuredTimeoutMs: number | undefined,
+    timeoutMs: number,
+    budget: ExecutionBudget,
     runSignal: AbortSignal,
-  ): Promise<void> {
-    const supported = request.method === 'item/commandExecution/requestApproval'
-      || request.method === 'item/fileChange/requestApproval';
-    await enqueue(projector.projectServerRequest(request));
-
-    let decision: ManagedApprovalDecision = 'cancel';
-    if (supported && !runSignal.aborted) {
-      const timeoutMs = bounded(configuredTimeoutMs, 10 * 60_000, 1_000, 30 * 60_000);
-      const approvalAbort = new AbortController();
-      const propagateAbort = () => approvalAbort.abort(runSignal.reason);
-      runSignal.addEventListener('abort', propagateAbort, { once: true });
-      const timer = setTimeout(
-        () => approvalAbort.abort(new Error('Managed approval timed out')),
-        timeoutMs,
-      );
-      try {
-        decision = normalizeApprovalDecision(
-          await raceWithAbort(
-            this.approvalBroker.decide(request, approvalAbort.signal),
-            approvalAbort.signal,
-          ),
-        );
-      } catch {
-        decision = 'cancel';
-      } finally {
-        clearTimeout(timer);
-        runSignal.removeEventListener('abort', propagateAbort);
-      }
+  ): Promise<ManagedApprovalDecision> {
+    const broker = this.approvalBroker;
+    if (timeoutMs === 0) return 'cancel';
+    const result = await budget.wait(timeoutMs, (duration) =>
+      this.pollDecision(duration, runSignal, (signal) => broker.decide(request, signal)));
+    if (result !== undefined) return result;
+    // A decision may have been committed just before expiry. Only Runtime can verify that case.
+    // Charge the bounded final read and the resolution receipt to the resumed active budget.
+    if (broker instanceof RuntimeApprovalBroker && !runSignal.aborted) {
+      return (await this.pollDecision(5_000, runSignal, (signal) => broker.finalDecision(request, signal))) ?? 'cancel';
     }
-    this.port.respond(request.id, { decision });
-    await enqueue([projector.approvalResolved(request, decision)]);
+    return 'cancel';
+  }
+
+  private async pollDecision(
+    durationMs: number,
+    runSignal: AbortSignal,
+    poll: (signal: AbortSignal) => Promise<ManagedApprovalDecision>,
+  ): Promise<ManagedApprovalDecision | undefined> {
+    const waiting = new AbortController();
+    const abort = () => waiting.abort(runSignal.reason);
+    runSignal.addEventListener('abort', abort, { once: true });
+    const deadline = this.clock.now() + durationMs;
+    const cancelTimer = this.clock.schedule(durationMs, () => waiting.abort());
+    try {
+      const decision = await raceWithAbort(poll(waiting.signal), waiting.signal);
+      if (waiting.signal.aborted || this.clock.now() >= deadline) return undefined;
+      return normalizeApprovalDecision(decision);
+    } catch {
+      return waiting.signal.aborted ? undefined : 'cancel';
+    } finally {
+      waiting.abort();
+      cancelTimer();
+      runSignal.removeEventListener('abort', abort);
+    }
   }
 }
 

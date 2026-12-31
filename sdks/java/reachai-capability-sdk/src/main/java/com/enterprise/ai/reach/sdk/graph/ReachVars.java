@@ -5,22 +5,6 @@ public final class ReachVars {
     private ReachVars() {
     }
 
-    public static String input(String name) {
-        return "${input." + requireText(name, "input name") + "}";
-    }
-
-    public static String var(String name) {
-        return "${var." + requireText(name, "variable name") + "}";
-    }
-
-    public static String nodeOutput(String nodeId) {
-        return "${nodeOutput." + requireText(nodeId, "node id") + "}";
-    }
-
-    public static String constValue(String value) {
-        return "const:" + (value == null ? "" : value);
-    }
-
     /** Canonical runtime path for a workflow start/USER_INPUT parameter: {@code params.<name>}. */
     public static String params(String name) {
         return "params." + requireText(name, "param name");

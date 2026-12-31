@@ -67,32 +67,19 @@ public final class WorkflowSandboxNodeContract {
     }
 
     public static Map<String, Object> effectiveSkillConfig(Map<String, Object> rawConfig) {
-        return mergedConfig(rawConfig, "skillConfig");
+        return flatConfig(rawConfig, "skillConfig");
     }
 
     public static Map<String, Object> effectiveCodeConfig(Map<String, Object> rawConfig) {
-        return mergedConfig(rawConfig, "codeConfig");
+        return flatConfig(rawConfig, "codeConfig");
     }
 
-    public static Map<String, Object> mergedConfig(Map<String, Object> rawConfig, String nestedKey) {
-        if (rawConfig == null || rawConfig.isEmpty()) {
-            return Map.of();
+    private static Map<String, Object> flatConfig(Map<String, Object> config, String nestedKey) {
+        if (config == null) return Map.of();
+        if (config.containsKey(nestedKey)) {
+            throw new IllegalArgumentException("GraphSpec 节点配置必须直接写入 config，不能包含 " + nestedKey);
         }
-        Map<String, Object> merged = new LinkedHashMap<>();
-        Object nested = rawConfig.get(nestedKey);
-        if (nested instanceof Map<?, ?> nestedMap) {
-            nestedMap.forEach((k, v) -> {
-                if (k != null && v != null) {
-                    merged.put(String.valueOf(k), v);
-                }
-            });
-        }
-        rawConfig.forEach((k, v) -> {
-            if (k != null && !nestedKey.equals(k) && v != null) {
-                merged.put(k, v);
-            }
-        });
-        return merged;
+        return config;
     }
 
     public static String normalizeSkillMode(Object rawMode) {

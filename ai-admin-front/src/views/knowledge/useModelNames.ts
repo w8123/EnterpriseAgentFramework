@@ -11,9 +11,7 @@ export function useModelNames() {
     if (!canLoadModelCatalog()) return
     try {
       const { data } = await getModelInstances({ includeArchived: true })
-      // The model API wraps the list as { code, data }.
-      const list: unknown = Array.isArray(data) ? data : (data as { data?: unknown } | null)?.data
-      instances.value = Array.isArray(list) ? list as ModelInstance[] : []
+    instances.value = data
     } catch {
       instances.value = []
     }

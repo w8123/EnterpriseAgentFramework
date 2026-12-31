@@ -27,6 +27,7 @@ const props = defineProps<{
   systemPrompt: string
   businessSummary: string
   businessManagedByCode: boolean
+  independent: boolean
   workflowTools: AgentWorkflowToolConfig[]
   /** 以知识问答 Workflow 接入的知识库，不计入 workflowTools。 */
   knowledgeTools?: AgentWorkflowToolConfig[]
@@ -34,6 +35,7 @@ const props = defineProps<{
   canReadRuns?: boolean
   canEvaluate?: boolean
   remoteAgents: AgentA2aRemoteBindingConfig[]
+  handoffAgentCount?: number
   skills: AgentSkillBindingConfig[]
   sandboxEnabled?: boolean
   sandboxLabel?: string
@@ -61,8 +63,10 @@ const emit = defineEmits<{
 }>()
 
 const enabledWorkflows = computed(() => props.workflowTools.filter((item) => item.enabled !== false))
-const visibleWorkflows = computed(() => enabledWorkflows.value.slice(0, 3))
+const visibleWorkflows = computed(() => props.businessManagedByCode ? enabledWorkflows.value : enabledWorkflows.value.slice(0, 3))
 const enabledRemoteAgents = computed(() => props.remoteAgents.filter((item) => item.enabled !== false))
+const totalCollaborationCount = computed(() => enabledRemoteAgents.value.length + (props.handoffAgentCount ?? 0))
+const hasConfiguredModel = computed(() => Boolean(props.modelName?.trim() && props.modelName.trim() !== '尚未配置'))
 const enabledKnowledge = computed(() => (props.knowledgeTools || []).filter((item) => item.enabled !== false))
 const enabledSkills = computed(() => props.skills.filter((item) => item.enabled !== false))
 const systemPromptSummary = computed(() => {
@@ -71,7 +75,8 @@ const systemPromptSummary = computed(() => {
   return normalized.length > 74 ? `${normalized.slice(0, 74)}…` : normalized
 })
 const roleLabel = computed(() => props.allowedRoles.length ? props.allowedRoles.join('、') : '不限')
-const statusHeadline = computed(() => props.draftVersionNo ? '有配置草稿待发布' : '当前配置已生效')
+const statusHeadline = computed(() => props.draftVersionNo ? '有配置草稿待发布'
+  : props.activeVersionNo ? '当前配置已生效' : '尚无配置')
 const statusSubline = computed(() => {
   if (props.draftVersionNo && props.activeVersionNo) return `草稿 v${props.draftVersionNo} · 线上仍为 v${props.activeVersionNo}`
   if (props.draftVersionNo) return `草稿 v${props.draftVersionNo} · 尚未发布`
@@ -116,7 +121,7 @@ function riskClass(value?: string) {
         density="compact"
       >
         <template #actions>
-          <el-button link type="primary" :icon="Cpu" @click="emit('advanced')">高级设置</el-button>
+          <el-button v-if="!props.businessManagedByCode" link type="primary" :icon="Cpu" @click="emit('advanced')">高级设置</el-button>
           <el-button v-if="props.canWrite" link type="primary" :icon="EditPen" @click="emit('edit-prompt')">编辑</el-button>
         </template>
 
@@ -129,7 +134,7 @@ function riskClass(value?: string) {
               <p>用于理解复杂任务并选择合适的处理流程。</p>
             </div>
           </div>
-          <button class="decision-summary-item prompt-summary" type="button" @click="emit('edit-prompt')">
+          <button class="decision-summary-item prompt-summary" type="button" :disabled="props.businessManagedByCode" @click="emit('edit-prompt')">
             <span class="summary-icon"><el-icon><Document /></el-icon></span>
             <div>
               <small>工作要求</small>
@@ -157,7 +162,7 @@ function riskClass(value?: string) {
         density="compact"
       >
         <template #actions>
-          <el-button link type="primary" @click="emit('edit-section', 'workflows')">
+          <el-button v-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'workflows')">
             管理
             <el-icon class="el-icon--right"><ArrowRight /></el-icon>
           </el-button>
@@ -168,6 +173,7 @@ function riskClass(value?: string) {
             v-for="(item, index) in visibleWorkflows"
             :key="item.workflowId"
             class="workflow-overview-card"
+            :disabled="props.businessManagedByCode"
             type="button"
             @click="emit('edit-section', 'workflows')"
           >
@@ -223,21 +229,21 @@ function riskClass(value?: string) {
               type="primary"
               @click="emit('add-knowledge')"
             >添加 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
-            <el-button v-else link type="primary" @click="emit('edit-section', 'knowledge')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+            <el-button v-else-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'knowledge')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
           </div>
-          <div class="collaboration-summary-item">
+          <div v-if="!props.independent" class="collaboration-summary-item">
             <span class="summary-icon"><el-icon><Connection /></el-icon></span>
             <div class="collaboration-copy">
               <strong>Agent 协作</strong>
-              <span>{{ enabledRemoteAgents.length ? `已添加 ${enabledRemoteAgents.length} 个` : '暂未添加' }}</span>
+              <span>{{ totalCollaborationCount ? `已添加 ${totalCollaborationCount} 个` : '暂未添加' }}</span>
             </div>
             <el-button
-              v-if="props.canWrite && !enabledRemoteAgents.length"
+              v-if="props.canWrite && !totalCollaborationCount"
               link
               type="primary"
               @click="emit('add-remote')"
             >添加 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
-            <el-button v-else link type="primary" @click="emit('edit-section', 'remote')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+            <el-button v-else-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'remote')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
           </div>
           <div class="collaboration-summary-item">
             <span class="summary-icon is-blue"><el-icon><Guide /></el-icon></span>
@@ -251,7 +257,7 @@ function riskClass(value?: string) {
               type="primary"
               @click="emit('add-skill')"
             >添加 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
-            <el-button v-else link type="primary" @click="emit('edit-section', 'skills')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+            <el-button v-else-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'skills')">查看 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
           </div>
           <div class="collaboration-summary-item">
             <span class="summary-icon"><el-icon><Box /></el-icon></span>
@@ -259,7 +265,7 @@ function riskClass(value?: string) {
               <strong>沙箱执行</strong>
               <span>{{ props.sandboxEnabled ? `已启用（${props.sandboxLabel || '沙箱'}）` : '未启用' }}</span>
             </div>
-            <el-button link type="primary" @click="emit('edit-section', 'sandbox')">配置 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
+            <el-button v-if="!props.businessManagedByCode" link type="primary" @click="emit('edit-section', 'sandbox')">配置 <el-icon class="el-icon--right"><ArrowRight /></el-icon></el-button>
           </div>
         </div>
       </WorkbenchPanel>
@@ -284,11 +290,11 @@ function riskClass(value?: string) {
       <WorkbenchPanel class="overview-side-card status-summary-card" density="compact">
         <h2>配置状态</h2>
         <div class="status-summary-hero" :class="{ 'has-draft': props.draftVersionNo }">
-          <span class="status-summary-icon"><el-icon><CircleCheckFilled /></el-icon></span>
+          <span class="status-summary-icon"><el-icon><CircleCheckFilled v-if="activeVersionNo && !draftVersionNo" /><EditPen v-else /></el-icon></span>
           <span><strong>{{ statusHeadline }}</strong><small>{{ statusSubline }}</small></span>
         </div>
         <ul class="configuration-check-list">
-          <li><el-icon><CircleCheckFilled /></el-icon>{{ props.modelName ? '默认模型已配置' : '默认模型尚未配置' }}</li>
+          <li><el-icon><CircleCheckFilled /></el-icon>{{ hasConfiguredModel ? '默认模型已配置' : '默认模型尚未配置' }}</li>
           <li><el-icon><CircleCheckFilled /></el-icon>{{ enabledWorkflows.length }} 个 Workflow 可用</li>
           <li><el-icon><CircleCheckFilled /></el-icon>{{ permissionReady ? '调用权限完整' : '存在未填写的调用权限' }}</li>
         </ul>

@@ -8,10 +8,12 @@ import com.enterprise.ai.runtime.agent.RuntimeAgentView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
 import com.enterprise.ai.runtime.supervisor.SupervisorRuntimeAdapter.RemoteAgentBinding;
 import com.enterprise.ai.runtime.execution.RuntimeInteractionExpiryTracePort;
+import com.enterprise.ai.runtime.execution.AgentInputSessionService;
 import com.enterprise.ai.runtime.client.control.RuntimeA2aControlClient.SendResponse;
 import com.enterprise.ai.runtime.runops.RuntimeRunLifecycleService;
 import com.enterprise.ai.runtime.runops.RuntimeRunSnapshots;
 import com.enterprise.ai.runtime.execution.interaction.WorkflowInteractionCodes;
+import com.enterprise.ai.runtime.trace.SopEvidence;
 import com.enterprise.ai.runtime.trace.WorkflowTraceSanitizer;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.enterprise.ai.runtime.execution.RuntimeAgentRunLifecyclePort.AgentTarget;
@@ -38,6 +40,8 @@ import java.util.UUID;
 @Service
 @RequiredArgsConstructor
 public class SupervisorExecutionTraceService implements RuntimeInteractionExpiryTracePort {
+
+    static final String AGENT_INPUT_CANCELLED = "AGENT_INPUT_CANCELLED";
 
     private final RuntimeTraceEvidenceWriter evidence;
     private final RuntimeRunLifecycleService runLifecycleService;
@@ -78,11 +82,24 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                 com.enterprise.ai.runtime.execution.RuntimeSupervisorApprovalService.RESUME_TIMEOUT_MESSAGE, expiredAt);
     }
 
-    public TraceHandle begin(RuntimeAgentView agent,
-                             RuntimeAgentConfigSnapshot config,
-                             List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                             Map<String, Object> input) {
-        return begin(agent, config, workflowTools, input, null);
+    @Override
+    public void expireAgentInputResume(String traceId, String interactionId, LocalDateTime expiredAt) {
+        spanTermination.timeoutResuming(traceId, AgentInputSessionService.RESUME_TIMEOUT,
+                AgentInputSessionService.RESUME_TIMEOUT_MESSAGE, expiredAt);
+        runLifecycleService.timeoutResumingInteraction(traceId, AgentInputSessionService.RESUME_TIMEOUT,
+                AgentInputSessionService.RESUME_TIMEOUT_MESSAGE, expiredAt);
+    }
+
+    /** Cancellation never enters the engine, so close its original waiting trace here. */
+    void cancelAgentInput(String traceId, String reason, Map<String, Object> metadata,
+                          WorkflowExecutionIdentity identity) {
+        TraceHandle trace = resume(traceId);
+        if (trace != null) {
+            finish(trace, false, AGENT_INPUT_CANCELLED, reason, metadata, identity);
+            return;
+        }
+        // The initial trace write was best effort. An open RunOps row can still exist.
+        runLifecycleService.finishAgent(traceId, false, AGENT_INPUT_CANCELLED, reason, metadata, null, identity);
     }
 
     public TraceHandle begin(RuntimeAgentView agent,
@@ -90,13 +107,25 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                              List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
                              Map<String, Object> input,
                              WorkflowExecutionIdentity identity) {
+        return begin(agent, config, workflowTools, input, identity, RuntimeAgentConfigSnapshot.ENGINE);
+    }
+
+    private TraceHandle begin(RuntimeAgentView agent,
+                              RuntimeAgentConfigSnapshot config,
+                              List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
+                              Map<String, Object> input,
+                              WorkflowExecutionIdentity identity,
+                              String engine) {
         input = input == null ? Map.of() : input;
+        String runtimeType = firstText(engine, RuntimeAgentConfigSnapshot.ENGINE);
         String traceId = firstText(input.get("traceId"), id(32));
         String spanId = id(16);
         LocalDateTime now = LocalDateTime.now();
+        if (identity != null && identity.isPersonal()) input = Map.of(
+                "entryType", identity.hostAccess() == null ? "PERSONAL_APP" : "HOSTED_APP", "agentId", agent.id());
         var root = rootSpans.startBestEffort(RuntimeTraceRootService.Start.builder()
-                .traceId(traceId).spanId(spanId).spanType("SUPERVISOR").runtimeType("AGENTSCOPE")
-                .agentId(agent.id()).agentName(agent.name()).modelInstanceId(config.getModelInstanceId())
+                .traceId(traceId).spanId(spanId).spanType("SUPERVISOR").runtimeType(runtimeType)
+                .agentId(agent.id()).agentName(agent.name()).modelInstanceId(modelInstanceId(config, runtimeType))
                 .projectCode(agent.projectCode())
                 .tenantId(identity != null && identity.projectTrusted() ? identity.tenantId() : null)
                 .appId(firstText(input.get("appId"), agent.projectCode()))
@@ -109,7 +138,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                 "memoryPolicy", RuntimeAgentMemoryPolicy.of(config).toMetadata())))
                 .startedAt(now).build());
         RuntimeRunSnapshots.AgentConfiguration runConfig = new RuntimeRunSnapshots.AgentConfiguration(
-                config.getId(), config.getVersionNo(), RuntimeAgentConfigSnapshot.ENGINE,
+                config.getId(), config.getVersionNo(), runtimeType,
                 workflowTools == null ? 0 : workflowTools.size(),
                 workflowTools == null ? List.of() : workflowTools.stream()
                         .map(RuntimeAgentWorkflowToolSnapshot::getToolName).filter(StringUtils::hasText).toList());
@@ -133,15 +162,18 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
     public TraceHandle beginOrResume(RuntimeAgentView agent,
                                      RuntimeAgentConfigSnapshot config,
                                      List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
-                                     Map<String, Object> input) {
-        return beginOrResume(agent, config, workflowTools, input, null);
+                                     Map<String, Object> input,
+                                     WorkflowExecutionIdentity identity) {
+        return beginOrResume(agent, config, workflowTools, input, identity, RuntimeAgentConfigSnapshot.ENGINE);
     }
 
+    /** Engine comes from the server-selected adapter. Resumed children inherit the stored root attribution. */
     public TraceHandle beginOrResume(RuntimeAgentView agent,
                                      RuntimeAgentConfigSnapshot config,
                                      List<RuntimeAgentWorkflowToolSnapshot> workflowTools,
                                      Map<String, Object> input,
-                                     WorkflowExecutionIdentity identity) {
+                                     WorkflowExecutionIdentity identity,
+                                     String engine) {
         String resumeTraceId = firstText(input == null ? null : input.get("traceId"));
         Object continuation = input == null ? null : input.get("__supervisorContinuation");
         if (continuation instanceof Map<?, ?> map) {
@@ -154,7 +186,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                 return resumed;
             }
         }
-        return begin(agent, config, workflowTools, input, identity);
+        return begin(agent, config, workflowTools, input, identity, engine);
     }
 
     /** Adds the immutable Skill binding snapshot to the root trace and RunOps row. */
@@ -163,7 +195,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         List<RuntimeRunSnapshots.SkillBinding> snapshots = skillSnapshots(bindings);
         try {
             if (!rootSpans.recordSkillBindings(new RuntimeTraceRootService.Handle(
-                    trace.rootId(), trace.traceId(), trace.rootSpanId(), trace.startedAt()),
+                    trace.rootId(), trace.traceId(), trace.rootSpanId(), trace.startedAt(), trace.scope()),
                     json(snapshots.stream().map(RuntimeRunSnapshots.SkillBinding::traceMetadata).toList()))) return;
         } catch (Exception failure) {
             log.warn("Failed to record Supervisor Skill binding snapshot: {}", failure.getClass().getSimpleName());
@@ -171,24 +203,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         runLifecycleService.recordSkillBindings(trace.traceId(), snapshots);
     }
 
-    /** Records which bound Skills were actually exposed to AgentScope for this turn. */
-    public void skillActivation(TraceHandle trace,
-                                RuntimeAgentView agent,
-                                RuntimeAgentConfigSnapshot config,
-                                Map<String, Object> input,
-                                List<RuntimeAgentSkillBindingSnapshot> activeBindings) {
-        skillActivation(trace, agent, config, input, activeBindings, List.of());
-    }
-
-    public void skillActivation(TraceHandle trace,
-                                RuntimeAgentView agent,
-                                RuntimeAgentConfigSnapshot config,
-                                Map<String, Object> input,
-                                List<RuntimeAgentSkillBindingSnapshot> activeBindings,
-                                List<SkippedSkill> skippedSkills) {
-        skillActivation(trace, agent, config, input, activeBindings, skippedSkills, false, null);
-    }
-
+    /** Records which bound Skills were actually exposed to the adapter for this turn. */
     public void skillActivation(TraceHandle trace,
                                 RuntimeAgentView agent,
                                 RuntimeAgentConfigSnapshot config,
@@ -222,7 +237,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
                         .map(value -> value.get("identity"))
                         .toList())), 4000));
         Map<String, Object> metadata = new LinkedHashMap<>();
-        metadata.put("stage", "AGENTSCOPE_REPOSITORY_BOUND");
+        metadata.put("stage", trace.runtimeType() + "_REPOSITORY_BOUND");
         metadata.put("skills", snapshots);
         metadata.put("skippedSkills", skippedSnapshots);
         metadata.put("scriptExecutionEnabled", scriptExecutionEnabled);
@@ -356,24 +371,6 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         span.endedAt(now);
         span.createdAt(now);
         safe(() -> evidence.appendChild(span.build()), "insert plan span");
-    }
-
-    public void workflow(TraceHandle trace,
-                         RuntimeAgentView agent,
-                         RuntimeAgentConfigSnapshot config,
-                         Map<String, Object> input,
-                         String toolName,
-                         String workflowId,
-                         Long workflowVersionId,
-                         String workflowVersion,
-                         Map<String, Object> args,
-                         boolean success,
-                         String code,
-                         String answer,
-                         long elapsedMs,
-                         Map<String, Object> resultMetadata) {
-        workflow(trace, agent, config, input, toolName, workflowId, workflowVersionId, workflowVersion,
-                args, success, code, answer, elapsedMs, resultMetadata, null);
     }
 
     /** Persists only safe A2A delegation metadata; message and Artifact bodies stay out of Trace. */
@@ -534,16 +531,16 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         LocalDateTime endedAt = LocalDateTime.now();
         ChildSpan.ChildSpanBuilder span = baseSpan(trace, id(16), trace.rootSpanId(),
                 "WORKFLOW_TOOL", agent, config, input);
-        var scope = scope(trace, agent, input, identity);
+        var scope = trace.scope();
         span.projectCode(scope.projectCode()).tenantId(scope.tenantId()).appId(scope.appId());
-        boolean waiting = WorkflowInteractionCodes.WAITING.equals(code)
-                || "WAITING_USER".equalsIgnoreCase(code)
-                || "RUNTIME_INTERACTION_WAITING".equals(code);
-        Map<String, Object> safeResult = WorkflowTraceSanitizer.sanitizeWorkflowResult(resultMetadata);
+        boolean waiting = WorkflowInteractionCodes.WAITING.equals(code);
+        boolean personal = identity != null && identity.isPersonal();
+        Map<String, Object> safeResult = personal ? Map.of() : WorkflowTraceSanitizer.sanitizeWorkflowResult(resultMetadata);
         boolean businessTerminal = "BUSINESS_TERMINAL".equalsIgnoreCase(
                 firstText(safeResult.get("outcomeClass")));
-        Map<String, Object> safeArgs = WorkflowTraceSanitizer.sanitizeArgs(args);
-        String safeAnswer = WorkflowTraceSanitizer.sanitizeAnswer(answer);
+        Map<String, Object> safeArgs = personal ? Map.of() : WorkflowTraceSanitizer.sanitizeArgs(args);
+        String safeAnswer = personal ? "[个人应用结果已省略]"
+                : WorkflowTraceSanitizer.sanitizeAnswer(answer);
         span.toolName(toolName);
         span.nodeId(workflowId);
         span.status(waiting
@@ -598,6 +595,25 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         safe(() -> evidence.appendToolCall(logEntity.build()), "insert Workflow tool log");
     }
 
+    void sop(SupervisorRunState state, Map<String,Object> audit) {
+        if (state != null) sop(state.trace, state.request, audit);
+    }
+
+    void sop(TraceHandle handle, SupervisorRuntimeAdapter.SupervisorRequest request, Map<String,Object> audit) {
+        if (handle == null) return;
+        safe(() -> {
+            var review = SopEvidence.sanitize(audit);
+            if (review.isEmpty()) return;
+            LocalDateTime now = LocalDateTime.now();
+            var span = baseSpan(handle, id(16), handle.rootSpanId(), "SOP_REVIEW",
+                    request.agent(), request.config(), Map.of());
+            span.nodeId((String) review.get("workflowId")).toolName((String) review.get("toolName"))
+                    .status("SUCCESS").metadataJson(json(review)).outputSummary(json(SopEvidence.summary(review)))
+                    .latencyMs(0).startedAt(now).endedAt(now).createdAt(now);
+            evidence.appendChild(span.build());
+        }, "insert SOP review");
+    }
+
     void plugin(SupervisorRunState state, String spanType, String name,
                 Map<String, String> reference, boolean success, long elapsedMs) {
         safe(() -> {
@@ -612,16 +628,13 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         }, "insert plugin span");
     }
 
-    public void finish(TraceHandle trace, boolean success, String code, String answer, Map<String, Object> metadata) {
-        finish(trace, success, code, answer, metadata, null);
-    }
-
     public void finish(TraceHandle trace, boolean success, String code, String answer,
                        Map<String, Object> metadata, WorkflowExecutionIdentity identity) {
         LocalDateTime ended = LocalDateTime.now();
         String resolved = status(success, code);
         boolean waiting = "WAITING_USER".equals(resolved) || "WAITING_APPROVAL".equals(resolved);
-        String safeAnswer = WorkflowTraceSanitizer.sanitizeAnswer(answer);
+        String safeAnswer = identity != null && identity.isPersonal() ? "[个人应用结果已省略]"
+                : WorkflowTraceSanitizer.sanitizeAnswer(answer);
         // Compute tokenCost from the original metadata before allowlist sanitization strips usage trees.
         int tokenCost = RuntimeRunLifecycleService.resolveTokenCost(metadata);
         Map<String, Object> safeMetadata = new LinkedHashMap<>(
@@ -629,7 +642,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         if (RuntimeRunLifecycleService.hasReportedTokenCost(metadata)) safeMetadata.put("tokenCost", tokenCost);
         Integer latencyMs = waiting ? null : toInt(ChronoUnit.MILLIS.between(trace.startedAt(), ended));
         if (!rootSpans.finishBestEffort(new RuntimeTraceRootService.Handle(
-                trace.rootId(), trace.traceId(), trace.rootSpanId(), trace.startedAt()),
+                trace.rootId(), trace.traceId(), trace.rootSpanId(), trace.startedAt(), trace.scope()),
                 new RuntimeTraceRootService.Completion(resolved, code, safeAnswer, ended, json(safeMetadata)))) return;
         runLifecycleService.finishAgent(trace.traceId(), success, code, safeAnswer, safeMetadata, ended,
                 identity, latencyMs, trace.startedAt());
@@ -664,7 +677,7 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
             ChildSpan.ChildSpanBuilder child = baseSpan(trace, id(16), workflowSpan.spanId(),
                     "WORKFLOW_NODE", agent, config, input);
             child.projectCode(workflowSpan.projectCode()).tenantId(workflowSpan.tenantId()).appId(workflowSpan.appId());
-            child.runtimeType("LANGGRAPH4J");
+            child.runtimeType("GRAPH_SPEC");
             child.nodeId(nodeId);
             child.toolName(firstText(nodeTrace.get("qualifiedName")));
             String status = firstText(nodeTrace.get("status"), workflowSuccess ? "SUCCESS" : "FAILED");
@@ -707,15 +720,6 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         }
     }
 
-    private RuntimeTraceRootService.Scope scope(TraceHandle trace, RuntimeAgentView agent,
-                                                Map<String, Object> input, WorkflowExecutionIdentity identity) {
-        if (trace.scope() != null) return trace.scope();
-        // A lifecycle-only handle cannot recover tenant attribution from a business map.
-        return new RuntimeTraceRootService.Scope(agent.projectCode(),
-                identity != null && identity.projectTrusted() ? identity.tenantId() : null,
-                firstText(input.get("appId"), agent.projectCode()));
-    }
-
     private ChildSpan.ChildSpanBuilder baseSpan(TraceHandle trace,
                                              String spanId,
                                              String parentSpanId,
@@ -728,11 +732,11 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         entity.spanId(spanId);
         entity.parentSpanId(parentSpanId);
         entity.spanType(spanType);
-        entity.runtimeType("AGENTSCOPE");
+        entity.runtimeType(trace.runtimeType());
         entity.agentId(agent.id());
         entity.agentName(agent.name());
-        entity.modelInstanceId(config.getModelInstanceId());
-        var scope = scope(trace, agent, input, null);
+        entity.modelInstanceId(modelInstanceId(config, trace.runtimeType()));
+        var scope = trace.scope();
         entity.projectCode(scope.projectCode());
         entity.tenantId(scope.tenantId());
         entity.appId(scope.appId());
@@ -740,10 +744,17 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
         return entity;
     }
 
+    // Only planners using the published model instance are attributed to that instance.
+    private static String modelInstanceId(RuntimeAgentConfigSnapshot config, String runtimeType) {
+        return RuntimeAgentConfigSnapshot.ENGINE.equals(runtimeType) || "PLATFORM_MODEL".equals(runtimeType)
+                ? config.getModelInstanceId() : null;
+    }
+
     private String status(boolean success, String code) {
+        if (AGENT_INPUT_CANCELLED.equalsIgnoreCase(code)) return "CANCELLED";
         if (success) return "SUCCESS";
         if ("SUPERVISOR_CONFIRMATION_REQUIRED".equalsIgnoreCase(code)) return "WAITING_APPROVAL";
-        if ("RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code)) return "WAITING_USER";
+        if ("RUNTIME_GRAPH_INTERACTION_WAITING".equalsIgnoreCase(code) || "AGENT_INPUT_REQUIRED".equalsIgnoreCase(code)) return "WAITING_USER";
         if (code != null && code.toUpperCase().contains("TIMEOUT")) return "TIMEOUT";
         if (code != null && code.toUpperCase().contains("CANCEL")) return "CANCELLED";
         return "FAILED";
@@ -829,8 +840,13 @@ public class SupervisorExecutionTraceService implements RuntimeInteractionExpiry
 
     public record TraceHandle(String traceId, String rootSpanId, Long rootId, LocalDateTime startedAt,
                               RuntimeTraceRootService.Scope scope) {
-        public TraceHandle(String traceId, String rootSpanId, Long rootId, LocalDateTime startedAt) {
-            this(traceId, rootSpanId, rootId, startedAt, null);
+        public TraceHandle {
+            java.util.Objects.requireNonNull(scope, "Supervisor trace scope");
+        }
+
+        public String runtimeType() {
+            return StringUtils.hasText(scope.runtimeType())
+                    ? scope.runtimeType() : RuntimeAgentConfigSnapshot.ENGINE;
         }
     }
 }

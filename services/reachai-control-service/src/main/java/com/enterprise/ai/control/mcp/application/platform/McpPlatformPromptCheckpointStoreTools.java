@@ -26,7 +26,7 @@ final class McpPlatformPromptCheckpointStoreTools {
 
     static final List<Tool> TOOLS = List.of(
             new Tool("reachai_prompts_list",
-                    "列出指定项目下的独立版本化提示词模板目录、最新版本号与环境标签指针（production / staging / canary）。",
+                    "列出项目提示词模板、最新版本号与环境标签指针（production / staging / canary）。不含按模板 ID 授权的独立提示词。",
                     PlatformPermissions.WORKFLOW_READ,
                     Map.of("projectCode", text("项目编码")),
                     List.of("projectCode")),
@@ -159,59 +159,59 @@ final class McpPlatformPromptCheckpointStoreTools {
                                       String name,
                                       Map<String, Object> arguments) {
         return switch (name) {
-            case "reachai_prompts_list" -> ctx.requirePromptGovernance().callPromptRead(
+            case "reachai_prompts_list" -> ctx.promptGovernance.callPromptRead(
                     identity, McpPlatformPromptRegistryPort.Operation.LIST,
                     requiredText(arguments, "projectCode"), null, Map.of());
             case "reachai_prompt_get" -> {
                 Map<String, Object> query = new LinkedHashMap<>();
-                Long ver = optionalLong(arguments, "version");
-                if (ver != null) query.put("version", ver.intValue());
+                Integer ver = optionalInt(arguments, "version", Integer.MAX_VALUE);
+                if (ver != null) query.put("version", ver);
                 String label = optionalText(arguments, "label");
                 if (label != null) query.put("label", label);
-                yield ctx.requirePromptGovernance().callPromptRead(
+                yield ctx.promptGovernance.callPromptRead(
                         identity, McpPlatformPromptRegistryPort.Operation.GET,
                         requiredText(arguments, "projectCode"),
                         requiredText(arguments, "promptKey"),
                         query);
             }
-            case "reachai_prompt_versions" -> ctx.requirePromptGovernance().callPromptRead(
+            case "reachai_prompt_versions" -> ctx.promptGovernance.callPromptRead(
                     identity, McpPlatformPromptRegistryPort.Operation.VERSIONS,
                     requiredText(arguments, "projectCode"),
                     requiredText(arguments, "promptKey"),
                     Map.of());
-            case "reachai_prompt_diff" -> ctx.requirePromptGovernance().callPromptRead(
+            case "reachai_prompt_diff" -> ctx.promptGovernance.callPromptRead(
                     identity, McpPlatformPromptRegistryPort.Operation.DIFF,
                     requiredText(arguments, "projectCode"),
                     requiredText(arguments, "promptKey"),
-                    Map.of("fromVersion", (int) requiredLong(arguments, "fromVersion"),
-                            "toVersion", (int) requiredLong(arguments, "toVersion")));
+                    Map.of("fromVersion", requiredInt(arguments, "fromVersion"),
+                            "toVersion", requiredInt(arguments, "toVersion")));
             case "reachai_prompt_render" -> {
                 Map<String, Object> body = new LinkedHashMap<>();
-                Long ver = optionalLong(arguments, "version");
-                if (ver != null) body.put("version", ver.intValue());
+                Integer ver = optionalInt(arguments, "version", Integer.MAX_VALUE);
+                if (ver != null) body.put("version", ver);
                 String label = optionalText(arguments, "label");
                 if (label != null) body.put("label", label);
                 Map<String, Object> vars = objectArgument(arguments, "variables");
                 if (vars != null) body.put("variables", vars);
-                yield ctx.requirePromptGovernance().callPromptRead(
+                yield ctx.promptGovernance.callPromptRead(
                         identity, McpPlatformPromptRegistryPort.Operation.RENDER,
                         requiredText(arguments, "projectCode"),
                         requiredText(arguments, "promptKey"),
                         body);
             }
             case "reachai_prompt_request_change" -> {
-                Long ver = optionalLong(arguments, "version");
-                yield ctx.requirePromptGovernance().requestPromptChange(
+                Integer ver = optionalInt(arguments, "version", Integer.MAX_VALUE);
+                yield ctx.promptGovernance.requestPromptChange(
                         identity,
                         requiredText(arguments, "operation"),
                         requiredText(arguments, "projectCode"),
                         requiredText(arguments, "promptKey"),
                         optionalText(arguments, "label"),
-                        ver == null ? null : ver.intValue(),
+                        ver,
                         objectArgument(arguments, "fields"),
                         invocationId(arguments));
             }
-            case "reachai_prompt_execute_approved_change" -> ctx.requirePromptGovernance()
+            case "reachai_prompt_execute_approved_change" -> ctx.promptGovernance
                     .executeApprovedPromptChange(identity, requiredText(arguments, "approvalId"));
             case "reachai_workflow_execution_get" -> ctx.runOps.direct(
                     identity, McpPlatformRunOpsPort.Operation.WORKFLOW_EXECUTION_GET,
@@ -242,10 +242,10 @@ final class McpPlatformPromptCheckpointStoreTools {
                 Map<String, Object> query = new LinkedHashMap<>();
                 String prefix = optionalText(arguments, "prefix");
                 if (prefix != null) query.put("prefix", prefix);
-                Long maxDepth = optionalLong(arguments, "maxDepth");
-                if (maxDepth != null) query.put("maxDepth", maxDepth.intValue());
+                Integer maxDepth = optionalInt(arguments, "maxDepth", 6);
+                if (maxDepth != null) query.put("maxDepth", maxDepth);
                 query.put("limit", boundedInt(arguments, "limit", 50, 200));
-                yield ctx.requirePromptGovernance().callStoreRead(
+                yield ctx.promptGovernance.callStoreRead(
                         identity, McpPlatformProjectStorePort.Operation.NAMESPACES,
                         requiredText(arguments, "projectCode"), query);
             }
@@ -258,11 +258,11 @@ final class McpPlatformPromptCheckpointStoreTools {
                 Map<String, Object> filter = objectArgument(arguments, "filter");
                 if (filter != null) body.put("filter", filter);
                 body.put("limit", boundedInt(arguments, "limit", 10, 100));
-                yield ctx.requirePromptGovernance().callStoreRead(
+                yield ctx.promptGovernance.callStoreRead(
                         identity, McpPlatformProjectStorePort.Operation.SEARCH,
                         requiredText(arguments, "projectCode"), body);
             }
-            case "reachai_project_store_get" -> ctx.requirePromptGovernance().callStoreRead(
+            case "reachai_project_store_get" -> ctx.promptGovernance.callStoreRead(
                     identity, McpPlatformProjectStorePort.Operation.GET,
                     requiredText(arguments, "projectCode"),
                     Map.of("namespace", requiredText(arguments, "namespace"),

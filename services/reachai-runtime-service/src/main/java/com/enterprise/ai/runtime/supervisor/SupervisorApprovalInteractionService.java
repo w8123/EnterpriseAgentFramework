@@ -1,5 +1,6 @@
 package com.enterprise.ai.runtime.supervisor;
 
+import com.enterprise.ai.common.agent.HumanInteractionDefaults;
 import com.enterprise.ai.runtime.agent.RuntimeAgentConfigSnapshot;
 import com.enterprise.ai.runtime.agent.RuntimeAgentView;
 import com.enterprise.ai.runtime.agent.RuntimeAgentWorkflowToolSnapshot;
@@ -8,7 +9,6 @@ import com.enterprise.ai.runtime.execution.RuntimeSupervisorApprovalService;
 import com.enterprise.ai.runtime.execution.SupervisorApprovalPresentation;
 import com.enterprise.ai.runtime.identity.WorkflowExecutionIdentity;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.beans.factory.annotation.Autowired;
 import com.enterprise.ai.runtime.workflow.RuntimeWorkflowInputProtectionService;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -23,24 +23,15 @@ import java.util.UUID;
 /** Supervisor describes the proposed action; execution owns the durable approval lifecycle. */
 @Service
 public class SupervisorApprovalInteractionService {
-    public static final String INTERACTION_PREFIX = RuntimeSupervisorApprovalPort.INTERACTION_PREFIX;
-    public static final String SOURCE_TYPE = RuntimeSupervisorApprovalService.SOURCE_TYPE;
-    public static final String INTERACTION_TYPE = RuntimeSupervisorApprovalService.INTERACTION_TYPE;
-    public static final String WAITING_USER = RuntimeSupervisorApprovalService.WAITING_USER;
     private final RuntimeSupervisorApprovalService approvals;
     private final ObjectMapper objectMapper;
     private final RuntimeWorkflowInputProtectionService workflowInputProtection;
 
-    public SupervisorApprovalInteractionService(RuntimeSupervisorApprovalService approvals, ObjectMapper objectMapper) {
-        this(approvals, objectMapper, null);
-    }
-
-    @Autowired
     public SupervisorApprovalInteractionService(RuntimeSupervisorApprovalService approvals, ObjectMapper objectMapper,
                                                 RuntimeWorkflowInputProtectionService workflowInputProtection) {
         this.approvals = approvals;
         this.objectMapper = objectMapper;
-        this.workflowInputProtection = workflowInputProtection;
+        this.workflowInputProtection = java.util.Objects.requireNonNull(workflowInputProtection);
     }
 
     public ApprovalRequest create(SupervisorExecutionTraceService.TraceHandle trace,
@@ -51,8 +42,7 @@ public class SupervisorApprovalInteractionService {
                                   Map<String, Object> args,
                                   String reason,
                                   WorkflowExecutionIdentity trustedIdentity) {
-        Map<String, Object> visible = workflowInputProtection == null ? args
-                : workflowInputProtection.protect(tool.getWorkflowId(), tool.getWorkflowVersionId(), args);
+        Map<String, Object> visible = workflowInputProtection.protect(tool.getWorkflowId(), tool.getWorkflowVersionId(), args);
         return createWithPresentation(trace, agent, config, "WORKFLOW",
                 tool.getToolName(), tool.getPermissionKey(), tool.getRiskLevel(),
                 input, args, visible, reason, trustedIdentity, null);
@@ -64,8 +54,7 @@ public class SupervisorApprovalInteractionService {
                                   RuntimeAgentWorkflowToolSnapshot tool, Map<String, Object> input,
                                   Map<String, Object> args, String reason, WorkflowExecutionIdentity trustedIdentity,
                                   Map<String, Object> pagePin) {
-        Map<String, Object> visible = workflowInputProtection == null ? args
-                : workflowInputProtection.protect(tool.getWorkflowId(), tool.getWorkflowVersionId(), args);
+        Map<String, Object> visible = workflowInputProtection.protect(tool.getWorkflowId(), tool.getWorkflowVersionId(), args);
         return createWithPresentation(trace, agent, config, "WORKFLOW", tool.getToolName(),
                 tool.getPermissionKey(), tool.getRiskLevel(), input, args, visible, reason, trustedIdentity, pagePin);
     }
@@ -92,7 +81,7 @@ public class SupervisorApprovalInteractionService {
                                   String reason, WorkflowExecutionIdentity trustedIdentity,
                                   Map<String, Object> pagePin) {
         LocalDateTime now = LocalDateTime.now();
-        String interactionId = INTERACTION_PREFIX + UUID.randomUUID().toString().replace("-", "");
+        String interactionId = RuntimeSupervisorApprovalPort.INTERACTION_PREFIX + UUID.randomUUID().toString().replace("-", "");
         Map<String, Object> checkpoint = new LinkedHashMap<>();
         checkpoint.put("schema", "reachai.supervisor-policy-approval.v1");
         checkpoint.put("phase", "CONFIRM");
@@ -105,15 +94,21 @@ public class SupervisorApprovalInteractionService {
         checkpoint.put("permissionKey", permissionKey);
         checkpoint.put("riskLevel", riskLevel);
         checkpoint.put("args", args == null ? Map.of() : args);
-        checkpoint.put("input", input == null ? Map.of() : input);
+        var original = new LinkedHashMap<String, Object>(input == null ? Map.of() : input);
+        original.remove("modelInstanceId");
+        if (trustedIdentity != null && trustedIdentity.source() == WorkflowExecutionIdentity.Source.EMBED_SESSION
+                && config.getModelInstanceId() != null)
+            original.put("modelInstanceId", config.getModelInstanceId());
+        checkpoint.put("input", original);
         if (pagePin != null) checkpoint.put("pageApprovalPin", pagePin);
 
         Map<String, Object> displayArgs = displayArgs(visibleArgs);
 
         Map<String, Object> uiRequest = new LinkedHashMap<>();
-        uiRequest.put("type", INTERACTION_TYPE);
+        uiRequest.put("type", RuntimeSupervisorApprovalService.INTERACTION_TYPE);
         uiRequest.put("component", "confirm");
         uiRequest.put("interactionId", interactionId);
+        uiRequest.put("ttlSeconds", Math.toIntExact(HumanInteractionDefaults.RESPONSE_WINDOW.toSeconds()));
         uiRequest.put("title", "确认执行：" + firstText(toolName, "Tool"));
         uiRequest.put("message", confirmationMessage(reason, displayArgs));
         Map<String, Object> cardData = new LinkedHashMap<>();
@@ -147,11 +142,14 @@ public class SupervisorApprovalInteractionService {
             cardData.put("pageActionDescription", description);
             cardData.put("pageEffect", effect);
         }
+        var proposal = args == null ? Map.<String, Object>of() : args;
+        cardData.put("comparisonKeys", SupervisorApprovalPresentation.comparisonKeys(proposal));
         uiRequest.put("data", cardData);
-        boolean approvalBlocked = !SupervisorApprovalPresentation.complete(args == null ? Map.of() : args, uiRequest)
+        boolean approvalBlocked = !SupervisorApprovalPresentation.complete(proposal, uiRequest)
                 || !SupervisorApprovalPresentation.pageDeclarationComplete(pagePin, uiRequest);
         if (approvalBlocked) {
             uiRequest.put("message", uiRequest.get("message") + "。操作内容未能完整展示，不能确认执行；请缩小操作范围或在业务页面核对并操作。");
+            cardData.remove("comparisonKeys");
         }
         uiRequest.put("actions", List.of(
                 Map.of("key", "reject", "label", "拒绝", "tone", "danger"),
@@ -177,7 +175,8 @@ public class SupervisorApprovalInteractionService {
                 firstText(toolName, firstText(toolKind, "tool").toLowerCase(Locale.ROOT)),
                 text(input, "sessionId"), trustedUserId(trustedIdentity),
                 trustedIdentity != null && trustedIdentity.projectTrusted() ? firstText(trustedIdentity.getTenantId()) : null,
-                writeJson(checkpoint), writeJson(uiRequest), writeJson(continuation), now, now.plusMinutes(15)));
+                writeJson(checkpoint), writeJson(uiRequest), writeJson(continuation), now,
+                now.plus(HumanInteractionDefaults.RESPONSE_WINDOW)));
         return new ApprovalRequest(interactionId, uiRequest);
     }
 

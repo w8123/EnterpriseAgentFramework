@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -193,9 +192,11 @@ public final class WorkflowReadOnlyTrialPolicy {
                 String reason = rawHttpRejection(node);
                 if (reason != null) blocked.add(new BlockedNode(id, name, type, reason));
             } else if ("INTERACTION".equals(type)) {
-                String interaction = node.path("config").path("interactionType").asText("")
+                JsonNode config = node.path("config");
+                String interaction = config.path("interactionType").asText("")
                         .trim().replace('-', '_').toUpperCase(Locale.ROOT);
-                if (!"PRESENT_OUTPUT".equals(interaction)) {
+                if (config.has("mode") || config.has("type") || config.has("interactionConfig")
+                        || !"PRESENT_OUTPUT".equals(interaction)) {
                     blocked.add(new BlockedNode(id, name, type, "需要人工交互，试运行不会挂起等待"));
                 }
             } else if (!PURE_NODE_TYPES.contains(type)) {
@@ -220,6 +221,11 @@ public final class WorkflowReadOnlyTrialPolicy {
     private static String classifyTool(JsonNode node, String id, String name, List<Target> targets) {
         String qualifiedName = resolveQualifiedName(node);
         JsonNode config = node.path("config");
+        if (config.has("toolConfig") || config.has("ref") || config.has("qualifiedName") || config.has("toolName")
+                || config.has("arguments") || config.has("args") && !config.path("args").isObject()
+                || config.has("inputMapping") && !config.path("inputMapping").isObject()) {
+            return "工具节点配置不受支持，请重新选择并保存";
+        }
         if (qualifiedName == null) return "未选择业务方法或 API";
         // Same branch rule as the Runtime TOOL handler: an http-api reference or an API asset id is an HTTP API.
         if (qualifiedName.startsWith("http-api:") || config.has("httpApiAssetId")) {
@@ -238,12 +244,11 @@ public final class WorkflowReadOnlyTrialPolicy {
 
     /** Raw HTTP_REQUEST is only a plain read when it is a credential-free GET/HEAD. */
     private static String rawHttpRejection(JsonNode node) {
-        Map<String, JsonNode> config = new LinkedHashMap<>();
-        node.path("config").fields().forEachRemaining(entry -> config.put(entry.getKey(), entry.getValue()));
-        node.path("config").path("httpConfig").fields().forEachRemaining(entry -> config.put(entry.getKey(), entry.getValue()));
-        if (config.containsKey("marketRef")) return "旧市场 HTTP 请求不能试运行，请改用 API 节点";
-        String method = config.getOrDefault("method", com.fasterxml.jackson.databind.node.TextNode.valueOf("GET"))
-                .asText("GET").trim().toUpperCase(Locale.ROOT);
+        JsonNode config = node.path("config");
+        if (config.has("marketRef") || config.has("marketBinding") || config.has("httpConfig")) {
+            return "只读试运行仅支持普通 HTTP 请求，市场操作请使用已接入项目的 API 节点";
+        }
+        String method = config.path("method").asText("GET").trim().toUpperCase(Locale.ROOT);
         if (method.isEmpty()) method = "GET";
         if (!Set.of("GET", "HEAD").contains(method)) return "HTTP " + method + " 请求可能写入外部系统";
         JsonNode credential = config.get("credentialRef");
@@ -255,34 +260,13 @@ public final class WorkflowReadOnlyTrialPolicy {
 
     /** JSON mirror of the Runtime {@code GraphSpecToolContract.resolve} order. */
     static String resolveQualifiedName(JsonNode node) {
-        String ref = first(node.path("ref").path("qualifiedName"), node.path("ref").path("name"));
-        if (ref != null) return ref;
-        JsonNode config = node.path("config");
-        String direct = configured(config, 0);
-        if (direct != null) return direct;
-        return config.path("toolConfig").isObject() ? configured(config.path("toolConfig"), 0) : null;
-    }
-
-    private static String configured(JsonNode value, int depth) {
-        if (depth > 4 || !value.isObject()) return null;
-        String direct = first(value.path("qualifiedName"));
-        if (direct != null) return direct;
-        JsonNode ref = value.path("ref");
-        String nested = ref.isObject()
-                ? firstText(first(ref.path("qualifiedName"), ref.path("name")), configured(ref, depth + 1))
-                : first(ref);
-        return firstText(nested, first(value.path("toolName")));
+        return first(node.path("ref").path("qualifiedName"), node.path("ref").path("name"));
     }
 
     private static String first(JsonNode... values) {
         for (JsonNode value : values) {
             if (value != null && value.isTextual() && !value.asText().isBlank()) return value.asText().trim();
         }
-        return null;
-    }
-
-    private static String firstText(String... values) {
-        for (String value : values) if (value != null) return value;
         return null;
     }
 

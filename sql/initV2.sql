@@ -1,23 +1,4 @@
--- ============================================================================
--- 睿池 ReachAI — 首次上线统一初始化脚本
--- 数据库：reach_ai（五服务第一阶段共用同一库；旧 ai-agent-service module 已删除）
---
--- 本脚本是 MySQL 新库基线，也是结构清单和达梦基线的生成来源。
--- 存量库登记和升级步骤见 sql/README.md。
--- 2026-10-15 及以前的升级已并入本基线或由当前设计替代，历史脚本从 Git 查阅。
--- 后续 schema/索引/种子变化仍需同步本基线，并按已有库需要新增当次 upgrade。
---
--- 幂等设计：
---   - 建库 / 建表统一 IF NOT EXISTS；
---   - 列 / 索引增加走 information_schema 先判后执行的存储过程；
---   - sideEffect 回填 UPDATE 写明白了"仅覆盖 NULL/空/WRITE"，重复跑不会覆盖人工修正值。
---
--- 执行方式：
---   mysql -uroot -p < sql/initV2.sql
---
--- 本脚本用于全新数据库；已有库按 sql/README.md 选择升级入口。
--- 辅助语句的幂等判断不代表可用整份初始化脚本升级已有库，种子可能被重置。
--- ============================================================================
+-- ReachAI 全新数据库基线。仅用于空库，安装与后续升级见 sql/README.md。
 
 CREATE DATABASE IF NOT EXISTS `reach_ai`
     DEFAULT CHARACTER SET utf8mb4
@@ -25,85 +6,18 @@ CREATE DATABASE IF NOT EXISTS `reach_ai`
 
 USE `reach_ai`;
 
+-- Refuse nonempty targets before DDL, including when replaying a stale DBA export.
+-- A scalar subquery must return just the row from DUAL. Stop on the first error.
+SELECT (SELECT 1 FROM DUAL UNION ALL SELECT 1 FROM information_schema.tables
+        WHERE table_schema = DATABASE()) AS requires_empty_schema FROM DUAL;
+
 -- An empty history after DDL failure must never count as an installed database.
-CREATE TABLE IF NOT EXISTS `control_schema_history` (
+CREATE TABLE `control_schema_history` (
     version_id VARCHAR(32) NOT NULL PRIMARY KEY,
     script_hash VARCHAR(64) NOT NULL,
     change_kind VARCHAR(16) NOT NULL,
     applied_at TIMESTAMP(3) DEFAULT CURRENT_TIMESTAMP(3) NOT NULL
 );
-
-
--- ----------------------------------------------------------------------------
--- 共用工具过程：add_col_if_absent / add_idx_if_absent
---   - MySQL 5.7 不支持 IF NOT EXISTS 语法在 ALTER TABLE ADD COLUMN / INDEX 上，
---     统一封成两个存储过程，避免"首次跑和二次跑行为不一致"。
--- ----------------------------------------------------------------------------
-DROP PROCEDURE IF EXISTS add_col_if_absent;
-DROP PROCEDURE IF EXISTS add_idx_if_absent;
-DROP PROCEDURE IF EXISTS add_unique_idx_if_absent;
-
-DELIMITER $$
-
-CREATE PROCEDURE add_col_if_absent(
-    IN p_table VARCHAR(64),
-    IN p_column VARCHAR(64),
-    IN p_definition TEXT
-)
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name   = p_table
-          AND column_name  = p_column
-    ) THEN
-        SET @sql = CONCAT('ALTER TABLE `', p_table, '` ADD COLUMN `', p_column, '` ', p_definition);
-        PREPARE stmt FROM @sql;
-        EXECUTE stmt;
-        DEALLOCATE PREPARE stmt;
-    END IF;
-END$$
-
-CREATE PROCEDURE add_idx_if_absent(
-    IN p_table VARCHAR(64),
-    IN p_index VARCHAR(64),
-    IN p_columns VARCHAR(255)
-)
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.statistics
-        WHERE table_schema = DATABASE()
-          AND table_name   = p_table
-          AND index_name   = p_index
-    ) THEN
-        SET @sql = CONCAT('CREATE INDEX `', p_index, '` ON `', p_table, '` (', p_columns, ')');
-        PREPARE stmt FROM @sql;
-        EXECUTE stmt;
-        DEALLOCATE PREPARE stmt;
-    END IF;
-END$$
-
-CREATE PROCEDURE add_unique_idx_if_absent(
-    IN p_table VARCHAR(64),
-    IN p_index VARCHAR(64),
-    IN p_columns VARCHAR(255)
-)
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM information_schema.statistics
-        WHERE table_schema = DATABASE()
-          AND table_name   = p_table
-          AND index_name   = p_index
-    ) THEN
-        SET @sql = CONCAT('CREATE UNIQUE INDEX `', p_index, '` ON `', p_table, '` (', p_columns, ')');
-        PREPARE stmt FROM @sql;
-        EXECUTE stmt;
-        DEALLOCATE PREPARE stmt;
-    END IF;
-END$$
-
-DELIMITER ;
-
 
 -- ============================================================================
 -- 零、模型中心 V2（当前归属 reachai-model-service：发布目录、可执行实例与官方来源日同步证据）
@@ -165,7 +79,7 @@ CREATE TABLE IF NOT EXISTS `model_instance` (
     `model_type`               VARCHAR(32)   NOT NULL COMMENT 'LLM / EMBEDDING / RERANKER / OCR / TTS / ASR',
     `model_name`               VARCHAR(128)  NOT NULL COMMENT 'Upstream model name',
     `protocol`                 VARCHAR(32)   NOT NULL DEFAULT 'OPENAI_COMPATIBLE' COMMENT 'OPENAI_COMPATIBLE or MEDIA_JSON',
-    `project_code`             VARCHAR(96)   DEFAULT NULL COMMENT 'NULL = global; non-null reserved for future project scope',
+    `project_code`             VARCHAR(96)   DEFAULT NULL COMMENT 'NULL = global, otherwise scoped to this project code',
     `project_scope_key`        VARCHAR(96)   AS (IFNULL(`project_code`, '')) STORED COMMENT 'Generated unique-scope key from project_code',
     `provider_account_id`      VARCHAR(64)   DEFAULT NULL COMMENT 'model_provider_account.id; when set, base URL and credentials come from the account',
     `connection_config_json`   MEDIUMTEXT    DEFAULT NULL COMMENT 'Encrypted connection config JSON (aesgcm:); only request paths when provider_account_id is set',
@@ -237,8 +151,7 @@ CREATE TABLE IF NOT EXISTS `model_catalog_setting` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Model catalog synchronization settings';
 
 INSERT INTO `model_catalog_setting` (`id`, `auto_sync_enabled`)
-VALUES (1, 0)
-ON DUPLICATE KEY UPDATE `id` = VALUES(`id`);
+VALUES (1, 0);
 
 CREATE TABLE IF NOT EXISTS `model_catalog_sync_run` (
     `id`                  BIGINT        NOT NULL AUTO_INCREMENT,
@@ -352,21 +265,10 @@ VALUES
  'HTML', 'NONE', 'OFFICIAL', 1, 310),
 ('deepseek-models', 'deepseek', 'DeepSeek 模型目录', 'OFFICIAL_PAGE',
  'https://api-docs.deepseek.com/api/list-models/', 'api-docs.deepseek.com',
- 'HTML', 'NONE', 'OFFICIAL', 1, 410)
-ON DUPLICATE KEY UPDATE
-    `provider` = VALUES(`provider`),
-    `name` = VALUES(`name`),
-    `source_kind` = VALUES(`source_kind`),
-    `source_url` = VALUES(`source_url`),
-    `allowed_host` = VALUES(`allowed_host`),
-    `content_format` = VALUES(`content_format`),
-    `auth_type` = VALUES(`auth_type`),
-    `trust_level` = VALUES(`trust_level`),
-    `sort_order` = VALUES(`sort_order`),
-    `updated_at` = CURRENT_TIMESTAMP;
+ 'HTML', 'NONE', 'OFFICIAL', 1, 410);
 
 -- Catalog seeds live only in model_template. Fresh DBs may have zero model_instance rows.
-INSERT IGNORE INTO `model_template`
+INSERT INTO `model_template`
 (`id`, `name`, `provider`, `model_type`, `model_name`, `protocol`,
  `connection_defaults_json`, `credential_schema_json`, `default_options_json`, `params_schema_json`,
  `capabilities_json`, `icon_key`, `enabled`, `sort_order`, `remark`)
@@ -581,7 +483,6 @@ VALUES
  '{"supportsTools":true,"supportsStreaming":true,"local":true}', 'vllm', 1, 1120,
  'Self-hosted vLLM template; set baseUrl/modelName to deployed model.');
 
-
 -- ============================================================================
 -- 一、知识库模块（当前归属 reachai-knowledge-service）
 -- ============================================================================
@@ -747,7 +648,7 @@ CREATE TABLE IF NOT EXISTS `knowledge_collection_lifecycle` (
 CREATE TABLE IF NOT EXISTS `knowledge_document_index_execution` (
     `lease_owner`          VARCHAR(128) NOT NULL COMMENT '本次索引执行唯一租约身份',
     `job_id`               VARCHAR(64)  DEFAULT NULL COMMENT '所属导入任务ID；同步操作为空',
-    `operation_type`       VARCHAR(24)  NOT NULL DEFAULT 'JOB' COMMENT 'JOB/DIRECT/PIPELINE/REEMBED/RETIRED_VECTOR',
+    `operation_type`       VARCHAR(24)  NOT NULL DEFAULT 'JOB' COMMENT 'JOB/WORKFLOW_UPSERT/REEMBED/RETIRED_VECTOR',
     `publication_deadline` DATETIME     DEFAULT NULL COMMENT '非任务写入的发布截止时间；使用数据库时间',
     `file_id`              VARCHAR(128) NOT NULL COMMENT '本次文件ID',
     `knowledge_base_id`    BIGINT       NOT NULL COMMENT '所属知识库ID',
@@ -819,61 +720,119 @@ CREATE TABLE IF NOT EXISTS `knowledge_hit_log` (
     KEY `idx_kb_source_time` (`knowledge_base_id`, `source`, `create_time`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='knowledge retrieval hit log';
 
-
 -- ============================================================================
 -- 二、业务语义索引模块（当前归属 reachai-knowledge-service）
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `knowledge_business_index` (
-    `id`                        BIGINT       AUTO_INCREMENT PRIMARY KEY,
-    `tenant_id`                 VARCHAR(96)  DEFAULT 'default' COMMENT '租户',
-    `project_code`              VARCHAR(96)  DEFAULT NULL COMMENT '所属项目编码',
-    `index_code`                VARCHAR(64)  NOT NULL COMMENT '索引编码，唯一标识，对应 Milvus Collection 名称',
-    `index_name`                VARCHAR(128) NOT NULL COMMENT '索引显示名称',
-    `source_system`             VARCHAR(64)  NOT NULL COMMENT '来源系统标识，如 material_system、contract_system',
-    `text_template`             TEXT         NOT NULL COMMENT '文本拼接模板，如：物资名称：{name}，规格：{spec}',
-    `field_schema`              JSON         NOT NULL COMMENT '字段定义 JSON，描述模板中各占位符对应的字段名、标签、类型、是否必填等',
-    `embedding_model_instance_id` VARCHAR(64) DEFAULT NULL COMMENT '向量模型实例标识',
-    `dimension`                 INT          NOT NULL DEFAULT 1536 COMMENT '向量维度，需与 Embedding 模型输出一致',
-    `remark`                    VARCHAR(512) DEFAULT NULL COMMENT '备注说明',
-    `agent_reference_enabled`   TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否允许生成非权威 Agent 业务索引引用',
-    `resolver_capability_key`   VARCHAR(128) DEFAULT NULL COMMENT '按当前业务身份回源并重新鉴权的 Capability key',
-    `create_time`               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    `update_time`               DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `id`                          BIGINT       AUTO_INCREMENT PRIMARY KEY,
+    `console_tenant_id`           VARCHAR(96)  NOT NULL COMMENT '控制台租户，取签名身份',
+    `tenant_id`                   VARCHAR(96)  NOT NULL DEFAULT 'default' COMMENT '回源使用的业务租户',
+    `project_id`                  BIGINT       NOT NULL COMMENT 'Control 已验证的项目 ID',
+    `project_code`                VARCHAR(96)  NOT NULL,
+    `index_code`                  VARCHAR(64)  NOT NULL COMMENT '全局唯一逻辑编码',
+    `index_name`                  VARCHAR(128) NOT NULL,
+    `source_system`               VARCHAR(96)  NOT NULL,
+    `text_template`               TEXT         NOT NULL,
+    `field_schema`                TEXT         NOT NULL COMMENT '已校验并规范化的字段契约 JSON',
+    `embedding_model_instance_id` VARCHAR(64)  DEFAULT NULL,
+    `dimension`                   INT          DEFAULT NULL,
+    `rerank_model_instance_id`    VARCHAR(64)  DEFAULT NULL,
+    `remark`                      VARCHAR(512) DEFAULT NULL,
+    `sdk_write_enabled`           TINYINT(1)   NOT NULL DEFAULT 0,
+    `sdk_search_enabled`          TINYINT(1)   NOT NULL DEFAULT 0,
+    `status`                      VARCHAR(16)  NOT NULL COMMENT 'PENDING/ACTIVE/REBUILDING/FAILED',
+    `collection_name`             VARCHAR(64)  DEFAULT NULL COMMENT '当前已发布代，随机物理集合名',
+    `building_collection`         VARCHAR(64)  DEFAULT NULL COMMENT '重建代，增量双写',
+    `building_config`             MEDIUMTEXT   DEFAULT NULL COMMENT '重建代字段、模板与模型快照 JSON',
+    `rebuild_cursor`              BIGINT       NOT NULL DEFAULT 0,
+    `last_sync_at`                DATETIME     DEFAULT NULL,
+    `search_count`                BIGINT       NOT NULL DEFAULT 0,
+    `search_cost_ms`              BIGINT       NOT NULL DEFAULT 0,
+    `create_time`                 DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `update_time`                 DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY `uk_index_code` (`index_code`),
-    KEY `idx_biz_agent_reference` (`tenant_id`, `project_code`, `agent_reference_enabled`),
+    KEY `idx_biz_console` (`console_tenant_id`, `project_id`),
+    KEY `idx_biz_rebuild` (`status`, `id`),
     KEY `idx_biz_embedding_instance` (`embedding_model_instance_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务语义索引注册表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务数据索引定义';
 
 CREATE TABLE IF NOT EXISTS `knowledge_business_index_record` (
     `id`                BIGINT       AUTO_INCREMENT PRIMARY KEY,
-    `index_code`        VARCHAR(64)  NOT NULL COMMENT '所属索引编码',
-    `biz_id`            VARCHAR(128) NOT NULL COMMENT '业务主键（由业务系统定义，如合同编号、物资编号）',
-    `biz_type`          VARCHAR(64)  DEFAULT NULL COMMENT '业务子类型（可选，业务系统自定义分类）',
-    `search_text`       TEXT         NOT NULL COMMENT '由模板渲染生成的索引文本',
-    `fields_json`       JSON         DEFAULT NULL COMMENT '业务系统推送的原始字段（便于模板变更后重建索引）',
-    `metadata_json`     JSON         DEFAULT NULL COMMENT '元数据（搜索结果中回显的摘要信息，不参与语义搜索）',
-    `source_version`    VARCHAR(128) DEFAULT NULL COMMENT '业务源版本；Agent 回源时用于新鲜度校验',
-    `source_updated_at` DATETIME     DEFAULT NULL COMMENT '业务源更新时间；不替代 source_version',
-    `owner_user_id`     VARCHAR(64)  DEFAULT NULL COMMENT '数据所有者用户 ID（用于权限过滤）',
-    `owner_org_id`      VARCHAR(64)  DEFAULT NULL COMMENT '数据所属组织 ID（用于权限过滤）',
-    `vector_id`         VARCHAR(128) DEFAULT NULL COMMENT '主记录在 Milvus 中的向量 ID',
+    `index_id`          BIGINT       NOT NULL,
+    `biz_id`            VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    `revision`          BIGINT       NOT NULL COMMENT '源端单调修订号，删除也保留',
+    `payload_hash`      CHAR(64)     NOT NULL COMMENT '规范化负载摘要，用于同版本幂等校验',
+    `tombstone`         TINYINT(1)   NOT NULL DEFAULT 0,
+    `biz_type`          VARCHAR(64)  DEFAULT NULL,
+    `fields_json`       MEDIUMTEXT   DEFAULT NULL COMMENT '通过字段契约校验的值，删除时清空',
+    `source_version`    VARCHAR(128) DEFAULT NULL COMMENT '回源版本，未指定时取修订号',
+    `owner_user_id`     VARCHAR(64)  DEFAULT NULL,
+    `owner_org_id`      VARCHAR(64)  DEFAULT NULL,
     `create_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `update_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    UNIQUE KEY `uk_index_biz` (`index_code`, `biz_id`),
-    KEY `idx_owner_org` (`index_code`, `owner_org_id`),
-    KEY `idx_owner_user` (`index_code`, `owner_user_id`),
-    KEY `idx_biz_source_version` (`index_code`, `biz_id`, `source_version`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务索引记录表';
+    UNIQUE KEY `uk_index_biz` (`index_id`, `biz_id`),
+    KEY `idx_biz_record_page` (`index_id`, `tombstone`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务索引当前记录与删除墓碑';
 
+CREATE TABLE IF NOT EXISTS `knowledge_business_index_projection` (
+    `id`                BIGINT       AUTO_INCREMENT PRIMARY KEY,
+    `index_id`          BIGINT       NOT NULL,
+    `collection_name`   VARCHAR(64)  NOT NULL,
+    `record_id`         BIGINT       NOT NULL,
+    `revision`          BIGINT       NOT NULL,
+    `vector_id`         VARCHAR(64)  NOT NULL COMMENT '仅 READY 且修订号匹配时有效',
+    `search_text`       TEXT         NOT NULL,
+    `status`            VARCHAR(16)  NOT NULL COMMENT 'PENDING/PROCESSING/READY/FAILED',
+    `attempts`          INT          NOT NULL DEFAULT 0,
+    `next_attempt_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '重试时刻或在途任务租约到期时刻',
+    `lease_token`       VARCHAR(64)  DEFAULT NULL,
+    `last_error`        VARCHAR(128) DEFAULT NULL COMMENT '可展示的错误类别，无原文',
+    `update_time`       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY `uk_biz_projection` (`collection_name`, `record_id`),
+    UNIQUE KEY `uk_biz_vector` (`vector_id`),
+    KEY `idx_biz_due` (`status`, `next_attempt_at`, `id`),
+    KEY `idx_biz_projection_state` (`index_id`, `collection_name`, `status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='每代业务向量投影、可恢复任务与发布状态';
+
+CREATE TABLE IF NOT EXISTS `knowledge_business_index_field` (
+    `id`                BIGINT        AUTO_INCREMENT PRIMARY KEY,
+    `collection_name`   VARCHAR(64)   NOT NULL,
+    `record_id`         BIGINT        NOT NULL,
+    `field_name`        VARCHAR(64)   COLLATE utf8mb4_bin NOT NULL,
+    `text_value`        TEXT          COLLATE utf8mb4_bin NOT NULL,
+    `number_value`      DECIMAL(38,12) DEFAULT NULL,
+    `keyword_weight`    DECIMAL(10,4) NOT NULL DEFAULT 0 COMMENT '0 表示只用于过滤',
+    UNIQUE KEY `uk_biz_field` (`collection_name`, `record_id`, `field_name`),
+    KEY `idx_biz_number` (`collection_name`, `field_name`, `number_value`, `record_id`),
+    KEY `idx_biz_text` (`collection_name`, `field_name`, `text_value`(128))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务检索字段读模型';
+
+CREATE TABLE IF NOT EXISTS `knowledge_business_index_cleanup` (
+    `id`                BIGINT       AUTO_INCREMENT PRIMARY KEY,
+    `collection_name`   VARCHAR(64)  NOT NULL,
+    `vector_id`         VARCHAR(64)  DEFAULT NULL COMMENT '空表示回收整代',
+    `attempts`          INT          NOT NULL DEFAULT 0,
+    `next_attempt_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `last_error`        VARCHAR(128) DEFAULT NULL,
+    KEY `idx_biz_cleanup` (`next_attempt_at`, `id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='业务索引退役集合、旧向量回收任务';
 
 -- ============================================================================
--- 三、Tool 扫描模块：项目 / 模块 / 扫描工具（历史 v1 + v5 + v6 + v7）
+-- 三、Tool 扫描模块：项目 / 模块 / 扫描工具
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `capability_scan_project` (
     `id`            BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     `name`          VARCHAR(128) NOT NULL                COMMENT '项目名称',
+    `project_code` VARCHAR(96) DEFAULT NULL COMMENT '稳定项目编码',
+    `project_kind` VARCHAR(24) NOT NULL DEFAULT 'SCAN' COMMENT 'SCAN / REGISTERED / HYBRID',
+    `environment` VARCHAR(32) NOT NULL DEFAULT 'default' COMMENT '项目环境',
+    `owner` VARCHAR(128) DEFAULT NULL COMMENT '负责人或团队',
+    `visibility` VARCHAR(24) NOT NULL DEFAULT 'PRIVATE' COMMENT 'PRIVATE / PROJECT / SHARED / PUBLIC',
+    `sdk_registration_status` VARCHAR(16) DEFAULT NULL COMMENT 'PENDING / REGISTERED，非 SDK 项目为空',
+    `sdk_language` VARCHAR(16) DEFAULT NULL COMMENT '待接入时选择的 SDK 技术栈',
+    `sdk_partitioned` TINYINT(1) DEFAULT NULL COMMENT '首次 SDK 接入确定服务模式，NULL 未确定，0 单服务，1 多服务',
     `base_url`      VARCHAR(256) NOT NULL                COMMENT '项目域名',
     `business_page_url` VARCHAR(2048) DEFAULT NULL       COMMENT '业务系统浏览器页面地址',
     `context_path`  VARCHAR(128) NOT NULL DEFAULT ''     COMMENT '公共路径前缀',
@@ -881,48 +840,22 @@ CREATE TABLE IF NOT EXISTS `capability_scan_project` (
     `spec_file`     VARCHAR(256) DEFAULT NULL            COMMENT '上传的 OpenAPI 文档文件名（仅作来源标签）',
     `openapi_document` MEDIUMTEXT DEFAULT NULL          COMMENT '上传的 OpenAPI 文档内容；平台不读取服务器本地文件',
     `openapi_document_sha256` CHAR(64) DEFAULT NULL     COMMENT 'OpenAPI 文档内容 SHA-256',
-    `tool_count`    INT          NOT NULL DEFAULT 0      COMMENT '扫描发现的接口数',
     `status`        VARCHAR(32)  NOT NULL DEFAULT 'created' COMMENT '状态: created/scanning/scanned/failed',
     `error_message` TEXT         DEFAULT NULL            COMMENT '失败原因',
-    `auth_type`          VARCHAR(32)  NOT NULL DEFAULT 'none' COMMENT '鉴权: none / api_key',
-    `auth_api_key_in`    VARCHAR(16)  DEFAULT NULL         COMMENT 'api_key 时: header / query',
-    `auth_api_key_name`  VARCHAR(128) DEFAULT NULL         COMMENT 'API Key 参数名',
-    `auth_api_key_value` TEXT         DEFAULT NULL         COMMENT 'API Key 参数值',
-    `scan_settings`    JSON         DEFAULT NULL          COMMENT '扫描项 JSON 配置',
     `last_scanned_at`  DATETIME     DEFAULT NULL         COMMENT '上次成功扫描时间（增量基线）',
     `create_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`   DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    `ai_coding_access_key` VARCHAR(160) DEFAULT NULL COMMENT 'AI Coding access key',
+    `ai_coding_access_enabled` TINYINT NOT NULL DEFAULT 0 COMMENT '1=AI Coding manifest access enabled',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_scan_project_name` (`name`)
+    UNIQUE KEY `uk_scan_project_name` (`name`),
+    UNIQUE KEY `uk_scan_project_code` (`project_code`),
+    KEY `idx_scan_project_env` (`environment`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='扫描项目表';
-
--- 已存在、且建表时尚无鉴权列的旧库：由下列调用补齐；新库建表已含四列，此处为幂等 no-op
-CALL add_col_if_absent('capability_scan_project', 'business_page_url', 'VARCHAR(2048) DEFAULT NULL COMMENT ''业务系统浏览器页面地址'' AFTER `base_url`');
-CALL add_col_if_absent('capability_scan_project', 'project_background', 'TEXT DEFAULT NULL COMMENT ''业务系统项目背景说明（纯文本或 Markdown，不含凭据）'' AFTER `context_path`');
-CALL add_col_if_absent('capability_scan_project', 'auth_type',          'VARCHAR(32) NOT NULL DEFAULT ''none'' COMMENT ''鉴权: none / api_key'' AFTER `error_message`');
-CALL add_col_if_absent('capability_scan_project', 'auth_api_key_in',    'VARCHAR(16) DEFAULT NULL COMMENT ''api_key 时: header / query'' AFTER `auth_type`');
-CALL add_col_if_absent('capability_scan_project', 'auth_api_key_name',  'VARCHAR(128) DEFAULT NULL COMMENT ''API Key 参数名'' AFTER `auth_api_key_in`');
-CALL add_col_if_absent('capability_scan_project', 'auth_api_key_value', 'TEXT DEFAULT NULL COMMENT ''API Key 参数值'' AFTER `auth_api_key_name`');
-CALL add_col_if_absent('capability_scan_project', 'scan_settings',    'JSON DEFAULT NULL COMMENT ''扫描项 JSON 配置'' AFTER `auth_api_key_value`');
-CALL add_col_if_absent('capability_scan_project', 'last_scanned_at', 'DATETIME DEFAULT NULL COMMENT ''上次成功扫描时间（增量基线）'' AFTER `scan_settings`');
-
-CREATE TABLE IF NOT EXISTS `capability_scan_module` (
-    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-    `project_id`      BIGINT       NOT NULL                COMMENT '所属扫描项目',
-    `name`            VARCHAR(128) NOT NULL                COMMENT '模块唯一名，默认=Controller 类名',
-    `display_name`    VARCHAR(256) DEFAULT NULL            COMMENT '用户可编辑显示名',
-    `source_classes`  TEXT         DEFAULT NULL            COMMENT '业务分类关联的来源类名 JSON 数组',
-    `create_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `update_time`     DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_scan_module_project_name` (`project_id`, `name`),
-    KEY `idx_scan_module_project` (`project_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='扫描项目模块表';
 
 CREATE TABLE IF NOT EXISTS `capability_scan_project_tool` (
     `id`                  BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
     `project_id`          BIGINT       NOT NULL                COMMENT '扫描项目 ID',
-    `module_id`           BIGINT       DEFAULT NULL            COMMENT '扫描模块 ID',
     `name`                VARCHAR(128) NOT NULL                COMMENT '项目内工具名（snake_case）',
     `title`               VARCHAR(192) NOT NULL                COMMENT '用户可读的简短工具名称',
     `description`         TEXT         NOT NULL                COMMENT '描述',
@@ -941,48 +874,50 @@ CREATE TABLE IF NOT EXISTS `capability_scan_project_tool` (
     `capability_metadata_json` MEDIUMTEXT DEFAULT NULL         COMMENT '@ReachCapability 能力声明元数据 JSON',
     `enabled`             TINYINT      NOT NULL DEFAULT 0      COMMENT '是否启用',
     `global_tool_definition_id` BIGINT DEFAULT NULL            COMMENT '已注册为全局 capability_tool_definition.id，未注册为 NULL',
+    `removed_from_source` TINYINT NOT NULL DEFAULT 0 COMMENT '1=扫描或 SDK 源中已无此接口（墓碑行，可能仍关联全局 Tool）',
+    `removed_at` DATETIME DEFAULT NULL COMMENT '标记为从源移除的时间',
     `create_time`         DATETIME     DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `update_time`         DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_project_tool_name` (`project_id`, `name`),
     KEY `idx_project_id` (`project_id`),
-    KEY `idx_module_id`  (`module_id`),
     KEY `idx_scan_project_asset_type` (`project_id`, `asset_type`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='扫描项目接口（未注册为全局 Tool 前）';
 
-CALL add_col_if_absent('capability_scan_project_tool', 'title', 'VARCHAR(192) DEFAULT NULL COMMENT ''用户可读的简短工具名称'' AFTER `name`');
-CALL add_col_if_absent('capability_scan_project_tool', 'source_qualified_name', 'VARCHAR(256) DEFAULT NULL COMMENT ''服务端绑定的 SDK 来源能力标识，目录编辑不可变'' AFTER `source_location`');
-CALL add_col_if_absent('capability_scan_project_tool', 'asset_type', 'VARCHAR(32) NOT NULL COMMENT ''来源资产类型投影: BUSINESS_METHOD / HTTP_API'' AFTER `source_qualified_name`');
-UPDATE `capability_scan_project_tool` SET `title` = `name` WHERE `title` IS NULL OR TRIM(`title`) = '';
-ALTER TABLE `capability_scan_project_tool` MODIFY COLUMN `title` VARCHAR(192) NOT NULL COMMENT '用户可读的简短工具名称';
-CALL add_col_if_absent('capability_scan_project_tool', 'capability_metadata_json', 'MEDIUMTEXT DEFAULT NULL COMMENT ''@ReachCapability 能力声明元数据 JSON'' AFTER `ai_description`');
-CALL add_col_if_absent('capability_scan_project_tool', 'removed_from_source', 'TINYINT NOT NULL DEFAULT 0 COMMENT ''1=扫描或 SDK 源中已无此接口（墓碑行，可能仍关联全局 Tool）'' AFTER `global_tool_definition_id`');
-CALL add_col_if_absent('capability_scan_project_tool', 'removed_at', 'DATETIME DEFAULT NULL COMMENT ''标记为从源移除的时间'' AFTER `removed_from_source`');
-CALL add_idx_if_absent('capability_scan_project_tool', 'idx_scan_project_asset_type', '`project_id`, `asset_type`');
+-- 正式项目模块及归属。模块以项目 ID 和模块键标识。
+CREATE TABLE IF NOT EXISTS capability_project_module (
+    project_id BIGINT NOT NULL,
+    module_key VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+    module_name VARCHAR(256) NOT NULL,
+    description VARCHAR(1000) NOT NULL,
+    status VARCHAR(16) NOT NULL,
+    revision BIGINT NOT NULL,
+    updated_by BIGINT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (project_id, module_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `capability_catalog_group_member` (
-    `id` BIGINT NOT NULL AUTO_INCREMENT,
-    `project_id` BIGINT NOT NULL,
-    `group_id` BIGINT NOT NULL COMMENT 'capability_scan_module.id，分组附属资源',
-    `subject_type` VARCHAR(32) NOT NULL COMMENT 'BUSINESS_METHOD / HTTP_API / SOURCE_OBSERVATION',
-    `subject_id` BIGINT NOT NULL,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_catalog_group_subject` (`project_id`, `group_id`, `subject_type`, `subject_id`),
-    KEY `idx_catalog_subject_group` (`project_id`, `subject_type`, `subject_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='正式资产的持久分类及来源候选的人工分类，不拥有资产契约';
+CREATE TABLE IF NOT EXISTS capability_module_assignment (
+    project_id BIGINT NOT NULL,
+    subject_type VARCHAR(32) NOT NULL,
+    subject_id BIGINT NOT NULL,
+    primary_module_key VARCHAR(64) COLLATE utf8mb4_bin NULL,
+    manual TINYINT(1) NOT NULL,
+    revision BIGINT NOT NULL,
+    updated_by BIGINT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (project_id, subject_type, subject_id),
+    KEY idx_cap_module_primary (project_id, primary_module_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE TABLE IF NOT EXISTS `capability_catalog_classification_state` (
-    `id` BIGINT NOT NULL AUTO_INCREMENT,
-    `project_id` BIGINT NOT NULL,
-    `subject_type` VARCHAR(32) NOT NULL COMMENT 'BUSINESS_METHOD / HTTP_API',
-    `subject_id` BIGINT NOT NULL,
-    `manual` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '人工选择含显式清空，后续同步不覆盖',
-    `revision` BIGINT NOT NULL DEFAULT 1 COMMENT '成员编辑乐观锁，项目行锁内递增',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_classification_owner` (`project_id`, `subject_type`, `subject_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='正式资产的分类选择状态，不拥有资产契约';
-
-
+CREATE TABLE IF NOT EXISTS capability_module_reference (
+    project_id BIGINT NOT NULL,
+    subject_type VARCHAR(32) NOT NULL,
+    subject_id BIGINT NOT NULL,
+    module_key VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
+    PRIMARY KEY (project_id, subject_type, subject_id, module_key),
+    KEY idx_cap_module_ref (project_id, module_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 -- ============================================================================
 -- 四、Tool 能力表
@@ -1007,7 +942,8 @@ CREATE TABLE IF NOT EXISTS `capability_tool_definition` (
     `request_body_type`   VARCHAR(256)  DEFAULT NULL            COMMENT '请求体类型',
     `response_type`       VARCHAR(256)  DEFAULT NULL            COMMENT '响应类型',
     `project_id`          BIGINT        DEFAULT NULL            COMMENT '关联的扫描项目 ID',
-    `module_id`           BIGINT        DEFAULT NULL            COMMENT '所属模块（capability_scan_module.id）',
+    `project_code` VARCHAR(96) DEFAULT NULL COMMENT '冗余项目编码',
+    `qualified_name` VARCHAR(256) DEFAULT NULL COMMENT 'projectCode:name 稳定能力全名',
     `enabled`             TINYINT       NOT NULL DEFAULT 1      COMMENT '是否启用',
     `side_effect`         VARCHAR(24)   NOT NULL DEFAULT 'WRITE' COMMENT '副作用等级: NONE / READ_ONLY / IDEMPOTENT_WRITE / WRITE / IRREVERSIBLE',
     `create_time`         DATETIME      DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
@@ -1015,40 +951,15 @@ CREATE TABLE IF NOT EXISTS `capability_tool_definition` (
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_name`                  (`name`),
     KEY        `idx_project_id`           (`project_id`),
-    KEY        `idx_tool_module_id`       (`module_id`),
     KEY        `idx_enabled`              (`enabled`),
-    KEY        `idx_tool_project_asset_type` (`project_id`, `asset_type`)
+    KEY        `idx_tool_project_asset_type` (`project_id`, `asset_type`),
+    KEY `idx_tool_project_enabled` (`project_id`, `enabled`),
+    KEY `idx_tool_project_code` (`project_code`),
+    KEY `idx_tool_qualified_name` (`qualified_name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Tool 能力表';
 
--- 兼容老库：如果 capability_tool_definition 已存在但缺少当前基线列，这里补齐（CREATE TABLE IF NOT EXISTS 不会重建）
-CALL add_col_if_absent('capability_tool_definition', 'title',            'VARCHAR(192) DEFAULT NULL COMMENT ''用户可读的简短工具名称'' AFTER `name`');
-CALL add_col_if_absent('capability_tool_definition', 'source_qualified_name', 'VARCHAR(256) DEFAULT NULL COMMENT ''capability_source_state 稳定来源能力标识'' AFTER `source_location`');
-CALL add_col_if_absent('capability_tool_definition', 'asset_type', 'VARCHAR(32) NOT NULL COMMENT ''来源资产类型投影: BUSINESS_METHOD / HTTP_API'' AFTER `source_qualified_name`');
-UPDATE `capability_tool_definition` SET `title` = `name` WHERE `title` IS NULL OR TRIM(`title`) = '';
-ALTER TABLE `capability_tool_definition` MODIFY COLUMN `title` VARCHAR(192) NOT NULL COMMENT '用户可读的简短工具名称';
-CALL add_col_if_absent('capability_tool_definition', 'ai_description',   'MEDIUMTEXT DEFAULT NULL COMMENT ''LLM 生成的业务语义描述'' AFTER `description`');
-CALL add_col_if_absent('capability_tool_definition', 'capability_metadata_json', 'MEDIUMTEXT DEFAULT NULL COMMENT ''@ReachCapability 能力声明元数据 JSON'' AFTER `ai_description`');
-CALL add_col_if_absent('capability_tool_definition', 'project_id',       'BIGINT DEFAULT NULL COMMENT ''关联的扫描项目 ID'' AFTER `response_type`');
-CALL add_col_if_absent('capability_tool_definition', 'module_id',        'BIGINT DEFAULT NULL COMMENT ''所属模块'' AFTER `project_id`');
-CALL add_col_if_absent('capability_tool_definition', 'side_effect',      'VARCHAR(24) NOT NULL DEFAULT ''WRITE'' COMMENT ''副作用等级'' AFTER `enabled`');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_project_id',           'project_id');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_module_id',       'module_id');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_enabled', 'enabled');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_project_asset_type', '`project_id`, `asset_type`');
-
-
 -- ============================================================================
--- 五、Runtime 根运行事实与执行子事件
--- ============================================================================
-
--- 当前归属 reachai-document-service
--- Owning service:
---   - reachai-document-service:
---       document_internal_auth_nonce
---       document_workspace_doc
---       document_workspace_version
--- Impact: Pure additive tables; does not alter existing tables or business data.
--- Execution order: Apply before starting or upgrading reachai-document-service.
+-- 文档服务内部认证及工作区版本
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `document_internal_auth_nonce` (
@@ -1096,6 +1007,10 @@ CREATE TABLE IF NOT EXISTS `document_workspace_version` (
   UNIQUE KEY `uk_document_workspace_ver_doc_rev` (`doc_id`, `revision`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Document 工作区文档不可变历史版本表';
 
+-- ============================================================================
+-- 五、Runtime 根运行事实与执行子事件
+-- ============================================================================
+
 CREATE TABLE IF NOT EXISTS `runtime_internal_auth_nonce` (
     `nonce`      VARCHAR(128) NOT NULL                COMMENT 'Control→Runtime HMAC nonce',
     `caller`     VARCHAR(96)  NOT NULL                COMMENT '调用方服务 ID',
@@ -1106,7 +1021,7 @@ CREATE TABLE IF NOT EXISTS `runtime_internal_auth_nonce` (
 
 CREATE TABLE IF NOT EXISTS `runtime_conversation_session` (
     `id`                      BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
-    `tenant_id`               VARCHAR(96)  NOT NULL COMMENT '经 Control HMAC 认证的租户；旧协议固定为 default',
+    `tenant_id`               VARCHAR(96)  NOT NULL COMMENT '经 Control HMAC 认证的租户',
     `session_id`              VARCHAR(128) NOT NULL COMMENT '对外会话 ID',
     `user_id`                 VARCHAR(128) NOT NULL COMMENT '经 Control HMAC 认证的 Runtime 用户 ID',
     `agent_id`                VARCHAR(64)  NOT NULL COMMENT '会话绑定 Agent ID',
@@ -1227,7 +1142,7 @@ CREATE TABLE IF NOT EXISTS `runtime_tool_result_artifact` (
 CREATE TABLE IF NOT EXISTS `runtime_run` (
     `id`                      BIGINT        NOT NULL AUTO_INCREMENT COMMENT '主键',
     `trace_id`                VARCHAR(64)   NOT NULL                COMMENT '一次外部入口执行的全局唯一 Trace ID',
-    `run_type`                VARCHAR(32)   NOT NULL                COMMENT '根运行类型：AGENT / WORKFLOW / MANAGED_EXECUTION / CONSOLE_CAPABILITY',
+    `run_type`                VARCHAR(32)   NOT NULL                COMMENT '根运行类型：AGENT / WORKFLOW / MANAGED_EXECUTION / CONSOLE_CAPABILITY / BUSINESS_WRITE',
     `entry_type`              VARCHAR(32)   NOT NULL                COMMENT '入口：DEBUG / EMBED / GATEWAY / API / EVAL / REPLAY / AUTOMATION / WORKFLOW_STUDIO / A2A / AI_CODING_TASK / AGENT_DELEGATION / WORKFLOW_NODE / OPERATOR / CONSOLE',
     `status`                  VARCHAR(24)   NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING / SUSPENDED / COMPLETED / FAILED / CANCELLED / TIMED_OUT',
     `suspension_reason`       VARCHAR(32)   DEFAULT NULL            COMMENT '暂停原因: USER_INPUT / APPROVAL；非暂停状态为空',
@@ -1251,7 +1166,7 @@ CREATE TABLE IF NOT EXISTS `runtime_run` (
     `workflow_name`           VARCHAR(160)  DEFAULT NULL            COMMENT '根 Workflow 名称快照',
     `workflow_version_id`     BIGINT        DEFAULT NULL            COMMENT '根 Workflow 发布版本 ID',
     `workflow_version`        VARCHAR(32)   DEFAULT NULL            COMMENT '根 Workflow 发布版本号',
-    `runtime_type`            VARCHAR(32)   DEFAULT NULL            COMMENT '运行协议身份：AGENTSCOPE / GRAPH_SPEC / CODEX_HARNESS / OPENCODE_HARNESS',
+    `runtime_type`            VARCHAR(32)   DEFAULT NULL            COMMENT '运行协议身份：AGENTSCOPE / CODEX_CLI / PLATFORM_MODEL / GRAPH_SPEC / CODEX_HARNESS / OPENCODE_HARNESS',
     `root_span_id`            VARCHAR(64)   DEFAULT NULL            COMMENT '根 Span ID',
     `input_summary`           MEDIUMTEXT    DEFAULT NULL            COMMENT '脱敏、截断后的输入摘要',
     `output_summary`          MEDIUMTEXT    DEFAULT NULL            COMMENT '脱敏、截断后的输出摘要',
@@ -1373,6 +1288,15 @@ CREATE TABLE IF NOT EXISTS `runtime_tool_call_log` (
     `user_id`              VARCHAR(64)  DEFAULT NULL            COMMENT '用户 ID',
     `agent_name`           VARCHAR(128) DEFAULT NULL            COMMENT '触发 tool 的 Agent 名',
     `intent_type`          VARCHAR(64)  DEFAULT NULL            COMMENT '意图类型',
+    `project_id` BIGINT DEFAULT NULL COMMENT '所属项目',
+    `project_code` VARCHAR(96) DEFAULT NULL COMMENT '所属项目编码',
+    `environment` VARCHAR(32) DEFAULT NULL COMMENT '环境',
+    `tenant_id` VARCHAR(96) DEFAULT NULL COMMENT '租户',
+    `app_id` VARCHAR(96) DEFAULT NULL COMMENT '嵌入式业务应用 ID，等同 project_code',
+    `external_user_id` VARCHAR(128) DEFAULT NULL COMMENT '业务系统内用户 ID',
+    `global_user_id` VARCHAR(128) DEFAULT NULL COMMENT '跨系统稳定用户 ID',
+    `page_instance_id` VARCHAR(128) DEFAULT NULL COMMENT '业务前端页面实例 ID',
+    `origin` VARCHAR(512) DEFAULT NULL COMMENT '业务前端 origin',
     `tool_name`            VARCHAR(128) NOT NULL                COMMENT '被调用的 Tool',
     `args_json`            TEXT         DEFAULT NULL            COMMENT '调用入参 JSON',
     `result_summary`       MEDIUMTEXT   DEFAULT NULL            COMMENT '结果摘要（按 result-max-chars 截断）',
@@ -1388,13 +1312,10 @@ CREATE TABLE IF NOT EXISTS `runtime_tool_call_log` (
     KEY `idx_tool_time`        (`tool_name`, `create_time`),
     KEY `idx_create_time`      (`create_time`),
     KEY `idx_user_create_time` (`user_id`,     `create_time`),
-    KEY `idx_intent_create`    (`intent_type`, `create_time`)
+    KEY `idx_intent_create`    (`intent_type`, `create_time`),
+    KEY `idx_tool_log_project_trace` (`project_code`, `trace_id`),
+    KEY `idx_tool_log_embed_session` (`app_id`, `external_user_id`, `session_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime Tool 调用子事件审计日志';
-
--- 兼容老库：加 Phase 2.0.1 新增的三个索引
-CALL add_idx_if_absent('runtime_tool_call_log', 'idx_create_time',      'create_time');
-CALL add_idx_if_absent('runtime_tool_call_log', 'idx_user_create_time', 'user_id, create_time');
-CALL add_idx_if_absent('runtime_tool_call_log', 'idx_intent_create',    'intent_type, create_time');
 
 CREATE TABLE IF NOT EXISTS `runtime_model_usage` (
     `id`                BIGINT      NOT NULL AUTO_INCREMENT,
@@ -1424,8 +1345,6 @@ CREATE TABLE IF NOT EXISTS `runtime_trace_span` (
     `project_code`      VARCHAR(96)  DEFAULT NULL            COMMENT '项目编码',
     `tenant_id`         VARCHAR(96)  DEFAULT NULL            COMMENT '租户',
     `app_id`            VARCHAR(96)  DEFAULT NULL            COMMENT '嵌入式业务应用 ID',
-    `external_user_id`  VARCHAR(128) DEFAULT NULL            COMMENT '业务系统内用户 ID',
-    `global_user_id`    VARCHAR(128) DEFAULT NULL            COMMENT '跨系统稳定用户 ID',
     `page_instance_id`  VARCHAR(128) DEFAULT NULL            COMMENT '业务前端页面实例 ID',
     `status`            VARCHAR(32)  NOT NULL DEFAULT 'SUCCESS' COMMENT 'RUNNING / SUCCESS / FAILED / ERROR / WAITING_USER / WAITING_APPROVAL / WAITING_REMOTE / BUSINESS_TERMINAL / CANCELLED / TIMEOUT',
     `input_summary`     MEDIUMTEXT   DEFAULT NULL            COMMENT '输入摘要',
@@ -1443,41 +1362,13 @@ CREATE TABLE IF NOT EXISTS `runtime_trace_span` (
     KEY `idx_trace` (`trace_id`, `created_at`),
     KEY `idx_parent` (`trace_id`, `parent_span_id`),
     KEY `idx_trace_object` (`trace_id`, `agent_id`, `node_id`, `created_at`),
-    KEY `idx_trace_embed_user` (`app_id`, `external_user_id`, `created_at`),
     KEY `idx_runtime_trace_span_agent_cap` (`agent_id`, `span_type`, `status`, `started_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 通用执行 Trace Span 子事件';
 
-
 -- ============================================================================
 -- 六、Runtime Interaction 会话表见文末 runtime_interaction_session
---     Supervisor 策略确认写入 source_type=SUPERVISOR_POLICY，不再使用已退役的 Skill 交互表
+--     Supervisor 策略确认写入 source_type=SUPERVISOR_POLICY
 -- ============================================================================
-
-
--- ============================================================================
--- 七、sideEffect 回填（历史 tool 数据对齐）
---   - 仅覆盖 side_effect 为 NULL/空/WRITE 的记录，避免推翻人工校准值
---   - 规则与 SideEffectInferrer 对齐
--- ============================================================================
-
-UPDATE `capability_tool_definition`
-SET `side_effect` = CASE
-  WHEN UPPER(IFNULL(`http_method`, '')) = 'DELETE'
-      OR LOWER(IFNULL(`endpoint_path`, '')) REGEXP 'delete|drop|purge|remove|refund|cancel|void|destroy|erase'
-        THEN 'IRREVERSIBLE'
-    WHEN UPPER(IFNULL(`http_method`, '')) IN ('GET', 'HEAD', 'OPTIONS')
-      OR LOWER(SUBSTRING_INDEX(TRIM(BOTH '/' FROM IFNULL(`endpoint_path`, '')), '/', -1))
-         REGEXP '^(query|search|list|get|fetch|describe|find|view|show|lookup|count|exists)'
-        THEN 'READ_ONLY'
-    WHEN UPPER(IFNULL(`http_method`, '')) = 'PUT'
-      OR LOWER(IFNULL(`endpoint_path`, '')) REGEXP 'upsert|idempotent|merge'
-        THEN 'IDEMPOTENT_WRITE'
-    WHEN UPPER(IFNULL(`http_method`, '')) IN ('POST', 'PATCH')
-        THEN 'WRITE'
-    ELSE 'WRITE'
-END
-WHERE (`side_effect` IS NULL OR TRIM(`side_effect`) = '' OR UPPER(`side_effect`) = 'WRITE');
-
 
 -- ============================================================================
 -- 七.五、ReachAI Agent / Workflow 主模型（runtime_agent 为唯一 Agent 主表）
@@ -1508,6 +1399,7 @@ CREATE TABLE IF NOT EXISTS `runtime_agent` (
     KEY `idx_runtime_agent_active_config` (`active_config_version_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ReachAI Agent 聚合根与稳定入口身份';
 
+-- 新版跨项目写入候选的 updated_at 参与授权摘要，激活时保留，停用时递增。
 CREATE TABLE IF NOT EXISTS `runtime_agent_config_version` (
     `id`                    BIGINT       NOT NULL AUTO_INCREMENT,
     `agent_id`              VARCHAR(32)  NOT NULL COMMENT '关联 runtime_agent.id',
@@ -1623,6 +1515,13 @@ CREATE TABLE IF NOT EXISTS `runtime_workflow` (
     KEY `idx_runtime_workflow_authority` (`definition_authority`, `creation_channel`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ReachAI Workflow 编排资产（GraphSpec / canvas_json）';
 
+CREATE TABLE IF NOT EXISTS `runtime_workflow_deletion_outbox` (
+    `workflow_id` VARCHAR(96) NOT NULL,
+    `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (`workflow_id`),
+    KEY `idx_workflow_deletion_created` (`created_at`, `workflow_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Workflow 删除事务写入的待确认清理通知，Control 确认后清除';
+
 CREATE TABLE IF NOT EXISTS `runtime_workflow_version` (
     `id`                       BIGINT      NOT NULL AUTO_INCREMENT,
     `workflow_id`              VARCHAR(32) NOT NULL,
@@ -1630,7 +1529,6 @@ CREATE TABLE IF NOT EXISTS `runtime_workflow_version` (
     `snapshot_json`            MEDIUMTEXT  NOT NULL,
     `graph_spec_snapshot_json` MEDIUMTEXT  DEFAULT NULL,
     `canvas_snapshot_json`     MEDIUMTEXT  DEFAULT NULL,
-    `rollout_percent`          INT         NOT NULL DEFAULT 100,
     `status`                   VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
     `published_by`             VARCHAR(64) DEFAULT NULL,
     `published_at`             DATETIME    DEFAULT NULL,
@@ -1663,14 +1561,14 @@ CREATE TABLE IF NOT EXISTS `runtime_workflow_http_api_pin` (
 
 CREATE TABLE IF NOT EXISTS `runtime_workflow_draft_submission` (
     `id`                BIGINT       NOT NULL AUTO_INCREMENT,
-    `workflow_id`       VARCHAR(64)  NOT NULL COMMENT '由任务作用域确定的 Workflow ID',
+    `workflow_id`       VARCHAR(64)  NOT NULL COMMENT '任务或流程改进对应的 Workflow ID',
     `request_hash`      CHAR(64)     NOT NULL COMMENT '规范化请求 SHA-256，不保存原始请求或凭据',
-    `source_type`       VARCHAR(48)  NOT NULL COMMENT 'PAGE_WORKBENCH / RUNOPS_TRACE_CANDIDATE',
+    `source_type`       VARCHAR(48)  NOT NULL COMMENT 'PAGE_WORKBENCH / RUNOPS_TRACE_CANDIDATE / FLOW_NEW / FLOW_SOP',
     `project_id`        BIGINT       DEFAULT NULL,
     `project_code`      VARCHAR(96)  NOT NULL,
-    `task_id`           VARCHAR(64)  NOT NULL,
-    `target_key`        VARCHAR(255) NOT NULL COMMENT '来源页面或 Trace 标识',
-    `workflow_revision` DATETIME(6)  DEFAULT NULL COMMENT '成功应用后的 runtime_workflow.updated_at；事务内预约期间为空',
+    `task_id`           VARCHAR(64)  NOT NULL COMMENT '任务 ID，FLOW_NEW 和 FLOW_SOP 存放证据摘要',
+    `target_key`        VARCHAR(255) NOT NULL COMMENT '页面或 Trace 标识，流程改进存放基线版本 ID/助手 ID，新建基线为 0',
+    `workflow_revision` DATETIME(6)  DEFAULT NULL COMMENT '草稿保存后的 runtime_workflow.updated_at，预约期间可为空，发布核验按修订与 id 取最新改进记录',
     `created_at`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_workflow_draft_request` (`workflow_id`, `request_hash`),
@@ -1930,29 +1828,45 @@ CREATE TABLE IF NOT EXISTS `runtime_eval_task` (
   KEY `idx_runtime_eval_task_lease` (`status`, `available_at`, `leased_until`, `priority`, `id`),
   KEY `idx_runtime_eval_task_experiment` (`experiment_id`, `status`, `id`),
   KEY `idx_runtime_eval_task_token` (`lease_token`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='EvalOps MySQL 5.7 兼容租约任务队列';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='EvalOps 租约任务队列';
 
--- 每个业务系统的自动评测与自动优化设置（upgrade-20261112-project-eval.sql）
+-- 企业执行经验
+CREATE TABLE IF NOT EXISTS runtime_sop_experience (
+    id VARCHAR(32) NOT NULL,
+    project_code VARCHAR(96) NOT NULL,
+    agent_id VARCHAR(64) NOT NULL,
+    workflow_id VARCHAR(64) NOT NULL,
+    workflow_version_id BIGINT NOT NULL,
+    tool_name VARCHAR(128) NOT NULL,
+    node_id VARCHAR(128) NOT NULL,
+    decision_kind VARCHAR(16) NOT NULL,
+    evidence_days INT NOT NULL,
+    evidence_count INT NOT NULL,
+    trace_id VARCHAR(128) NOT NULL,
+    review_status VARCHAR(16) NOT NULL,
+    live_slot VARCHAR(32) NOT NULL,
+    revision BIGINT NOT NULL,
+    created_by VARCHAR(128) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    approved_by VARCHAR(128) DEFAULT NULL,
+    approved_at DATETIME DEFAULT NULL,
+    revoked_by VARCHAR(128) DEFAULT NULL,
+    revoked_at DATETIME DEFAULT NULL,
+    used_count BIGINT NOT NULL DEFAULT 0,
+    matched_count BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_sop_live (project_code,agent_id,workflow_id,workflow_version_id,tool_name,node_id,decision_kind,live_slot)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='按业务系统和工作流发布版本隔离的执行经验';
+
 CREATE TABLE IF NOT EXISTS `runtime_project_eval_setting` (
     `project_code`                VARCHAR(96)  NOT NULL COMMENT '业务系统（项目编码）',
-    `tenant_id`                   VARCHAR(96)  DEFAULT NULL COMMENT '多租户业务系统的租户，可空',
-    `agent_id`                    VARCHAR(64)  DEFAULT NULL COMMENT '评测哪个助手',
-    `eval_user_id`                VARCHAR(128) DEFAULT NULL COMMENT '只读评测账号：业务系统里的员工编号，评测只调用只读能力',
-    `enabled`                     TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否每天自动评测',
-    `run_hour`                    INT          NOT NULL DEFAULT 3 COMMENT '每天几点评测（0-23）',
-    `question_count`              INT          NOT NULL DEFAULT 12,
-    `dataset_id`                  BIGINT       DEFAULT NULL COMMENT '自动生成的评测集',
-    `last_generated_at`           DATETIME     DEFAULT NULL,
-    `last_experiment_id`          BIGINT       DEFAULT NULL,
-    `last_run_at`                 DATETIME     DEFAULT NULL,
-    `auto_enable_readonly_flows`  TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '重复的只读请求是否自动启用为直达流程',
     `updated_by`                  VARCHAR(128) DEFAULT NULL,
     `updated_at`                  DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`project_code`),
-    KEY `idx_project_eval_schedule` (`enabled`, `run_hour`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每个业务系统的自动评测与自动优化设置';
+    `auto_draft_readonly_flows`   TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '为高频单步只读请求自动生成待审草稿',
+    PRIMARY KEY (`project_code`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='业务系统的只读流程自动起草设置';
 
--- 平台管理员允许调用的内网主机（upgrade-20261112-http-egress-host.sql）
+-- 平台管理员允许调用的内网主机
 CREATE TABLE IF NOT EXISTS `runtime_http_egress_host` (
     `id`           BIGINT       NOT NULL AUTO_INCREMENT,
     `host`         VARCHAR(253) NOT NULL COMMENT '主机名或 IP，小写，不带协议和端口',
@@ -1965,14 +1879,13 @@ CREATE TABLE IF NOT EXISTS `runtime_http_egress_host` (
     UNIQUE KEY `uk_http_egress_host` (`host`, `port`, `project_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台管理员允许调用的内网主机（支持按端口与业务系统细粒度限定）';
 
-
 CREATE TABLE IF NOT EXISTS `runtime_managed_execution` (
   `id` BIGINT PRIMARY KEY AUTO_INCREMENT,
   `execution_id` VARCHAR(64) NOT NULL,
   `tenant_id` VARCHAR(96) NOT NULL,
   `project_code` VARCHAR(128) NOT NULL,
   `requested_by_user_id` VARCHAR(128) NOT NULL,
-  `source_type` VARCHAR(32) NOT NULL COMMENT 'AI_CODING_TASK / AGENT_DELEGATION / OPERATOR',
+  `source_type` VARCHAR(32) NOT NULL COMMENT 'AI_CODING_TASK / AGENT_DELEGATION / WORKFLOW_NODE / OPERATOR',
   `source_ref` VARCHAR(128) DEFAULT NULL,
   `executor_provider` VARCHAR(32) NOT NULL DEFAULT 'CODEX',
   `sandbox_profile` VARCHAR(48) NOT NULL,
@@ -2051,7 +1964,6 @@ CREATE TABLE IF NOT EXISTS `runtime_managed_artifact` (
   `media_type` VARCHAR(128) NOT NULL,
   `validation_status` VARCHAR(24) NOT NULL DEFAULT 'PENDING',
   `scan_status` VARCHAR(24) NOT NULL DEFAULT 'PENDING',
-  `rejection_code` VARCHAR(128) DEFAULT NULL,
   `retention_expires_at` DATETIME NOT NULL COMMENT 'Runtime access deadline; object-store lifecycle must delete no later than this deadline',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -2099,9 +2011,9 @@ CREATE TABLE IF NOT EXISTS `control_project_resource_grant` (
   `project_id` BIGINT NOT NULL,
   `project_code` VARCHAR(96) NOT NULL,
   `workspace_id` VARCHAR(128) DEFAULT NULL,
-  `models_json` LONGTEXT DEFAULT NULL,
-  `executors_json` LONGTEXT DEFAULT NULL,
-  `knowledge_json` LONGTEXT DEFAULT NULL,
+  `models_json` LONGTEXT DEFAULT NULL COMMENT 'SDK alias -> {instanceId, definitions, direct}',
+  `executors_json` LONGTEXT DEFAULT NULL COMMENT 'SDK Agent only: alias -> ANALYZE_READONLY',
+  `knowledge_json` LONGTEXT DEFAULT NULL COMMENT 'SDK alias -> {baseId, definitions, direct}',
   `updated_by` VARCHAR(128) DEFAULT NULL,
   `updated_at` DATETIME(6) NOT NULL,
   PRIMARY KEY (`project_id`),
@@ -2113,18 +2025,13 @@ CREATE TABLE IF NOT EXISTS `control_workflow_api_access` (
   `project_id` BIGINT DEFAULT NULL,
   `project_code` VARCHAR(96) DEFAULT NULL,
   `enabled` TINYINT(1) NOT NULL DEFAULT 0,
-  `secret_hash` VARCHAR(64) DEFAULT NULL,
-  `secret_hint` VARCHAR(24) DEFAULT NULL,
-  `secret_version` INT NOT NULL DEFAULT 0,
   `created_by_user_id` BIGINT DEFAULT NULL,
   `updated_by_user_id` BIGINT DEFAULT NULL,
-  `secret_rotated_at` DATETIME(6) DEFAULT NULL,
-  `last_used_at` DATETIME(6) DEFAULT NULL,
   `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
   PRIMARY KEY (`workflow_id`),
   KEY `idx_cwaa_project_enabled` (`project_code`, `enabled`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned per-workflow external API toggle and single SHA-256 secret credential';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned per-workflow external API toggle';
 
 CREATE TABLE IF NOT EXISTS `control_workflow_api_key` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
@@ -2153,7 +2060,7 @@ CREATE TABLE IF NOT EXISTS `control_managed_execution_inbox` (
   `event_type` VARCHAR(64) NOT NULL,
   `tenant_id` VARCHAR(96) NOT NULL,
   `project_code` VARCHAR(128) NOT NULL,
-  `source_type` VARCHAR(32) NOT NULL,
+  `source_type` VARCHAR(32) NOT NULL COMMENT 'AI_CODING_TASK / AGENT_DELEGATION / WORKFLOW_NODE / OPERATOR',
   `source_ref` VARCHAR(128) DEFAULT NULL,
   `runtime_status` VARCHAR(32) NOT NULL,
   `payload_sha256` CHAR(64) NOT NULL COMMENT 'Digest of the exact HMAC-verified Runtime request body',
@@ -2170,18 +2077,20 @@ CREATE TABLE IF NOT EXISTS `control_managed_execution_inbox` (
   KEY `idx_control_managed_inbox_projection` (`projection_status`, `projection_available_at`, `received_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Idempotent Runtime Managed Execution event inbox and Control projection receipt';
 
-
 -- ============================================================================
--- 九、Phase 3.1 Tool ACL（角色 × 能力 黑白名单）
+-- 九、Tool ACL（按角色、目标和项目范围授权）
 -- ----------------------------------------------------------------------------
--- 与历史 tool_acl_phase3_1 补丁保持一致（幂等）。
 --   - DENY 优先；无命中默认拒绝；target_name='*' 通配；target_kind='ALL' 表示全部 TOOL。
---   - 上下文 roles 为空时走旧行为（不拦截，仅 warn），方便灰度接入。
+--   - 角色为空时 Control 返回 SKIPPED，MCP 只接受明确的 ALLOW。
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `control_tool_acl` (
     `id`            BIGINT        NOT NULL AUTO_INCREMENT,
     `role_code`     VARCHAR(64)   NOT NULL                     COMMENT '角色编码',
+    `project_id` BIGINT DEFAULT NULL COMMENT '项目 ID 和项目编码均为空时表示全局规则',
+    `project_code` VARCHAR(96) DEFAULT NULL COMMENT '项目编码',
+    `project_scope_id` BIGINT AS (COALESCE(`project_id`, 0)) STORED,
+    `project_scope_code` VARCHAR(96) AS (COALESCE(`project_code`, '')) STORED,
     `target_kind`   VARCHAR(16)   NOT NULL DEFAULT 'TOOL'      COMMENT 'TOOL / ALL',
     `target_name`   VARCHAR(128)  NOT NULL                     COMMENT 'capability_tool_definition.name 或 *',
     `permission`    VARCHAR(16)   NOT NULL DEFAULT 'ALLOW'     COMMENT 'ALLOW / DENY',
@@ -2190,78 +2099,23 @@ CREATE TABLE IF NOT EXISTS `control_tool_acl` (
     `created_at`    DATETIME      DEFAULT CURRENT_TIMESTAMP,
     `updated_at`    DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_role_kind_target` (`role_code`, `target_kind`, `target_name`),
+    UNIQUE KEY `uk_role_kind_target_scope` (`role_code`, `target_kind`, `target_name`, `project_scope_id`, `project_scope_code`),
     KEY `idx_role_enabled`   (`role_code`, `enabled`),
-    KEY `idx_target`         (`target_kind`, `target_name`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Tool 角色访问控制（Phase 3.1）';
+    KEY `idx_target`         (`target_kind`, `target_name`),
+    KEY `idx_acl_project_role` (`project_id`, `role_code`, `enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='按角色和项目范围控制工具访问';
 
-CALL add_col_if_absent('control_tool_acl', 'target_kind', 'VARCHAR(16) NOT NULL DEFAULT ''TOOL'' COMMENT ''TOOL / ALL'' AFTER `role_code`');
-CALL add_col_if_absent('control_tool_acl', 'permission',  'VARCHAR(16) NOT NULL DEFAULT ''ALLOW'' COMMENT ''ALLOW / DENY'' AFTER `target_name`');
-CALL add_idx_if_absent('control_tool_acl', 'idx_role_enabled', 'role_code, enabled');
-CALL add_idx_if_absent('control_tool_acl', 'idx_target',       'target_kind, target_name');
-
-INSERT INTO `control_tool_acl` (`role_code`, `target_kind`, `target_name`, `permission`, `note`)
-SELECT * FROM (
-    SELECT 'admin'  AS role_code, 'ALL'  AS target_kind, '*' AS target_name, 'ALLOW' AS permission, '内建：管理员默认放行全部能力' AS note UNION ALL
-    SELECT 'public',               'TOOL',                 '*',                 'DENY',             '内建：匿名身份默认拒绝所有 TOOL'
-) AS seed
-WHERE NOT EXISTS (SELECT 1 FROM `control_tool_acl` LIMIT 1);
-
--- 平台登录会话的管理员角色码是 PLATFORM_ADMIN（见 control_platform_role），不是 admin；
--- 不补这条时，全新环境的平台管理员无法在控制台试调用任何业务方法（CONSOLE_CAPABILITY_ACL_DENIED）。
-INSERT INTO `control_tool_acl` (`role_code`, `target_kind`, `target_name`, `permission`, `note`)
-SELECT 'PLATFORM_ADMIN', 'ALL', '*', 'ALLOW', '内建：平台管理员默认放行全部能力'
-FROM DUAL
-WHERE NOT EXISTS (
-    SELECT 1 FROM `control_tool_acl`
-    WHERE `role_code` = 'PLATFORM_ADMIN' AND `target_kind` = 'ALL' AND `target_name` = '*'
-);
-
+-- 业务角色须显式授权。全局管理权限只授予内置平台管理员。
+INSERT INTO `control_tool_acl` (`role_code`, `target_kind`, `target_name`, `permission`, `note`) VALUES
+    ('public', 'TOOL', '*', 'DENY', '内建：匿名身份默认拒绝所有 TOOL'),
+    ('PLATFORM_ADMIN', 'ALL', '*', 'ALLOW', '内建：平台管理员默认放行全部能力');
 
 -- ============================================================================
 -- 七.d、MCP 开放（技术命名空间 mcp-hub；M1 出向重塑）
---   - 旧 Phase P2 暴露白名单 / Client / 调用日志结构不兼容、不迁移、不双写。
---   - control_mcp_client / control_mcp_call_log 仅在检测到 Phase P2 旧结构时删除，
---     避免基线重复执行误删已经按新结构运行的数据。
 --   - 出向 Tool 投影来自能力目录与已发布 Workflow，发布时冻结为不可变修订快照；
 --     tools/list 与 tools/call 只按已发布修订执行。
 --   - control_mcp_call_log 双向复用：direction OUTBOUND 被外部调用 / INBOUND 调用外部。
 -- ============================================================================
-
-DROP TABLE IF EXISTS `control_mcp_visibility`;
-
-SET @drop_legacy_mcp_client = IF(
-    EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name = 'control_mcp_client'
-          AND column_name = 'tool_whitelist_json'
-    ),
-    'DROP TABLE `control_mcp_client`',
-    'SELECT 1'
-);
-PREPARE drop_legacy_mcp_client_stmt FROM @drop_legacy_mcp_client;
-EXECUTE drop_legacy_mcp_client_stmt;
-DEALLOCATE PREPARE drop_legacy_mcp_client_stmt;
-
-SET @drop_legacy_mcp_call_log = IF(
-    EXISTS (
-        SELECT 1 FROM information_schema.tables
-        WHERE table_schema = DATABASE()
-          AND table_name = 'control_mcp_call_log'
-    )
-    AND NOT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name = 'control_mcp_call_log'
-          AND column_name = 'direction'
-    ),
-    'DROP TABLE `control_mcp_call_log`',
-    'SELECT 1'
-);
-PREPARE drop_legacy_mcp_call_log_stmt FROM @drop_legacy_mcp_call_log;
-EXECUTE drop_legacy_mcp_call_log_stmt;
-DEALLOCATE PREPARE drop_legacy_mcp_call_log_stmt;
 
 CREATE TABLE IF NOT EXISTS `control_mcp_publication` (
     `id`                   BIGINT        NOT NULL AUTO_INCREMENT,
@@ -2334,7 +2188,6 @@ CREATE TABLE IF NOT EXISTS `control_mcp_call_log` (
     `publication_id`   BIGINT       DEFAULT NULL COMMENT 'OUTBOUND 方向的发布单元',
     `client_id`        BIGINT       DEFAULT NULL,
     `client_name`      VARCHAR(128) DEFAULT NULL,
-    `remote_server_id` BIGINT       DEFAULT NULL COMMENT 'INBOUND 方向的外部 MCP 服务 (M2)',
     `method`           VARCHAR(64)  NOT NULL,
     `tool_name`        VARCHAR(128) DEFAULT NULL,
     `project_id`       BIGINT       DEFAULT NULL COMMENT '所属项目',
@@ -2451,31 +2304,10 @@ CREATE TABLE IF NOT EXISTS `control_ai_tool_connection_system` (
     KEY `idx_ai_tool_connection_system_project` (`project_code`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工个人 AI 工具连接勾选的业务系统';
 
-
 -- ============================================================================
 -- 七.e、A2A 互联中心（A2A Hub，clean-slate A2A Protocol 1.0）
---   - 旧 endpoint/call-log/task 结构不兼容、不迁移、不双写。
---   - control_a2a_task 仅在检测到旧 endpoint_id 列时删除，避免基线重复执行
---     误删已经按新结构运行的数据。
---   - Message/Artifact 正文只保存密文或受控对象引用；transport event 禁止原文。
+--   - Message/Artifact 正文只保存密文；transport event 禁止原文。
 -- ============================================================================
-
-DROP TABLE IF EXISTS `control_a2a_endpoint`;
-DROP TABLE IF EXISTS `control_a2a_call_log`;
-
-SET @drop_legacy_a2a_task = IF(
-    EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = DATABASE()
-          AND table_name = 'control_a2a_task'
-          AND column_name = 'endpoint_id'
-    ),
-    'DROP TABLE `control_a2a_task`',
-    'SELECT 1'
-);
-PREPARE drop_legacy_a2a_task_stmt FROM @drop_legacy_a2a_task;
-EXECUTE drop_legacy_a2a_task_stmt;
-DEALLOCATE PREPARE drop_legacy_a2a_task_stmt;
 
 CREATE TABLE IF NOT EXISTS `control_a2a_trust_profile` (
     `id`                           BIGINT        NOT NULL AUTO_INCREMENT,
@@ -2513,17 +2345,15 @@ CREATE TABLE IF NOT EXISTS `control_a2a_credential` (
     `credential_key`        VARCHAR(96)   NOT NULL,
     `name`                  VARCHAR(128)  NOT NULL,
     `direction`             VARCHAR(16)   NOT NULL COMMENT 'INBOUND / OUTBOUND',
-    `credential_type`       VARCHAR(40)   NOT NULL COMMENT 'API_KEY / HMAC / OAUTH2_CLIENT / MTLS / BEARER',
-    `material_mode`         VARCHAR(32)   NOT NULL COMMENT 'HASHED / ENCRYPTED / EXTERNAL_REF / CERTIFICATE_REF',
+    `credential_type`       VARCHAR(40)   NOT NULL COMMENT '入站 API_KEY，出站 API_KEY 或 BEARER',
+    `material_mode`         VARCHAR(32)   NOT NULL COMMENT '入站 HASHED，出站 ENCRYPTED',
     `material_hash`         VARCHAR(255)  DEFAULT NULL COMMENT '入站验证慢哈希；不保存原始秘密',
-    `material_salt`         VARCHAR(128)  DEFAULT NULL,
     `material_ciphertext`   MEDIUMTEXT    DEFAULT NULL COMMENT 'AES-GCM 密文；禁止 API 回显',
     `encryption_key_id`     VARCHAR(96)   DEFAULT NULL,
     `encryption_nonce`      VARCHAR(128)  DEFAULT NULL,
-    `external_ref`          VARCHAR(512)  DEFAULT NULL COMMENT '外部 secret/certificate 引用',
     `fingerprint`           CHAR(64)      NOT NULL COMMENT '不可逆显示与轮换识别指纹',
     `version_no`            INT           NOT NULL DEFAULT 1,
-    `status`                VARCHAR(24)   NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE / GRACE / REVOKED / EXPIRED',
+    `status`                VARCHAR(24)   NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE / REVOKED，有效期按 not_before 和 expires_at 判断',
     `not_before`            DATETIME      DEFAULT NULL,
     `expires_at`            DATETIME      DEFAULT NULL,
     `last_used_at`          DATETIME      DEFAULT NULL,
@@ -2535,7 +2365,7 @@ CREATE TABLE IF NOT EXISTS `control_a2a_credential` (
     UNIQUE KEY `uk_a2a_credential_key_version` (`credential_key`, `version_no`),
     KEY `idx_a2a_credential_status` (`direction`, `credential_type`, `status`, `expires_at`),
     KEY `idx_a2a_credential_rotation` (`rotated_from_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='A2A Hub 哈希、密文或外部引用凭据；永不保存或回显明文';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='A2A Hub 入站凭据哈希与出站凭据密文；永不保存或回显明文';
 
 CREATE TABLE IF NOT EXISTS `control_a2a_principal` (
     `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
@@ -2573,7 +2403,7 @@ CREATE TABLE IF NOT EXISTS `control_a2a_publication` (
     `public_host`              VARCHAR(255)  DEFAULT NULL COMMENT '生产 host-based routing；不含 scheme/path',
     `trust_profile_id`         BIGINT        NOT NULL,
     `current_revision_id`      BIGINT        DEFAULT NULL,
-    `status`                   VARCHAR(24)   NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / VALIDATING / READY / PUBLISHED / SUSPENDED / ARCHIVED',
+    `status`                   VARCHAR(24)   NOT NULL DEFAULT 'DRAFT' COMMENT 'DRAFT / READY / PUBLISHED / SUSPENDED / ARCHIVED',
     `version`                  INT           NOT NULL DEFAULT 0 COMMENT '乐观锁',
     `published_at`             DATETIME      DEFAULT NULL,
     `suspended_at`             DATETIME      DEFAULT NULL,
@@ -2803,7 +2633,6 @@ CREATE TABLE IF NOT EXISTS `control_a2a_outbound_execution` (
     KEY `idx_a2a_outbound_binding` (`runtime_binding_id`, `agent_config_version_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='A2A Hub 出站 Task 不可变执行快照与分布式轮询租约';
 
-
 CREATE TABLE IF NOT EXISTS `control_a2a_message` (
     `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
     `message_id`            VARCHAR(128)  NOT NULL,
@@ -2814,7 +2643,6 @@ CREATE TABLE IF NOT EXISTS `control_a2a_message` (
     `task_ref_id`           BIGINT        DEFAULT NULL,
     `role`                  VARCHAR(24)   NOT NULL COMMENT 'ROLE_USER / ROLE_AGENT',
     `payload_ciphertext`    MEDIUMTEXT    DEFAULT NULL COMMENT 'canonical Message AES-GCM 密文',
-    `payload_object_ref`    VARCHAR(1000) DEFAULT NULL COMMENT '受控对象存储引用；与密文二选一',
     `encryption_key_id`     VARCHAR(96)   DEFAULT NULL,
     `encryption_nonce`      VARCHAR(128)  DEFAULT NULL,
     `payload_sha256`        CHAR(64)      NOT NULL,
@@ -2840,7 +2668,6 @@ CREATE TABLE IF NOT EXISTS `control_a2a_artifact` (
     `name`                  VARCHAR(255)  DEFAULT NULL,
     `description`           VARCHAR(1000) DEFAULT NULL,
     `payload_ciphertext`    MEDIUMTEXT    DEFAULT NULL COMMENT 'canonical Artifact AES-GCM 密文',
-    `payload_object_ref`    VARCHAR(1000) DEFAULT NULL,
     `encryption_key_id`     VARCHAR(96)   DEFAULT NULL,
     `encryption_nonce`      VARCHAR(128)  DEFAULT NULL,
     `payload_sha256`        CHAR(64)      NOT NULL,
@@ -2848,8 +2675,6 @@ CREATE TABLE IF NOT EXISTS `control_a2a_artifact` (
     `media_types_json`      TEXT          DEFAULT NULL,
     `content_classification` VARCHAR(32)  NOT NULL DEFAULT 'INTERNAL',
     `safe_summary`          VARCHAR(1000) DEFAULT NULL,
-    `append_revision`       INT           NOT NULL DEFAULT 0,
-    `last_chunk`            TINYINT(1)    NOT NULL DEFAULT 1,
     `retention_expires_at`  DATETIME      DEFAULT NULL,
     `content_deleted_at`    DATETIME      DEFAULT NULL,
     `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2872,36 +2697,13 @@ CREATE TABLE IF NOT EXISTS `control_a2a_task_event` (
     `resource_type`         VARCHAR(32)   DEFAULT NULL,
     `resource_id`           VARCHAR(128)  DEFAULT NULL,
     `safe_summary`          VARCHAR(1000) DEFAULT NULL,
-    `safe_payload_json`     TEXT          DEFAULT NULL COMMENT '脱敏事件摘要；禁止 Message/Artifact 正文',
-    `runtime_sequence`      BIGINT        DEFAULT NULL,
     `trace_id`              VARCHAR(128)  DEFAULT NULL,
     `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_a2a_task_event_sequence` (`task_ref_id`, `sequence_no`),
     UNIQUE KEY `uk_a2a_task_event_id` (`event_id`),
-    UNIQUE KEY `uk_a2a_task_runtime_event` (`task_ref_id`, `runtime_sequence`),
     KEY `idx_a2a_task_event_trace` (`trace_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='A2A Hub 不可变、有序 Task 事件账本';
-
-CREATE TABLE IF NOT EXISTS `control_a2a_push_notification_config` (
-    `id`                    BIGINT        NOT NULL AUTO_INCREMENT,
-    `task_ref_id`           BIGINT        NOT NULL,
-    `principal_id`          BIGINT        NOT NULL,
-    `config_id`             VARCHAR(128)  NOT NULL,
-    `callback_url`          VARCHAR(1000) NOT NULL COMMENT '通过 SSRF/HTTPS 策略验证后的 URL',
-    `callback_url_sha256`   CHAR(64)      NOT NULL,
-    `credential_id`         BIGINT        DEFAULT NULL,
-    `status`                VARCHAR(24)   NOT NULL DEFAULT 'ACTIVE' COMMENT 'ACTIVE / DISABLED / FAILED / DELETED',
-    `consecutive_failures`  INT           NOT NULL DEFAULT 0,
-    `last_delivery_at`      DATETIME      DEFAULT NULL,
-    `last_delivery_summary` VARCHAR(1000) DEFAULT NULL,
-    `created_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`            DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_a2a_push_config` (`task_ref_id`, `config_id`),
-    KEY `idx_a2a_push_principal` (`principal_id`, `status`),
-    KEY `idx_a2a_push_credential` (`credential_id`, `status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='A2A Hub Task push notification 配置与凭据引用';
 
 CREATE TABLE IF NOT EXISTS `control_a2a_transport_event` (
     `id`                       BIGINT        NOT NULL AUTO_INCREMENT,
@@ -3026,7 +2828,6 @@ CREATE TABLE IF NOT EXISTS `runtime_agent_remote_agent_binding` (
     KEY `idx_runtime_remote_agent_ref` (`remote_agent_id`, `remote_agent_revision_id`, `enabled`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime Agent 配置版本固定远程 Agent 修订的委派白名单';
 
-
 -- ============================================================================
 -- 七.g、Phase 4.2 生产护栏：统一治理决策日志
 -- ============================================================================
@@ -3034,6 +2835,10 @@ CREATE TABLE IF NOT EXISTS `runtime_agent_remote_agent_binding` (
 CREATE TABLE IF NOT EXISTS `runtime_guard_decision_log` (
     `id`             BIGINT       NOT NULL AUTO_INCREMENT,
     `trace_id`       VARCHAR(64)  DEFAULT NULL                 COMMENT '关联 traceId，可为空',
+    `project_id` BIGINT DEFAULT NULL COMMENT '所属项目',
+    `project_code` VARCHAR(96) DEFAULT NULL COMMENT '所属项目编码',
+    `environment` VARCHAR(32) DEFAULT NULL COMMENT '环境',
+    `tenant_id` VARCHAR(96) DEFAULT NULL COMMENT '租户',
     `decision_type`  VARCHAR(32)  NOT NULL                     COMMENT 'RATE_LIMIT / BREAKER / ACL / SIDE_EFFECT / PREFLIGHT / SUPERVISOR_TOOL_POLICY',
     `target_kind`    VARCHAR(32)  NOT NULL                     COMMENT 'AGENT / TOOL / MCP_CLIENT / A2A_ENDPOINT / PROJECT / WORKFLOW_TOOL / A2A_REMOTE_AGENT',
     `target_name`    VARCHAR(255) NOT NULL                     COMMENT '目标名称或 key',
@@ -3044,64 +2849,13 @@ CREATE TABLE IF NOT EXISTS `runtime_guard_decision_log` (
     PRIMARY KEY (`id`),
     KEY `idx_trace` (`trace_id`),
     KEY `idx_type_target` (`decision_type`, `target_kind`, `target_name`),
-    KEY `idx_decision_time` (`decision`, `created_at`)
+    KEY `idx_decision_time` (`decision`, `created_at`),
+    KEY `idx_guard_project_trace` (`project_code`, `trace_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='生产护栏决策日志 (Phase 4.2)';
-
 
 -- ============================================================================
 -- 七.i、Phase P4 AI 注册中心：项目隔离、实例心跳、能力同步日志
 -- ============================================================================
-
-CALL add_col_if_absent('capability_scan_project', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''稳定项目编码'' AFTER `name`');
-CALL add_col_if_absent('capability_scan_project', 'project_kind', 'VARCHAR(24) NOT NULL DEFAULT ''SCAN'' COMMENT ''SCAN / REGISTERED / HYBRID'' AFTER `project_code`');
-CALL add_col_if_absent('capability_scan_project', 'sdk_registration_status', 'VARCHAR(16) DEFAULT NULL COMMENT ''PENDING / REGISTERED，非 SDK 或未确认的历史项目为空'' AFTER `project_kind`');
-CALL add_col_if_absent('capability_scan_project', 'sdk_language', 'VARCHAR(16) DEFAULT NULL COMMENT ''待接入时选择的 SDK 技术栈'' AFTER `sdk_registration_status`');
-CALL add_col_if_absent('capability_scan_project', 'environment', 'VARCHAR(32) NOT NULL DEFAULT ''default'' COMMENT ''项目环境'' AFTER `project_kind`');
-CALL add_col_if_absent('capability_scan_project', 'owner', 'VARCHAR(128) DEFAULT NULL COMMENT ''负责人或团队'' AFTER `environment`');
-CALL add_col_if_absent('capability_scan_project', 'visibility', 'VARCHAR(24) NOT NULL DEFAULT ''PRIVATE'' COMMENT ''PRIVATE / PROJECT / SHARED / PUBLIC'' AFTER `owner`');
--- 稳定项目编码在同库中唯一，防止不同 enrollment token 并发创建同一项目身份。
-CALL add_unique_idx_if_absent('capability_scan_project', 'uk_scan_project_code', '`project_code`');
-CALL add_idx_if_absent('capability_scan_project', 'idx_scan_project_env', '`environment`, `status`');
-
-CALL add_col_if_absent('capability_tool_definition', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''冗余项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('capability_tool_definition', 'qualified_name', 'VARCHAR(256) DEFAULT NULL COMMENT ''projectCode:name 稳定能力全名'' AFTER `project_code`');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_project_enabled', '`project_id`, `enabled`');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_project_code', '`project_code`');
-CALL add_idx_if_absent('capability_tool_definition', 'idx_tool_qualified_name', '`qualified_name`');
-
-CALL add_col_if_absent('control_tool_acl', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''为空表示全局规则'' AFTER `role_code`');
-CALL add_col_if_absent('control_tool_acl', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''项目编码'' AFTER `project_id`');
-CALL add_idx_if_absent('control_tool_acl', 'idx_acl_project_role', '`project_id`, `role_code`, `enabled`');
-
-CALL add_col_if_absent('runtime_tool_call_log', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `intent_type`');
-CALL add_col_if_absent('runtime_tool_call_log', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('runtime_tool_call_log', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('runtime_tool_call_log', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_col_if_absent('runtime_tool_call_log', 'app_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''嵌入式业务应用 ID，等同 project_code'' AFTER `tenant_id`');
-CALL add_col_if_absent('runtime_tool_call_log', 'external_user_id', 'VARCHAR(128) DEFAULT NULL COMMENT ''业务系统内用户 ID'' AFTER `app_id`');
-CALL add_col_if_absent('runtime_tool_call_log', 'global_user_id', 'VARCHAR(128) DEFAULT NULL COMMENT ''跨系统稳定用户 ID'' AFTER `external_user_id`');
-CALL add_col_if_absent('runtime_tool_call_log', 'page_instance_id', 'VARCHAR(128) DEFAULT NULL COMMENT ''业务前端页面实例 ID'' AFTER `global_user_id`');
-CALL add_col_if_absent('runtime_tool_call_log', 'origin', 'VARCHAR(512) DEFAULT NULL COMMENT ''业务前端 origin'' AFTER `page_instance_id`');
-CALL add_idx_if_absent('runtime_tool_call_log', 'idx_tool_log_project_trace', '`project_code`, `trace_id`');
-CALL add_idx_if_absent('runtime_tool_call_log', 'idx_tool_log_embed_session', '`app_id`, `external_user_id`, `session_id`');
-
-CALL add_col_if_absent('runtime_guard_decision_log', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `trace_id`');
-CALL add_col_if_absent('runtime_guard_decision_log', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('runtime_guard_decision_log', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('runtime_guard_decision_log', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_idx_if_absent('runtime_guard_decision_log', 'idx_guard_project_trace', '`project_code`, `trace_id`');
-
-CALL add_col_if_absent('control_mcp_client', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `api_key_prefix`');
-CALL add_col_if_absent('control_mcp_client', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('control_mcp_client', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('control_mcp_client', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_idx_if_absent('control_mcp_client', 'idx_mcp_client_project', '`project_id`, `enabled`');
-
-CALL add_col_if_absent('control_mcp_call_log', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''所属项目'' AFTER `tool_name`');
-CALL add_col_if_absent('control_mcp_call_log', 'project_code', 'VARCHAR(96) DEFAULT NULL COMMENT ''所属项目编码'' AFTER `project_id`');
-CALL add_col_if_absent('control_mcp_call_log', 'environment', 'VARCHAR(32) DEFAULT NULL COMMENT ''环境'' AFTER `project_code`');
-CALL add_col_if_absent('control_mcp_call_log', 'tenant_id', 'VARCHAR(96) DEFAULT NULL COMMENT ''租户'' AFTER `environment`');
-CALL add_idx_if_absent('control_mcp_call_log', 'idx_mcp_log_project_trace', '`project_code`, `trace_id`');
 
 CREATE TABLE IF NOT EXISTS `capability_project_instance` (
     `id`                BIGINT       NOT NULL AUTO_INCREMENT,
@@ -3132,7 +2886,6 @@ CREATE TABLE IF NOT EXISTS `capability_sync_log` (
     `source`          VARCHAR(32)  NOT NULL DEFAULT 'SDK',
     `status`          VARCHAR(24)  NOT NULL DEFAULT 'RECEIVED',
     `summary_json`    JSON         DEFAULT NULL,
-    `error_message`   TEXT         DEFAULT NULL,
     `created_at`      DATETIME     DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_sync_project_id` (`project_id`, `sync_id`),
@@ -3143,6 +2896,7 @@ CREATE TABLE IF NOT EXISTS `capability_snapshot` (
     `id`           BIGINT      NOT NULL AUTO_INCREMENT,
     `project_id`   BIGINT      NOT NULL,
     `project_code` VARCHAR(96) NOT NULL,
+    `service_code` VARCHAR(64) DEFAULT NULL,
     `sync_id`      VARCHAR(64) NOT NULL,
     `source`       VARCHAR(32) NOT NULL DEFAULT 'SDK',
     `intake_mode`  VARCHAR(24) NOT NULL DEFAULT 'DIAGNOSTIC',
@@ -3160,6 +2914,7 @@ CREATE TABLE IF NOT EXISTS `capability_snapshot` (
     `updated_at`   DATETIME    DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_snapshot_project_sync` (`project_id`, `sync_id`),
+    KEY `idx_snapshot_partition` (`project_id`, `service_code`, `id`),
     KEY `idx_snapshot_latest` (`project_id`, `intake_mode`, `id`),
     KEY `idx_snapshot_project` (`project_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='能力同步快照';
@@ -3271,10 +3026,9 @@ CREATE TABLE IF NOT EXISTS `capability_http_api_asset` (
     `mapping_conditions_json` MEDIUMTEXT NOT NULL COMMENT '规范化 consumes/produces/无损 header/param 条件列表；不含敏感值',
     `status` ENUM('DISCOVERED', 'ACCEPTED', 'CONTRACT_DRIFT', 'CONFLICT', 'SOURCE_MISSING')
         NOT NULL DEFAULT 'DISCOVERED'
-        COMMENT 'DISCOVERED / ACCEPTED / CONTRACT_DRIFT / CONFLICT / SOURCE_MISSING；由活跃来源与未来已接受契约派生',
-    `accepted_contract_hash` CHAR(64) DEFAULT NULL COMMENT '预留：后续接受契约哈希；本批不写入',
-    `accepted_contract_json` MEDIUMTEXT DEFAULT NULL COMMENT '预留：后续接受契约 JSON；本批不写入',
-    `tool_definition_id` BIGINT DEFAULT NULL COMMENT '预留：未来技术 Tool 投影链接；不设跨服务 FK，本批不写入',
+        COMMENT 'DISCOVERED / ACCEPTED / CONTRACT_DRIFT / CONFLICT / SOURCE_MISSING；由活跃来源与已接受契约派生',
+    `accepted_contract_hash` CHAR(64) DEFAULT NULL COMMENT '已接受的 HTTP API 契约哈希',
+    `accepted_contract_json` MEDIUMTEXT DEFAULT NULL COMMENT '已接受的 HTTP API 契约快照',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
@@ -3289,7 +3043,7 @@ CREATE TABLE IF NOT EXISTS `capability_http_api_source_binding` (
     `project_id` BIGINT NOT NULL,
     `project_code` VARCHAR(96) NOT NULL,
     `environment` VARCHAR(32) NOT NULL,
-    `source_kind` ENUM('STARTER_MVC', 'OPENAPI_SCAN', 'API_MARKET_OPERATION', 'MANUAL') NOT NULL,
+    `source_kind` ENUM('STARTER_MVC', 'OPENAPI_SCAN', 'MANUAL') NOT NULL,
     `source_key` VARCHAR(256) NOT NULL COMMENT '来源适配器内稳定键；同范围同类型唯一',
     `source_location` VARCHAR(1024) DEFAULT NULL COMMENT '来源代码/文档位置；不保存调用地址或凭据',
     `source_revision` VARCHAR(256) DEFAULT NULL COMMENT '来源修订事实，不参与 HTTP API identity',
@@ -3383,7 +3137,7 @@ CREATE TABLE IF NOT EXISTS `capability_registry_project_credential` (
 
 CREATE TABLE IF NOT EXISTS `capability_registry_enrollment_token` (
     `id`                 BIGINT       NOT NULL AUTO_INCREMENT,
-    `project_id`         BIGINT       DEFAULT NULL COMMENT '绑定的待接入项目 ID，历史令牌为空',
+    `project_id`         BIGINT       NOT NULL COMMENT '绑定的待接入项目 ID',
     `project_code`       VARCHAR(96)  NOT NULL,
     `token_digest`       CHAR(64)     NOT NULL COMMENT 'SHA-256 digest only; raw token is returned once',
     `created_by_user_id` BIGINT       DEFAULT NULL,
@@ -3395,14 +3149,6 @@ CREATE TABLE IF NOT EXISTS `capability_registry_enrollment_token` (
     UNIQUE KEY `uk_capability_registry_enrollment_digest` (`token_digest`),
     KEY `idx_capability_registry_enrollment_project` (`project_code`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='一次性 SDK 注册 enrollment token，仅保存摘要';
-
-CALL add_col_if_absent('capability_registry_enrollment_token', 'project_id', 'BIGINT DEFAULT NULL COMMENT ''绑定的待接入项目 ID，历史令牌为空'' AFTER `id`');
-CALL add_col_if_absent('capability_registry_enrollment_token', 'revoked_at', 'DATETIME DEFAULT NULL AFTER `consumed_at`');
-UPDATE `capability_scan_project` project
-SET project.`sdk_registration_status` = 'REGISTERED'
-WHERE project.`sdk_registration_status` IS NULL
-  AND project.`project_kind` IN ('REGISTERED', 'HYBRID')
-  AND EXISTS (SELECT 1 FROM `capability_registry_project_credential` credential WHERE credential.`project_id` = project.`id`);
 
 CREATE TABLE IF NOT EXISTS `capability_internal_auth_nonce` (
     `nonce`       VARCHAR(128) NOT NULL,
@@ -3421,10 +3167,6 @@ CREATE TABLE IF NOT EXISTS `capability_registry_request_nonce` (
     KEY `idx_capability_registry_request_nonce_created` (`created_at`),
     KEY `idx_capability_registry_request_nonce_project` (`project_code`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目凭证业务写入请求防重放 nonce';
-
-CALL add_col_if_absent('capability_registry_project_credential', 'allowed_origins_json',   'TEXT DEFAULT NULL COMMENT ''允许嵌入 Chat 的业务前端 origin JSON 数组'' AFTER `expires_at`');
-CALL add_col_if_absent('capability_registry_project_credential', 'allowed_agent_ids_json', 'TEXT DEFAULT NULL COMMENT ''允许申请 embedToken 的 Agent ID / keySlug JSON 数组，空数组表示按项目归属校验'' AFTER `allowed_origins_json`');
-CALL add_col_if_absent('capability_registry_project_credential', 'token_ttl_seconds',      'INT DEFAULT 600 COMMENT ''embedToken 默认有效期（秒）'' AFTER `allowed_agent_ids_json`');
 
 CREATE TABLE IF NOT EXISTS `control_business_user` (
     `id`             BIGINT       NOT NULL AUTO_INCREMENT,
@@ -3540,7 +3282,7 @@ CREATE TABLE IF NOT EXISTS `control_embed_session` (
     `external_user_id`    VARCHAR(128) NOT NULL,
     `external_user_name`  VARCHAR(128) DEFAULT NULL COMMENT '嵌入令牌里的业务用户显示名，仅用于运行中心展示',
     `global_user_id`      VARCHAR(128) DEFAULT NULL,
-    `business_session_id` VARCHAR(128) DEFAULT NULL COMMENT '可信业务登录会话标识；旧会话保持空值',
+    `business_session_id` VARCHAR(128) DEFAULT NULL COMMENT '可信业务登录会话标识，业务写入必须绑定会话',
     `page_key`            VARCHAR(160) DEFAULT NULL,
     `page_instance_id`    VARCHAR(128) NOT NULL,
     `route`               VARCHAR(512) DEFAULT NULL,
@@ -3557,11 +3299,6 @@ CREATE TABLE IF NOT EXISTS `control_embed_session` (
     KEY `idx_embed_session_page_key` (`project_code`, `agent_id`, `page_key`, `status`, `created_at`),
     KEY `idx_embed_session_page` (`page_instance_id`, `status`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='嵌入式对话会话与页面实例绑定';
-
-CALL add_col_if_absent('control_embed_session', 'page_key', 'VARCHAR(160) DEFAULT NULL COMMENT ''业务前端页面稳定标识'' AFTER `global_user_id`');
-CALL add_col_if_absent('control_embed_session', 'business_session_id', 'VARCHAR(128) DEFAULT NULL COMMENT ''可信业务登录会话标识；旧会话保持空值'' AFTER `global_user_id`');
-CALL add_col_if_absent('control_embed_session', 'sdk_version', 'VARCHAR(64) DEFAULT NULL COMMENT ''Chat Embed SDK version'' AFTER `origin`');
-CALL add_idx_if_absent('control_embed_session', 'idx_embed_session_page_key', '`project_code`, `agent_id`, `page_key`, `status`, `created_at`');
 
 CREATE TABLE IF NOT EXISTS `control_embed_token_revocation` (
     `id`         BIGINT       NOT NULL AUTO_INCREMENT,
@@ -3605,14 +3342,6 @@ CREATE TABLE IF NOT EXISTS `control_page_action_event` (
     KEY `idx_page_action_app_agent` (`tenant_id`, `app_id`, `agent_id`, `requested_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='嵌入式页面动作请求和执行结果';
 
-CALL add_col_if_absent('control_page_action_event', 'command_type', 'VARCHAR(32) NOT NULL DEFAULT ''PAGE_ACTION'' AFTER `agent_id`');
-CALL add_col_if_absent('control_page_action_event', 'parent_request_id', 'VARCHAR(96) DEFAULT NULL AFTER `command_type`');
-CALL add_col_if_absent('control_page_action_event', 'target_page_key', 'VARCHAR(160) DEFAULT NULL AFTER `target_page_instance_id`');
-CALL add_col_if_absent('control_page_action_event', 'target_route', 'VARCHAR(512) DEFAULT NULL AFTER `target_page_key`');
-CALL add_col_if_absent('control_page_action_event', 'action_contract_hash', 'CHAR(64) DEFAULT NULL COMMENT ''服务端动作目录声明摘要'' AFTER `action_key`');
-CALL add_col_if_absent('control_page_action_event', 'effect_approval_id', 'BIGINT DEFAULT NULL COMMENT ''受信草稿声明审核编号'' AFTER `action_contract_hash`');
-CALL add_col_if_absent('control_page_action_event', 'effect_approval_revision', 'BIGINT DEFAULT NULL COMMENT ''受信草稿声明审核版本'' AFTER `effect_approval_id`');
-
 CREATE TABLE IF NOT EXISTS `control_project_page` (
     `id`                 BIGINT        NOT NULL AUTO_INCREMENT,
     `project_id`         BIGINT        NOT NULL,
@@ -3620,6 +3349,9 @@ CREATE TABLE IF NOT EXISTS `control_project_page` (
     `page_key`           VARCHAR(160)  NOT NULL,
     `module_key`         VARCHAR(128)  DEFAULT NULL,
     `module_name`        VARCHAR(160)  DEFAULT NULL,
+    `formal_module_key`  VARCHAR(64) COLLATE utf8mb4_bin DEFAULT NULL COMMENT '正式主归属，不改写接入来源',
+    `module_refs_json`   VARCHAR(4096) DEFAULT NULL COMMENT '跨模块引用，不授权',
+    `module_revision`    BIGINT NOT NULL DEFAULT 0 COMMENT '归属修订，0 表示尚未人工归类',
     `name`               VARCHAR(160)  NOT NULL,
     `description`        VARCHAR(1000) DEFAULT NULL,
     `route_pattern`      VARCHAR(512)  DEFAULT NULL,
@@ -3821,7 +3553,6 @@ CREATE TABLE IF NOT EXISTS `control_ai_coding_task_handoff` (
     `activation_attempts`       INT           NOT NULL DEFAULT 0,
     `last_activation_attempt_at` DATETIME     DEFAULT NULL,
     `activation_expires_at`     DATETIME      NOT NULL,
-    `task_token_hash`           CHAR(64)      DEFAULT NULL,
     `token_expires_at`          DATETIME      DEFAULT NULL,
     `client_provider`           VARCHAR(24)   DEFAULT NULL,
     `client_session_ref`        VARCHAR(256)  DEFAULT NULL,
@@ -3982,23 +3713,101 @@ CREATE TABLE IF NOT EXISTS `control_employee_business_token` (
 
 -- ============================================================================
 -- 个人长期记忆（Control 所有）
--- 记忆归属用户（tenant + runtime user），在 Agent 间共享；每条记录来源 Agent。
--- 本阶段未启用 FULLTEXT（MySQL 5.7/8 中文分词与 ngram 配置差异较大，先用 LIKE 检索）。
+-- 按租户、身份域和用户 ID 隔离记忆，检索投影可由 Control 条目重建。
 -- ============================================================================
+
+CREATE TABLE IF NOT EXISTS `control_memory_settings` (
+    `tenant_id` VARCHAR(96) NOT NULL,
+    `owner_domain` VARCHAR(128) NOT NULL,
+    `owner_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    `read_enabled` TINYINT NOT NULL,
+    `write_enabled` TINYINT NOT NULL,
+    `sharing_enabled` TINYINT NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    PRIMARY KEY (`tenant_id`, `owner_domain`, `owner_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `control_memory_proposal` (
+    `proposal_key` VARCHAR(64) NOT NULL,
+    `tenant_id` VARCHAR(96) NOT NULL,
+    `owner_domain` VARCHAR(128) NOT NULL,
+    `owner_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    `generation` BIGINT NOT NULL,
+    `connection_id` BIGINT DEFAULT NULL,
+    `state` VARCHAR(16) NOT NULL,
+    `payload_json` TEXT DEFAULT NULL,
+    `expires_at` DATETIME NOT NULL,
+    `created_at` DATETIME NOT NULL,
+    PRIMARY KEY (`proposal_key`),
+    KEY `idx_pm_proposal_expiry` (`expires_at`),
+    KEY `idx_pm_proposal_owner` (`tenant_id`, `owner_domain`, `owner_id`, `state`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `control_memory_write_guard` (
+    `guard_key` VARCHAR(80) NOT NULL,
+    `generation` BIGINT DEFAULT 0 NOT NULL,
+    `request_digest` CHAR(64) DEFAULT NULL,
+    `memory_id` BIGINT DEFAULT NULL,
+    `expires_at` DATETIME DEFAULT NULL,
+    `created_at` DATETIME NOT NULL,
+    PRIMARY KEY (`guard_key`),
+    KEY `idx_memory_guard_expiry` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `capability_input_default_policy` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `project_code` VARCHAR(96) NOT NULL,
+    `source_kind` VARCHAR(24) NOT NULL,
+    `source_ref` VARCHAR(768) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    `source_key` CHAR(64) NOT NULL,
+    `contract_hash` VARCHAR(128) NOT NULL,
+    `environment` VARCHAR(128) NOT NULL,
+    `revision` BIGINT NOT NULL,
+    `fields_json` TEXT NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_cap_input_policy_project` (`project_code`),
+    UNIQUE KEY `uk_cap_input_policy_source` (`source_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `control_personal_input_default` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `tenant_id` VARCHAR(96) NOT NULL,
+    `owner_domain` VARCHAR(128) NOT NULL,
+    `owner_id` VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    `project_code` VARCHAR(96) NOT NULL,
+    `environment` VARCHAR(128) NOT NULL,
+    `source_kind` VARCHAR(24) NOT NULL,
+    `source_ref` VARCHAR(768) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    `target_key` CHAR(64) NOT NULL,
+    `field_key` VARCHAR(128) NOT NULL,
+    `label` VARCHAR(128) NOT NULL,
+    `value_json` VARCHAR(2000) NOT NULL,
+    `binding_hash` CHAR(64) NOT NULL,
+    `revision` BIGINT NOT NULL,
+    `enabled` TINYINT NOT NULL,
+    `expires_at` DATETIME DEFAULT NULL,
+    `updated_at` DATETIME NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_pm_input_expires` (`expires_at`),
+    UNIQUE KEY `uk_pm_input_target` (`tenant_id`, `owner_domain`, `owner_id`, `target_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `control_personal_memory_group` (
     `id`           BIGINT       NOT NULL AUTO_INCREMENT,
     `tenant_id`    VARCHAR(96)  NOT NULL,
     `owner_id`     VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'Runtime user ID（记忆所有者）',
-    `owner_domain` VARCHAR(128) NOT NULL DEFAULT 'LEGACY' COMMENT '记忆所有者身份域；旧记录保留 LEGACY',
+    `owner_domain` VARCHAR(128) NOT NULL COMMENT 'PLATFORM 或 BUSINESS:<项目编码>',
     `scope_key`    VARCHAR(128) NOT NULL COMMENT 'personal 或 project:<项目编码>',
     `project_code` VARCHAR(96)  DEFAULT NULL COMMENT '项目记忆所属项目编码；个人记忆为空',
     `project_name` VARCHAR(128) DEFAULT NULL COMMENT '项目名称快照，仅用于展示',
     `name`         VARCHAR(64)  NOT NULL COMMENT '分组名，同一层级内唯一',
-    `kind`         VARCHAR(16)  NOT NULL DEFAULT 'NOTE' COMMENT 'PREFERENCE 偏好 / NOTE 备注；决定召回优先级',
+    `kind`         VARCHAR(16)  NOT NULL DEFAULT 'NOTE' COMMENT 'PREFERENCE 偏好 / NOTE 笔记，仅建议新建记忆的用途',
     `sort_order`   INT          NOT NULL DEFAULT 100,
     `created_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at`   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `revision_key` VARCHAR(36) DEFAULT NULL,
+    `group_origin` VARCHAR(16) NOT NULL COMMENT 'DEFAULT 自动分组 / PINNED 主动添加项目的默认分组 / USER 自定义',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_pm_group_owner_domain_name` (`tenant_id`, `owner_domain`, `owner_id`, `scope_key`, `name`),
     KEY `idx_pm_group_owner_domain` (`tenant_id`, `owner_domain`, `owner_id`, `scope_key`, `sort_order`)
@@ -4009,7 +3818,7 @@ CREATE TABLE IF NOT EXISTS `control_personal_memory` (
     `memory_key`        VARCHAR(128)  NOT NULL COMMENT '幂等键；客户端请求 ID 派生或随机',
     `tenant_id`         VARCHAR(96)   NOT NULL,
     `owner_id`          VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL COMMENT 'Runtime user ID（记忆所有者）',
-    `owner_domain`      VARCHAR(128)  NOT NULL DEFAULT 'LEGACY' COMMENT '记忆所有者身份域；旧记录保留 LEGACY',
+    `owner_domain`      VARCHAR(128)  NOT NULL COMMENT 'PLATFORM 或 BUSINESS:<项目编码>',
     `scope_key`         VARCHAR(128)  NOT NULL DEFAULT 'personal' COMMENT 'personal 或 project:<项目编码>',
     `project_code`      VARCHAR(96)   DEFAULT NULL COMMENT '项目记忆所属项目编码；个人记忆为空',
     `group_id`          BIGINT        DEFAULT NULL COMMENT 'control_personal_memory_group.id',
@@ -4025,6 +3834,7 @@ CREATE TABLE IF NOT EXISTS `control_personal_memory` (
     `expires_at`        DATETIME      DEFAULT NULL,
     `created_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `revision_key` VARCHAR(36) DEFAULT NULL,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_personal_memory_key` (`memory_key`),
     UNIQUE KEY `uk_pm_owner_domain_content` (`tenant_id`, `owner_domain`, `owner_id`, `scope_key`, `content_sha256`),
@@ -4105,7 +3915,6 @@ CREATE TABLE IF NOT EXISTS `control_memory_erasure_domain` (
     KEY `idx_memory_erasure_domain_status` (`status`, `updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='跨域 Agent 记忆擦除逐域证据状态';
 
-
 CREATE TABLE IF NOT EXISTS `knowledge_personal_memory_index` (
     `id`                 BIGINT       NOT NULL AUTO_INCREMENT,
     `memory_id`          BIGINT       NOT NULL COMMENT 'Control canonical control_personal_memory.id',
@@ -4140,50 +3949,6 @@ CREATE TABLE IF NOT EXISTS `knowledge_personal_memory_index` (
     KEY `idx_knowledge_personal_memory_expiry` (`status`, `expires_at`),
     KEY `idx_knowledge_personal_memory_embedding` (`embedding_status`, `embedding_next_attempt_at`, `embedding_claim_until`, `id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Knowledge 可重建的个人记忆搜索投影；非事实源';
-
--- Keep initV2 re-runnable against an earlier baseline where the projection
--- table already exists. Fresh databases already have these definitions above.
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_vector',
-    'MEDIUMBLOB DEFAULT NULL COMMENT ''可重建 float32 向量；不作为 canonical 事实源'' AFTER `expires_at`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_format',
-    'VARCHAR(32) DEFAULT NULL COMMENT ''当前为 FLOAT32_BE_V1'' AFTER `embedding_vector`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_dimension',
-    'INT DEFAULT NULL AFTER `embedding_format`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_model_instance_id',
-    'VARCHAR(64) DEFAULT NULL AFTER `embedding_dimension`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_source_version',
-    'BIGINT DEFAULT NULL COMMENT ''必须等于 source_version 才可参与召回'' AFTER `embedding_model_instance_id`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_text_sha256',
-    'CHAR(64) DEFAULT NULL COMMENT ''发送给 Model Gateway 的截断文本摘要'' AFTER `embedding_source_version`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_status',
-    'VARCHAR(24) NOT NULL DEFAULT ''DISABLED'' COMMENT ''DISABLED/PENDING/PROCESSING/RETRY/READY/DEAD/DELETED'' AFTER `embedding_text_sha256`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_attempts',
-    'INT NOT NULL DEFAULT 0 AFTER `embedding_status`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_error_code',
-    'VARCHAR(64) DEFAULT NULL COMMENT ''仅机器错误码，不保存供应商响应或记忆正文'' AFTER `embedding_attempts`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_next_attempt_at',
-    'DATETIME DEFAULT NULL AFTER `embedding_error_code`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_claim_token',
-    'VARCHAR(64) DEFAULT NULL AFTER `embedding_next_attempt_at`');
-CALL add_col_if_absent('knowledge_personal_memory_index', 'embedding_claim_until',
-    'DATETIME DEFAULT NULL AFTER `embedding_claim_token`');
-CALL add_idx_if_absent('knowledge_personal_memory_index', 'idx_knowledge_personal_memory_embedding',
-    '`embedding_status`, `embedding_next_attempt_at`, `embedding_claim_until`, `id`');
-
-UPDATE `knowledge_personal_memory_index`
-SET `embedding_vector` = NULL,
-    `embedding_format` = NULL,
-    `embedding_dimension` = NULL,
-    `embedding_model_instance_id` = NULL,
-    `embedding_source_version` = NULL,
-    `embedding_text_sha256` = NULL,
-    `embedding_status` = 'DELETED',
-    `embedding_attempts` = 0,
-    `embedding_error_code` = NULL,
-    `embedding_next_attempt_at` = NULL,
-    `embedding_claim_token` = NULL,
-    `embedding_claim_until` = NULL
-WHERE `status` <> 'ACTIVE';
 
 CREATE TABLE IF NOT EXISTS `knowledge_personal_memory_index_event` (
     `id`            BIGINT        NOT NULL AUTO_INCREMENT,
@@ -4220,7 +3985,6 @@ CREATE TABLE IF NOT EXISTS `control_runtime_user_mapping` (
     KEY `idx_runtime_user_mapping_runtime` (`tenant_id`, `runtime_user_id`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台用户与运行时用户的映射（管理端查看自己的记忆用）';
 
-
 CREATE TABLE IF NOT EXISTS `control_platform_user` (
     `id`               BIGINT       NOT NULL AUTO_INCREMENT,
     `username`         VARCHAR(96)  NOT NULL,
@@ -4247,7 +4011,7 @@ CREATE TABLE IF NOT EXISTS `control_platform_user` (
 CREATE TABLE IF NOT EXISTS control_personnel_version (
     id INT PRIMARY KEY, revision BIGINT NOT NULL
 ) ENGINE=InnoDB;
-INSERT IGNORE INTO control_personnel_version (id,revision) VALUES (1,0);
+INSERT INTO control_personnel_version (id,revision) VALUES (1,0);
 
 CREATE TABLE IF NOT EXISTS control_personnel_profile (
     user_id BIGINT PRIMARY KEY,
@@ -4347,9 +4111,6 @@ CREATE TABLE IF NOT EXISTS `control_platform_login_session` (
     `user_id`          BIGINT       NOT NULL,
     `provider`         VARCHAR(32)  NOT NULL,
     `access_token_id`  VARCHAR(160) NOT NULL,
-    `refresh_token_id` VARCHAR(160) DEFAULT NULL,
-    `ip`               VARCHAR(64)  DEFAULT NULL,
-    `user_agent`       VARCHAR(512) DEFAULT NULL,
     `expires_at`       DATETIME     NOT NULL,
     `revoked_at`       DATETIME     DEFAULT NULL,
     `created_at`       DATETIME     DEFAULT CURRENT_TIMESTAMP,
@@ -4377,6 +4138,18 @@ CREATE TABLE IF NOT EXISTS `control_platform_ai_connection` (
     UNIQUE KEY `uk_platform_ai_connection_token` (`token_hash`),
     KEY `idx_platform_ai_connection_user` (`user_id`, `status`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台用户授权 AI 工具的连接';
+
+CREATE TABLE IF NOT EXISTS `control_platform_ai_review_session` (
+    `connection_id`    BIGINT   NOT NULL,
+    `owner_user_id`    BIGINT   NOT NULL,
+    `login_session_id` BIGINT   NOT NULL,
+    `credential_hash`  CHAR(64) NOT NULL,
+    `expires_at`       DATETIME NOT NULL,
+    `exchanged_at`     DATETIME DEFAULT NULL,
+    `created_at`       DATETIME NOT NULL,
+    PRIMARY KEY (`connection_id`),
+    KEY `idx_platform_ai_review_owner` (`owner_user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='平台 AI 对话审批配对和专用短期凭据摘要';
 
 CREATE TABLE IF NOT EXISTS `control_platform_ai_approval` (
     `id`                 VARCHAR(64)  NOT NULL,
@@ -4433,13 +4206,13 @@ CREATE TABLE IF NOT EXISTS `control_platform_auth_audit_event` (
 -- 开发人员接入系统并开发 Agent/Workflow/Skill/知识/MCP/A2A；管理人员上线和运营智能体、查看使用记录、审批写操作、管理使用者与调用权限
 -- 并可断开员工连接，平台管理员拥有全部权限。普通用户（业务系统员工）不是平台角色，用业务系统账号在嵌入式对话
 -- 或自己的 AI 工具里使用，由业务用户目录与调用权限（control_tool_acl）管理。
-INSERT IGNORE INTO `control_platform_role` (`role_code`, `role_name`, `description`, `role_kind`, `status`)
+INSERT INTO `control_platform_role` (`role_code`, `role_name`, `description`, `role_kind`, `status`)
 VALUES
 ('PLATFORM_ADMIN', '平台管理员', '账号与角色、认证源、模型、合规等平台管理，拥有全部权限', 'SYSTEM', 'ACTIVE'),
 ('DEVELOPER', '开发人员', '接入业务系统并开发智能体：项目接入、业务方法与 HTTP API、Agent、Workflow、Skill、知识库、MCP 与 A2A；建议按项目授权', 'SYSTEM', 'ACTIVE'),
 ('MANAGER', '管理人员', '上线和运营智能体：编排发布 Agent / Workflow、知识、运行中心、自动化；查看员工 AI 使用情况、审批写操作、管理员工连接、业务用户与调用权限', 'SYSTEM', 'ACTIVE');
 
-INSERT IGNORE INTO `control_platform_permission` (`permission_code`, `permission_name`, `resource_type`, `action`)
+INSERT INTO `control_platform_permission` (`permission_code`, `permission_name`, `resource_type`, `action`)
 VALUES
 ('*', '全部权限', 'PLATFORM', '*'),
 ('platform:read', '查看项目与业务能力', 'PROJECT', 'READ'),
@@ -4469,7 +4242,6 @@ VALUES
 ('a2a-hub:credential:manage', '创建、轮换和吊销 A2A 凭证', 'A2A_CREDENTIAL', 'MANAGE'),
 ('a2a-hub:task:operate', '操作 A2A 任务（不读取留存载荷）', 'A2A_TASK', 'OPERATE'),
 ('a2a-hub:payload:read', '在审计下读取 A2A 留存载荷', 'A2A_PAYLOAD', 'READ'),
-('a2a-hub:conformance:run', '运行 A2A 诊断与一致性检查', 'A2A_CONFORMANCE', 'RUN'),
 ('mcp-hub:read', '查看 MCP 发布与调用摘要', 'MCP_HUB', 'READ'),
 ('mcp-hub:employee-connection:manage', '查看和断开员工的 AI 工具连接', 'MCP_EMPLOYEE_CONNECTION', 'MANAGE'),
 ('mcp-hub:write-approval:manage', '审批员工的写操作', 'MCP_WRITE_APPROVAL', 'MANAGE'),
@@ -4478,7 +4250,6 @@ VALUES
 ('mcp-hub:credential:manage', '创建、轮换和吊销 MCP 凭证', 'MCP_CREDENTIAL', 'MANAGE'),
 ('mcp-hub:credential-role:manage', '为 MCP 凭证授予调用权限角色', 'MCP_CREDENTIAL_ROLE', 'MANAGE'),
 ('mcp-hub:payload:read', '在审计下读取 MCP 留存载荷', 'MCP_PAYLOAD', 'READ'),
-('context:runtime-user:mapping:manage', '管理运行时用户映射', 'RUNTIME_USER_MAPPING', 'MANAGE'),
 ('context:memory:erasure:manage', '管理跨域数据擦除', 'MEMORY_ERASURE', 'MANAGE'),
 ('runtime:session:retention:manage', '管理会话保留与 Legal Hold', 'RUNTIME_SESSION', 'MANAGE_RETENTION'),
 ('automation:read', '查看自动化', 'AUTOMATION', 'READ'),
@@ -4492,46 +4263,45 @@ VALUES
 ('workflow:read', '查看 Workflow', 'WORKFLOW', 'READ'),
 ('workflow:write', '创建和编辑 Workflow', 'WORKFLOW', 'WRITE'),
 ('workflow:debug', '调试 Workflow', 'WORKFLOW', 'DEBUG'),
-('workflow:publish', '发布和回滚 Workflow 版本', 'WORKFLOW', 'PUBLISH'),
+('workflow:publish', '发布 Workflow 版本', 'WORKFLOW', 'PUBLISH'),
 ('workflow:credential:manage', '管理 Workflow 执行凭证', 'WORKFLOW_CREDENTIAL', 'MANAGE'),
 ('runops:read', '查看运行记录、Trace 与诊断', 'RUNOPS', 'READ'),
 ('runops:operate', '回放和操作运行', 'RUNOPS', 'OPERATE');
 
-INSERT IGNORE INTO control_platform_role (role_code,role_name,description,role_kind,status) VALUES
+INSERT INTO control_platform_role (role_code,role_name,description,role_kind,status) VALUES
 ('PROJECT_ADMIN','项目管理员','仅在受委派的业务系统内维护成员、团队授权规则与项目配置','SYSTEM','ACTIVE'),
 ('PROJECT_EDITOR','项目编辑者','在指定项目中编辑和调试 Agent 与 Workflow，不含发布与凭据管理','SYSTEM','ACTIVE'),
 ('PROJECT_VIEWER','项目观察者','查看指定项目中的业务能力、Agent 与 Workflow','SYSTEM','ACTIVE');
 
-INSERT IGNORE INTO control_platform_permission (permission_code,permission_name,resource_type,action)
+INSERT INTO control_platform_permission (permission_code,permission_name,resource_type,action)
 VALUES ('project:member:manage','管理项目成员与自动授权','PROJECT','MANAGE_MEMBERS'),
        ('agent:delete','删除 Agent','AGENT','DELETE'),
        ('workflow:delete','删除 Workflow','WORKFLOW','DELETE'),
        ('workflow:rollback','回滚 Workflow 版本','WORKFLOW','ROLLBACK');
 
-UPDATE control_platform_permission SET permission_name='发布 Workflow 版本' WHERE permission_code='workflow:publish';
-
-INSERT IGNORE INTO control_platform_role_permission (role_id,permission_id)
+INSERT INTO control_platform_role_permission (role_id,permission_id)
 SELECT r.id,p.id FROM control_platform_role r JOIN control_platform_permission p
 WHERE r.role_kind='SYSTEM' AND (
-    (r.role_code IN ('PLATFORM_ADMIN','DEVELOPER','MANAGER','PROJECT_ADMIN')
+    (r.role_code IN ('DEVELOPER','MANAGER','PROJECT_ADMIN')
         AND p.permission_code IN ('agent:delete','workflow:delete','workflow:rollback'))
  OR (r.role_code IN ('PROJECT_ADMIN','PROJECT_EDITOR','PROJECT_VIEWER')
-        AND p.permission_code IN ('platform:read','agent:read','workflow:read'))
+        AND p.permission_code IN ('platform:read','agent:read','workflow:read','embed:read','knowledge:read','skill:read'))
  OR (r.role_code IN ('PROJECT_ADMIN','PROJECT_EDITOR')
-        AND p.permission_code IN ('agent:write','agent:debug','workflow:write','workflow:debug'))
+        AND p.permission_code IN ('agent:write','agent:debug','workflow:write','workflow:debug','capability:invoke','knowledge:write','skill:import','skill:bind'))
  OR (r.role_code='PROJECT_ADMIN'
-        AND p.permission_code IN ('platform:write','agent:publish','workflow:publish','agent:evaluate','runops:read'))
- OR (r.role_code IN ('PROJECT_ADMIN','PLATFORM_ADMIN') AND p.permission_code='project:member:manage')
+        AND p.permission_code IN ('platform:write','embed:manage','agent:publish','workflow:publish','agent:evaluate','runops:read'))
+ OR (r.role_code='PROJECT_ADMIN' AND p.permission_code='project:member:manage')
 );
 
-INSERT IGNORE INTO `control_platform_role_permission` (`role_id`, `permission_id`)
+INSERT INTO `control_platform_role_permission` (`role_id`, `permission_id`)
 SELECT r.id, p.id FROM `control_platform_role` r JOIN `control_platform_permission` p
 WHERE r.role_code = 'PLATFORM_ADMIN';
 
-INSERT IGNORE INTO `control_platform_role_permission` (`role_id`, `permission_id`)
+INSERT INTO `control_platform_role_permission` (`role_id`, `permission_id`)
 SELECT r.id, p.id FROM `control_platform_role` r JOIN `control_platform_permission` p
 WHERE r.role_code = 'DEVELOPER'
   AND p.permission_code IN ('platform:read', 'platform:write', 'capability:invoke',
+                            'embed:read', 'embed:manage',
                             'agent:read', 'agent:write', 'agent:debug', 'agent:evaluate', 'agent:publish',
                             'workflow:read', 'workflow:write', 'workflow:debug', 'workflow:publish',
                             'workflow:credential:manage',
@@ -4540,9 +4310,9 @@ WHERE r.role_code = 'DEVELOPER'
                             'skill:read', 'skill:import', 'skill:review', 'skill:publish', 'skill:bind',
                             'mcp-hub:read', 'mcp-hub:publication:manage', 'mcp-hub:credential:manage',
                             'a2a-hub:read', 'a2a-hub:publication:manage', 'a2a-hub:remote-agent:manage',
-                            'a2a-hub:task:operate', 'a2a-hub:conformance:run');
+                            'a2a-hub:task:operate');
 
-INSERT IGNORE INTO `control_platform_role_permission` (`role_id`, `permission_id`)
+INSERT INTO `control_platform_role_permission` (`role_id`, `permission_id`)
 SELECT r.id, p.id FROM `control_platform_role` r JOIN `control_platform_permission` p
 WHERE r.role_code = 'MANAGER'
   AND p.permission_code IN ('platform:read', 'capability:invoke',
@@ -4558,9 +4328,9 @@ WHERE r.role_code = 'MANAGER'
                             'mcp-hub:read', 'mcp-hub:publication:manage', 'mcp-hub:credential:manage',
                             'mcp-hub:employee-connection:manage', 'mcp-hub:write-approval:manage',
                             'a2a-hub:read', 'a2a-hub:publication:manage', 'a2a-hub:remote-agent:manage',
-                            'a2a-hub:task:operate', 'a2a-hub:conformance:run');
+                            'a2a-hub:task:operate');
 
-INSERT IGNORE INTO `control_platform_auth_provider` (`provider_code`, `provider_name`, `provider_type`, `status`, `config_json`)
+INSERT INTO `control_platform_auth_provider` (`provider_code`, `provider_name`, `provider_type`, `status`, `config_json`)
 VALUES
 ('LOCAL', '本地开发登录', 'LOCAL', 'ACTIVE', '{}'),
 ('HEADER', '受信任网关请求头', 'HEADER', 'ACTIVE', '{}'),
@@ -4650,7 +4420,7 @@ CREATE TABLE IF NOT EXISTS `control_agent_skill_market_import` (
     KEY `idx_control_agent_skill_market_import_actor` (`imported_by_user_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='外部 Skill 导入来源、commit 与摘要证据';
 
-INSERT IGNORE INTO `control_agent_skill_market_source`
+INSERT INTO `control_agent_skill_market_source`
 (`source_key`, `display_name`, `source_type`, `base_url`, `repository_url`,
  `trust_level`, `status`, `supports_search`, `supports_import`, `official`,
  `description`, `display_order`)
@@ -4701,7 +4471,7 @@ CREATE TABLE IF NOT EXISTS `control_agent_skill_version` (
     `id`                        BIGINT       NOT NULL AUTO_INCREMENT,
     `skill_id`                  BIGINT       NOT NULL,
     `version`                   VARCHAR(64)  NOT NULL,
-    `display_name_snapshot`     VARCHAR(128) DEFAULT NULL COMMENT '版本审核和发布时的展示名称；旧版本可能未知',
+    `display_name_snapshot`     VARCHAR(128) DEFAULT NULL COMMENT '版本审核和发布时的展示名称',
     `status`                    VARCHAR(32)  NOT NULL DEFAULT 'REVIEW_PENDING' COMMENT 'REVIEW_PENDING / APPROVED / REJECTED / PUBLISHED / DEPRECATED / REVOKED',
     `source_type`               VARCHAR(24)  NOT NULL COMMENT 'UPLOAD / GIT / MARKET / BUILTIN',
     `source_ref`                VARCHAR(512) DEFAULT NULL COMMENT '非秘密来源标签、Git ref 或原始文件名',
@@ -4744,33 +4514,9 @@ CREATE TABLE IF NOT EXISTS `control_agent_skill_review` (
     KEY `idx_control_agent_skill_review_skill` (`skill_id`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='标准 Agent Skill 版本人工审核记录';
 
-CREATE TABLE IF NOT EXISTS `control_market_item` (
-    `id`                       BIGINT       NOT NULL AUTO_INCREMENT,
-    `asset_kind`               VARCHAR(24)  NOT NULL,
-    `asset_id`                 VARCHAR(128) NOT NULL,
-    `asset_key`                VARCHAR(256) DEFAULT NULL,
-    `project_id`               BIGINT       DEFAULT NULL,
-    `project_code`             VARCHAR(96)  DEFAULT NULL,
-    `name`                     VARCHAR(192) NOT NULL,
-    `description`              VARCHAR(1024) DEFAULT NULL,
-    `version`                  VARCHAR(64)  NOT NULL DEFAULT '1.0.0',
-    `status`                   VARCHAR(32)  NOT NULL DEFAULT 'PENDING_APPROVAL',
-    `visibility`               VARCHAR(24)  NOT NULL DEFAULT 'SHARED',
-    `dependency_manifest_json` JSON         DEFAULT NULL,
-    `snapshot_json`            JSON         DEFAULT NULL,
-    `submitted_by`             VARCHAR(128) DEFAULT NULL,
-    `approved_by`              VARCHAR(128) DEFAULT NULL,
-    `approved_at`              DATETIME     DEFAULT NULL,
-    `created_at`               DATETIME     DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`               DATETIME     DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    KEY `idx_market_status` (`asset_kind`, `status`),
-    KEY `idx_market_project` (`project_id`, `status`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Agent 市场资产';
-
 CREATE TABLE IF NOT EXISTS `runtime_interaction_session` (
     `id`                         VARCHAR(64)  NOT NULL COMMENT '运行时 interactionId',
-    `source_type`                VARCHAR(32)  NOT NULL DEFAULT 'WORKFLOW' COMMENT 'WORKFLOW / DEBUG / SUPERVISOR_POLICY / MANAGED_EXECUTOR',
+    `source_type`                VARCHAR(32)  NOT NULL DEFAULT 'WORKFLOW' COMMENT 'WORKFLOW / DEBUG / SUPERVISOR_POLICY / MANAGED_EXECUTOR / AGENT_INPUT',
     `agent_id`                   VARCHAR(64)  DEFAULT NULL COMMENT '关联 Runtime Agent；Supervisor 审批查询键',
     `run_id`                     VARCHAR(64)  DEFAULT NULL COMMENT '关联 runtime_run / 调试 runId',
     `trace_id`                   VARCHAR(64)  DEFAULT NULL COMMENT '关联 root traceId',
@@ -4784,8 +4530,8 @@ CREATE TABLE IF NOT EXISTS `runtime_interaction_session` (
     `idempotency_key`            VARCHAR(128) DEFAULT NULL COMMENT '当前恢复尝试的幂等键',
     `resume_deadline_at`         DATETIME     DEFAULT NULL COMMENT 'Workflow / Supervisor 本次恢复结果提交期限；超时结果未知，禁止自动重跑',
     `resume_checkpoint_json`     MEDIUMTEXT   DEFAULT NULL COMMENT '版本化内部断点 envelope；不得作为公共结果返回',
-    `checkpoint_schema_version`  SMALLINT     NOT NULL DEFAULT 0 COMMENT '0=历史 Map；1=WorkflowCheckpointV1',
-    `execution_engine_version`   VARCHAR(32)  NOT NULL DEFAULT 'LEGACY' COMMENT 'LEGACY / RUNTIME_KERNEL_V2',
+    `checkpoint_schema_version`  SMALLINT     NOT NULL COMMENT 'Workflow 检查点格式版本',
+    `execution_engine_version`   VARCHAR(32)  NOT NULL COMMENT '执行内核版本',
     `checkpoint_digest`          CHAR(64)     DEFAULT NULL COMMENT 'resume_checkpoint_json 原始 UTF-8 字节 SHA-256',
     `checkpoint_size_bytes`      INT          DEFAULT NULL COMMENT '断点 UTF-8 字节数；Runtime V1 上限 1 MiB',
     `ui_request_json`            MEDIUMTEXT   DEFAULT NULL COMMENT 'canonical uiRequest',
@@ -4825,7 +4571,7 @@ CREATE TABLE IF NOT EXISTS `runtime_executable_debug_session` (
     `run_id`                VARCHAR(128) DEFAULT NULL,
     `trace_id`              VARCHAR(128) DEFAULT NULL,
     `target_type`           VARCHAR(64)  NOT NULL DEFAULT 'AGENT_WORKING_COPY' COMMENT 'AGENT_WORKING_COPY / WORKFLOW_WORKING_COPY / WORKFLOW_VERSION 等',
-    `owner_tenant_id`       VARCHAR(96)  DEFAULT NULL COMMENT '已验证的平台会话租户；旧无归属记录禁止用户访问',
+    `owner_tenant_id`       VARCHAR(96)  DEFAULT NULL COMMENT '已验证的平台会话租户，无归属记录禁止用户访问',
     `owner_user_id`         VARCHAR(128) DEFAULT NULL COMMENT '已验证的平台用户 ID；创建后不变',
     `status`                VARCHAR(32)  NOT NULL DEFAULT 'RUNNING' COMMENT 'RUNNING / SUSPENDED / RESUMING / COMPLETED / FAILED / CANCELLED / EXPIRED',
     `revision`              INT          NOT NULL DEFAULT 0 COMMENT '乐观锁版本，Debug submit CAS',
@@ -4852,32 +4598,9 @@ CREATE TABLE IF NOT EXISTS `runtime_executable_debug_session` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Executable debug sessions for Studio and runtime workbench';
 
 -- ============================================================================
--- 八、初始化示例数据（可选；同名再跑不会插入重复行）
--- ============================================================================
-
-
--- ============================================================================
--- 项目来源绑定与 AI Coding 接入状态（V2）
--- ============================================================================
-
--- AI Coding onboarding access key for external coding tools.
--- CapabilityScanProjectCatalogService generates and enables this key for newly
--- created projects. Keep the SQL default disabled so direct inserts without a
--- key do not accidentally expose a keyless AI Coding surface.
-CALL add_col_if_absent('capability_scan_project', 'ai_coding_access_key', 'VARCHAR(160) DEFAULT NULL COMMENT ''AI Coding access key''');
-CALL add_col_if_absent('capability_scan_project', 'ai_coding_access_enabled', 'TINYINT NOT NULL DEFAULT 0 COMMENT ''1=AI Coding manifest access enabled''');
-
-
-
-
-
-
-
-
--- ============================================================================
--- 十、API 市场（外部 API 目录与项目接入）
+-- 十、API 市场（外部 API 目录、版本和验证记录）
 -- Owning service: reachai-capability-service
--- 安全边界：目录与项目接入不保存 API Key、Token 或 OAuth 凭据。
+-- 安全边界：目录不保存 API Key、Token 或 OAuth 凭据。
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS `capability_external_api_source` (
@@ -5009,66 +4732,13 @@ CREATE TABLE IF NOT EXISTS `capability_external_api_verification` (
     KEY `idx_external_api_verification_status` (`status`, `checked_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='外部 API 质量验证证据摘要';
 
-CREATE TABLE IF NOT EXISTS `capability_external_api_sync_run` (
-    `id`                 BIGINT       NOT NULL AUTO_INCREMENT,
-    `source_id`          BIGINT       NOT NULL,
-    `source_revision`    VARCHAR(256) DEFAULT NULL,
-    `status`             VARCHAR(24)  NOT NULL,
-    `discovered_count`   INT          NOT NULL DEFAULT 0,
-    `changed_count`      INT          NOT NULL DEFAULT 0,
-    `published_count`    INT          NOT NULL DEFAULT 0,
-    `failed_count`       INT          NOT NULL DEFAULT 0,
-    `error_summary`      VARCHAR(1000) DEFAULT NULL,
-    `started_at`         DATETIME     NOT NULL,
-    `finished_at`        DATETIME     DEFAULT NULL,
-    `created_at`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    KEY `idx_external_api_sync_source` (`source_id`, `started_at`),
-    KEY `idx_external_api_sync_status` (`status`, `started_at`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='外部 API 来源同步批次；同步结果需审核后发布';
-
-CREATE TABLE IF NOT EXISTS `capability_project_external_api` (
-    `id`            BIGINT       NOT NULL AUTO_INCREMENT,
-    `project_id`    BIGINT       NOT NULL,
-    `project_code`  VARCHAR(96)  NOT NULL,
-    `entry_id`      BIGINT       NOT NULL,
-    `version_id`    BIGINT       NOT NULL,
-    `environment`   VARCHAR(32)  NOT NULL DEFAULT 'DEVELOPMENT',
-    `status`        VARCHAR(24)  NOT NULL DEFAULT 'CONFIGURING',
-    `selection_revision` BIGINT NOT NULL DEFAULT 1 COMMENT '显式来源选择/恢复修订；同选择幂等不递增，不是验证 proof',
-    `note`          VARCHAR(512) DEFAULT NULL,
-    `created_at`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_project_external_api` (`project_id`, `entry_id`, `environment`),
-    KEY `idx_project_external_api_project` (`project_id`, `status`),
-    KEY `idx_project_external_api_entry` (`entry_id`, `status`),
-    KEY `idx_project_external_api_version` (`version_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目对外部 API 的接入意图；不保存任何调用凭据';
-
-CREATE TABLE IF NOT EXISTS `capability_project_external_api_operation` (
-    `id`             BIGINT   NOT NULL AUTO_INCREMENT,
-    `integration_id` BIGINT   NOT NULL,
-    `operation_id`   BIGINT   NOT NULL,
-    `api_asset_id`   BIGINT   DEFAULT NULL COMMENT '服务端派生的项目 HTTP API owner；旧接入需显式重选，不自动接纳',
-    `created_at`     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_project_external_api_operation` (`integration_id`, `operation_id`),
-    KEY `idx_project_external_api_operation_ref` (`operation_id`),
-    KEY `idx_project_external_api_operation_asset` (`api_asset_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目接入选中的外部 API Operation';
-
 -- API 市场首批目录种子：只保存公开元数据和只读验证摘要，启动、建库均不依赖外网。
 INSERT INTO `capability_external_api_source`
 (`source_key`, `name`, `source_type`, `source_url`, `homepage_url`, `description`, `sync_strategy`, `trust_level`, `status`, `last_synced_at`)
 VALUES
 ('public-apis', 'public-apis 社区目录', 'CURATED_DIRECTORY', 'https://github.com/public-apis/public-apis', 'https://github.com/public-apis/public-apis', '人工维护的公开 API 发现清单，适合提供分类、认证和文档入口，运行前仍需官方证据。', 'CURATED_IMPORT', 'COMMUNITY', 'ACTIVE', '2026-08-23 21:20:00'),
 ('apis-guru', 'APIs.guru OpenAPI Directory', 'OPENAPI_DIRECTORY', 'https://github.com/APIs-guru/openapi-directory', 'https://apis.guru/browse-apis/', '机器可读 OpenAPI 目录；来源定义仍受对应 API 提供方条款约束。', 'OPENAPI_IMPORT', 'CURATED', 'ACTIVE', '2026-08-23 21:20:00'),
-('official-docs', '供应商官方文档', 'OFFICIAL', NULL, NULL, '由平台维护者依据供应商官方文档建立并审核的条目。', 'MANUAL_REVIEW', 'OFFICIAL', 'ACTIVE', '2026-08-23 21:20:00')
-ON DUPLICATE KEY UPDATE
-`name` = VALUES(`name`), `source_type` = VALUES(`source_type`), `source_url` = VALUES(`source_url`),
-`homepage_url` = VALUES(`homepage_url`), `description` = VALUES(`description`),
-`sync_strategy` = VALUES(`sync_strategy`), `trust_level` = VALUES(`trust_level`), `status` = VALUES(`status`);
+('official-docs', '供应商官方文档', 'OFFICIAL', NULL, NULL, '由平台维护者依据供应商官方文档建立并审核的条目。', 'MANUAL_REVIEW', 'OFFICIAL', 'ACTIVE', '2026-08-23 21:20:00');
 
 INSERT INTO `capability_external_api_provider`
 (`provider_key`, `name`, `homepage_url`, `verified`, `status`)
@@ -5078,68 +4748,42 @@ VALUES
 ('github', 'GitHub', 'https://github.com/', 1, 'ACTIVE'),
 ('open-library', 'Open Library', 'https://openlibrary.org/', 1, 'ACTIVE'),
 ('nager-date', 'Nager.Date', 'https://date.nager.at/', 1, 'ACTIVE'),
-('nasa', 'NASA', 'https://api.nasa.gov/', 1, 'ACTIVE')
-ON DUPLICATE KEY UPDATE
-`name` = VALUES(`name`), `homepage_url` = VALUES(`homepage_url`),
-`verified` = VALUES(`verified`), `status` = VALUES(`status`);
+('nasa', 'NASA', 'https://api.nasa.gov/', 1, 'ACTIVE');
 
 INSERT INTO `capability_external_api_entry`
 (`entry_key`, `provider_id`, `source_id`, `title`, `summary`, `description`, `category_code`, `tags_json`, `auth_type`, `pricing_type`, `https_supported`, `cors_policy`, `docs_url`, `terms_url`, `source_entry_key`, `source_category`, `publication_status`, `verification_status`, `spec_status`, `featured`, `popularity_score`, `last_verified_at`)
 VALUES
-('open-meteo', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='open-meteo'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'Open-Meteo', '按经纬度查询全球实时天气与预报，无需 API Key。', '适合天气助手、出行规划、现场作业提醒等只读场景。调用前需确认业务所在地区和供应商使用条款。', 'WEATHER', '["天气","预报","地理"]', 'NONE', 'FREE', 1, 'YES', 'https://open-meteo.com/en/docs', 'https://open-meteo.com/en/terms', 'Open-Meteo', 'Weather', 'PUBLISHED', 'VERIFIED', 'NONE', 1, 98, '2026-08-23 21:20:00'),
+('open-meteo', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='open-meteo'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'Open-Meteo', '按经纬度查询海拔和时区等位置元数据。', '仅使用官方预报接口的经纬度参数。挂载前须核验当前版本和主机的连通性。', 'WEATHER', '["经纬度","时区","地理"]', 'NONE', 'FREE', 1, 'YES', 'https://open-meteo.com/en/docs', 'https://open-meteo.com/en/terms', 'Open-Meteo', 'Weather', 'PUBLISHED', 'UNVERIFIED', 'VALID', 1, 98, NULL),
 ('rest-countries', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='rest-countries'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'REST Countries', '按名称查询国家、地区代码、首都和基础地理信息。', '适合地址标准化、国际化辅助和公共数据查询。', 'GEO', '["国家","地理","公共数据"]', 'NONE', 'FREE', 1, 'YES', 'https://restcountries.com/', NULL, 'REST Countries', 'Geocoding', 'PUBLISHED', 'VERIFIED', 'NONE', 1, 91, '2026-08-23 21:20:00'),
 ('github-rest', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='github'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='official-docs'), 'GitHub REST API', '查询仓库元数据、Issue、Release 等开发协作信息。', '首期收录仓库详情只读 Operation。匿名调用有较低限流，生产使用建议配置 Bearer Token。', 'DEVELOPER', '["GitHub","代码仓库","研发效能"]', 'BEARER', 'FREE_TIER', 1, 'YES', 'https://docs.github.com/en/rest', 'https://docs.github.com/en/site-policy/github-terms/github-terms-of-service', 'repos/get', 'Development', 'PUBLISHED', 'VERIFIED', 'VALID', 1, 97, '2026-08-23 21:20:00'),
 ('open-library-search', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='open-library'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'Open Library Search', '检索书籍、作者与出版信息。', '适合阅读推荐和公共书目查询。当前环境 TLS 连通性尚未完成验证。', 'DATA', '["图书","检索","公共数据"]', 'NONE', 'FREE', 1, 'YES', 'https://openlibrary.org/dev/docs/api/search', 'https://archive.org/about/terms.php', 'Open Library', 'Books', 'PUBLISHED', 'UNVERIFIED', 'NONE', 0, 76, NULL),
 ('nager-date', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='nager-date'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='apis-guru'), 'Nager.Date', '按国家和年份查询公共节假日。', '适合排班、工期计算和日历提醒。不同国家覆盖范围以官方文档为准。', 'DATA', '["节假日","日历","排班"]', 'NONE', 'FREE', 1, 'YES', 'https://date.nager.at/Api', 'https://date.nager.at/Legal/TermsOfService', 'date.nager.at', 'Calendar', 'PUBLISHED', 'VERIFIED', 'VALID', 1, 88, '2026-08-23 21:20:00'),
-('nasa-apod', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='nasa'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'NASA Astronomy Picture of the Day', '查询 NASA 每日天文图片及说明。', '需要 API Key；市场不会保存示例 Key，接入后应在 Runtime 凭据中配置。', 'SCIENCE', '["NASA","天文","图片"]', 'API_KEY_QUERY', 'FREE_TIER', 1, 'YES', 'https://api.nasa.gov/', 'https://www.nasa.gov/nasa-web-privacy-policy-and-important-notices/', 'NASA APOD', 'Science & Math', 'PUBLISHED', 'UNVERIFIED', 'NONE', 0, 82, NULL)
-ON DUPLICATE KEY UPDATE
-`provider_id` = VALUES(`provider_id`), `source_id` = VALUES(`source_id`), `title` = VALUES(`title`),
-`summary` = VALUES(`summary`), `description` = VALUES(`description`), `category_code` = VALUES(`category_code`),
-`tags_json` = VALUES(`tags_json`), `auth_type` = VALUES(`auth_type`), `pricing_type` = VALUES(`pricing_type`),
-`https_supported` = VALUES(`https_supported`), `cors_policy` = VALUES(`cors_policy`), `docs_url` = VALUES(`docs_url`),
-`terms_url` = VALUES(`terms_url`), `source_entry_key` = VALUES(`source_entry_key`),
-`source_category` = VALUES(`source_category`), `publication_status` = VALUES(`publication_status`),
-`verification_status` = VALUES(`verification_status`), `spec_status` = VALUES(`spec_status`),
-`featured` = VALUES(`featured`), `popularity_score` = VALUES(`popularity_score`),
-`last_verified_at` = VALUES(`last_verified_at`);
+('nasa-apod', (SELECT `id` FROM `capability_external_api_provider` WHERE `provider_key`='nasa'), (SELECT `id` FROM `capability_external_api_source` WHERE `source_key`='public-apis'), 'NASA Astronomy Picture of the Day', '查询 NASA 每日天文图片及说明。', '需要 API Key；市场不会保存示例 Key，接入后应在 Runtime 凭据中配置。', 'SCIENCE', '["NASA","天文","图片"]', 'API_KEY_QUERY', 'FREE_TIER', 1, 'YES', 'https://api.nasa.gov/', 'https://www.nasa.gov/nasa-web-privacy-policy-and-important-notices/', 'NASA APOD', 'Science & Math', 'PUBLISHED', 'UNVERIFIED', 'NONE', 0, 82, NULL);
 
 INSERT INTO `capability_external_api_version`
 (`entry_id`, `version_key`, `base_url`, `openapi_url`, `spec_hash`, `raw_metadata_json`, `publication_status`, `published_at`)
 VALUES
-((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='open-meteo'), 'v1', 'https://api.open-meteo.com', NULL, NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"manual-review"}', 'PUBLISHED', '2026-08-23 21:20:00'),
 ((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='rest-countries'), 'v3.1', 'https://restcountries.com', NULL, NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"manual-review"}', 'PUBLISHED', '2026-08-23 21:20:00'),
 ((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='github-rest'), '2022-11-28', 'https://api.github.com', 'https://github.com/github/rest-api-description', NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"official-docs"}', 'PUBLISHED', '2026-08-23 21:20:00'),
 ((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='open-library-search'), 'v1', 'https://openlibrary.org', NULL, NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"manual-review"}', 'PUBLISHED', '2026-08-23 21:20:00'),
 ((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='nager-date'), 'v3', 'https://date.nager.at', 'https://date.nager.at/swagger/v3/swagger.json', NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"apis-guru-plus-official"}', 'PUBLISHED', '2026-08-23 21:20:00'),
-((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='nasa-apod'), 'v1', 'https://api.nasa.gov', NULL, NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"manual-review"}', 'PUBLISHED', '2026-08-23 21:20:00')
-ON DUPLICATE KEY UPDATE
-`base_url` = VALUES(`base_url`), `openapi_url` = VALUES(`openapi_url`), `spec_hash` = VALUES(`spec_hash`),
-`raw_metadata_json` = VALUES(`raw_metadata_json`), `publication_status` = VALUES(`publication_status`),
-`published_at` = VALUES(`published_at`);
+((SELECT `id` FROM `capability_external_api_entry` WHERE `entry_key`='nasa-apod'), 'v1', 'https://api.nasa.gov', NULL, NULL, '{"catalogSeed":"2026-08-23","sourceRevision":"manual-review"}', 'PUBLISHED', '2026-08-23 21:20:00');
 
 INSERT INTO `capability_external_api_operation`
 (`version_id`, `operation_key`, `operation_id`, `title`, `description`, `http_method`, `path`, `side_effect`, `auth_required`, `request_schema_json`, `response_schema_json`, `example_params_json`, `status`)
 VALUES
-((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='open-meteo' AND v.`version_key`='v1'), 'forecast', 'getForecast', '查询天气预报', '按经纬度查询当前天气和预报。', 'GET', '/v1/forecast', 'READ_ONLY', 0, '{"type":"object","properties":{"latitude":{"type":"number","location":"query","description":"纬度"},"longitude":{"type":"number","location":"query","description":"经度"},"current":{"type":"string","location":"query","description":"当前天气字段"}},"required":["latitude","longitude"]}', '{"type":"object"}', '{"latitude":39.9042,"longitude":116.4074,"current":"temperature_2m"}', 'ACTIVE'),
 ((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='rest-countries' AND v.`version_key`='v3.1'), 'country-by-name', 'getCountryByName', '按名称查询国家', '返回匹配国家的名称、代码和首都。', 'GET', '/v3.1/name/{name}', 'READ_ONLY', 0, '{"type":"object","properties":{"name":{"type":"string","location":"path","description":"国家英文名称"},"fields":{"type":"string","location":"query","description":"返回字段列表"}},"required":["name"]}', '{"type":"array"}', '{"name":"china","fields":"name,cca2,capital"}', 'ACTIVE'),
 ((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='github-rest' AND v.`version_key`='2022-11-28'), 'get-repository', 'repos/get', '查询 GitHub 仓库', '返回仓库描述、Star、语言和更新时间等元数据。', 'GET', '/repos/{owner}/{repo}', 'READ_ONLY', 1, '{"type":"object","properties":{"owner":{"type":"string","location":"path","description":"仓库所有者"},"repo":{"type":"string","location":"path","description":"仓库名称"}},"required":["owner","repo"]}', '{"type":"object"}', '{"owner":"public-apis","repo":"public-apis"}', 'ACTIVE'),
 ((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='open-library-search' AND v.`version_key`='v1'), 'search-books', 'searchBooks', '检索图书', '按关键词检索图书和作者。', 'GET', '/search.json', 'READ_ONLY', 0, '{"type":"object","properties":{"q":{"type":"string","location":"query","description":"检索关键词"},"limit":{"type":"integer","location":"query","description":"返回数量"}},"required":["q"]}', '{"type":"object"}', '{"q":"agent","limit":5}', 'ACTIVE'),
 ((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='nager-date' AND v.`version_key`='v3'), 'public-holidays', 'PublicHolidays', '查询公共节假日', '按年份和 ISO 国家码返回公共节假日。', 'GET', '/api/v3/PublicHolidays/{year}/{countryCode}', 'READ_ONLY', 0, '{"type":"object","properties":{"year":{"type":"integer","location":"path","description":"年份"},"countryCode":{"type":"string","location":"path","description":"ISO 3166-1 alpha-2 国家码"}},"required":["year","countryCode"]}', '{"type":"array"}', '{"year":2026,"countryCode":"US"}', 'ACTIVE'),
-((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='nasa-apod' AND v.`version_key`='v1'), 'astronomy-picture', 'apod', '查询每日天文图片', '返回指定日期的天文图片和说明；API Key 由 Runtime 凭据注入。', 'GET', '/planetary/apod', 'READ_ONLY', 1, '{"type":"object","properties":{"date":{"type":"string","location":"query","description":"YYYY-MM-DD，可选"}}}', '{"type":"object"}', '{"date":"2026-08-23"}', 'ACTIVE')
-ON DUPLICATE KEY UPDATE
-`operation_id` = VALUES(`operation_id`), `title` = VALUES(`title`), `description` = VALUES(`description`),
-`http_method` = VALUES(`http_method`), `path` = VALUES(`path`), `side_effect` = VALUES(`side_effect`),
-`auth_required` = VALUES(`auth_required`), `request_schema_json` = VALUES(`request_schema_json`),
-`response_schema_json` = VALUES(`response_schema_json`), `example_params_json` = VALUES(`example_params_json`),
-`status` = VALUES(`status`);
+((SELECT v.`id` FROM `capability_external_api_version` v JOIN `capability_external_api_entry` e ON e.`id`=v.`entry_id` WHERE e.`entry_key`='nasa-apod' AND v.`version_key`='v1'), 'astronomy-picture', 'apod', '查询每日天文图片', '返回指定日期的天文图片和说明；API Key 由 Runtime 凭据注入。', 'GET', '/planetary/apod', 'READ_ONLY', 1, '{"type":"object","properties":{"date":{"type":"string","location":"query","description":"YYYY-MM-DD，可选"}}}', '{"type":"object"}', '{"date":"2026-08-23"}', 'ACTIVE');
 
 -- 2026-08-23 的只读最小连通性证据；不保存响应正文。
 INSERT INTO `capability_external_api_verification`
 (`entry_id`, `version_id`, `verification_type`, `status`, `http_status`, `latency_ms`, `checked_url`, `evidence_summary`, `checked_at`)
 SELECT e.`id`, v.`id`, 'CONNECTIVITY', 'VERIFIED', 200, evidence.`latency_ms`, evidence.`checked_url`, '只读最小请求返回 HTTP 200；未保存响应正文。', '2026-08-23 21:20:00'
 FROM (
-    SELECT 'open-meteo' AS `entry_key`, 'v1' AS `version_key`, 3573 AS `latency_ms`, 'https://api.open-meteo.com/v1/forecast' AS `checked_url`
-    UNION ALL SELECT 'rest-countries', 'v3.1', 3861, 'https://restcountries.com/v3.1/name/china'
+    SELECT 'rest-countries' AS `entry_key`, 'v3.1' AS `version_key`, 3861 AS `latency_ms`, 'https://restcountries.com/v3.1/name/china' AS `checked_url`
     UNION ALL SELECT 'github-rest', '2022-11-28', 1270, 'https://api.github.com/repos/public-apis/public-apis'
     UNION ALL SELECT 'nager-date', 'v3', 1849, 'https://date.nager.at/api/v3/PublicHolidays/2026/US'
 ) evidence
@@ -5331,7 +4975,7 @@ CREATE TABLE IF NOT EXISTS `runtime_automation_execution_slot` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='跨 Runtime 副本的 Automation 并发槽租约';
 
 -- db-scheduler 16.11.0 官方单表模型，表名改为 Runtime owner 前缀。
--- MySQL 5.7 使用 fetch 轮询；MySQL 8 也保持相同策略。所有时间按 UTC 传输。
+-- 使用 fetch 轮询。所有时间按 UTC 传输。
 CREATE TABLE IF NOT EXISTS `runtime_scheduler_task` (
     `task_name`            VARCHAR(100) NOT NULL,
     `task_instance`        VARCHAR(100) NOT NULL,
@@ -5465,8 +5109,11 @@ CREATE TABLE IF NOT EXISTS `control_project_retrofit_record` (
   KEY `idx_cprr_project_code_updated` (`project_code`, `archived`, `updated_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='项目 AI 改造记录（方案档案与涉及能力声明快照）';
 
-CALL add_col_if_absent('control_page_action', 'submit_policy',
-  'VARCHAR(32) DEFAULT NULL COMMENT ''页面提交类动作确认方式: PAGE_CONFIRM / AUTO / DRAFT_APPROVAL'' AFTER `confirm_required`');
+CREATE TABLE IF NOT EXISTS control_project_module_epoch (
+    project_id BIGINT NOT NULL,
+    archive_epoch BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `control_project_onboarding_checkpoint` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
@@ -5536,10 +5183,127 @@ CREATE TABLE IF NOT EXISTS `runtime_execution_feedback` (
   KEY `idx_ref_proj_key` (`project_code`, `feedback_key`, `created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 执行级反馈与 CI 评测打分记录表';
 
+-- 独立资源只保存治理关系，资源定义和版本由各自服务维护。稳定 ID 退役后不可复用。
+CREATE TABLE IF NOT EXISTS control_embed_app_grant (
+    id VARCHAR(32) NOT NULL,
+    project_id BIGINT NOT NULL,
+    project_code VARCHAR(128) NOT NULL,
+    agent_id VARCHAR(64) NOT NULL,
+    version_id BIGINT NOT NULL,
+    channel VARCHAR(16) NOT NULL,
+    origin VARCHAR(320) NOT NULL,
+    audience_json TEXT NOT NULL,
+    systems_json TEXT NOT NULL COMMENT '入口授权对象，read 和 write 数组分别列出允许查询和办理的项目编码',
+    status VARCHAR(16) NOT NULL,
+    proposed_by BIGINT NOT NULL,
+    approved_by BIGINT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    INDEX idx_embed_app_host (project_code, status, channel),
+    INDEX idx_embed_app_agent (agent_id, status, version_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='独立助手的宿主与员工入口双向授权';
+
+CREATE TABLE IF NOT EXISTS control_business_write_plan (
+    id VARCHAR(32) NOT NULL,
+    user_id BIGINT NOT NULL,
+    request_id VARCHAR(64) NOT NULL,
+    request_digest CHAR(64) NOT NULL,
+    state VARCHAR(20) NOT NULL,
+    revision BIGINT NOT NULL,
+    updated_ms BIGINT NOT NULL,
+    key_id VARCHAR(96) NOT NULL,
+    nonce VARCHAR(32) NOT NULL,
+    ciphertext LONGTEXT NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_write_plan_request (user_id, request_id),
+    INDEX idx_write_plan_user (user_id, updated_ms)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='员工跨系统写入确认、逐项审批及加密回执';
+
+CREATE TABLE IF NOT EXISTS control_business_write_target (
+    plan_id VARCHAR(32) NOT NULL,
+    step_no INT NOT NULL,
+    project_code VARCHAR(96) NOT NULL,
+    pending_key CHAR(64) NULL,
+    PRIMARY KEY (plan_id, step_no),
+    UNIQUE KEY uk_write_target_pending (pending_key),
+    INDEX idx_write_target_project (project_code, plan_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='审批范围索引及同一员工在途操作去重';
+
+CREATE TABLE IF NOT EXISTS capability_retired_project (
+    project_id BIGINT NOT NULL,
+    project_code VARCHAR(96) NOT NULL,
+    retired_by BIGINT NOT NULL,
+    retired_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (project_id),
+    UNIQUE KEY uk_retired_project_code (project_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='已移除业务系统的永久编码保留及操作凭证';
+
+CREATE TABLE IF NOT EXISTS control_internal_tool_release (
+    project_code VARCHAR(96) COLLATE utf8mb4_bin NOT NULL,
+    project_id BIGINT NOT NULL,
+    revision INT NOT NULL,
+    enabled TINYINT NOT NULL,
+    operations_json LONGTEXT NOT NULL,
+    updated_by BIGINT NOT NULL,
+    updated_at DATETIME NOT NULL,
+    PRIMARY KEY (project_code),
+    UNIQUE KEY uk_internal_tool_project (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='独立于员工和第三方 MCP 的内部应用操作发布';
+
+CREATE TABLE IF NOT EXISTS `runtime_market_connection` (
+    `id` BIGINT NOT NULL AUTO_INCREMENT,
+    `name` VARCHAR(128) NOT NULL,
+    `environment` VARCHAR(32) NOT NULL,
+    `purpose` VARCHAR(255) NOT NULL,
+    `cost` VARCHAR(128) NOT NULL,
+    `operation_id` BIGINT NOT NULL,
+    `version_id` BIGINT NOT NULL,
+    `entry_id` BIGINT NOT NULL,
+    `source_revision` CHAR(64) NOT NULL COMMENT '已核验目录操作的修订摘要',
+    `origin` VARCHAR(512) NOT NULL,
+    `title` VARCHAR(255) NOT NULL,
+    `parameters_json` TEXT NOT NULL COMMENT '市场参数数组，或含 parameters 与 fixedAgentParams 的 Agent 预设快照',
+    `grants_json` TEXT NOT NULL COMMENT '授权对象 AGENT、WORKFLOW、PROJECT 或 ALL_AGENTS',
+    `enabled` TINYINT(1) NOT NULL DEFAULT 0,
+    `revision` BIGINT NOT NULL COMMENT '每次编辑递增',
+    `connection_revision` BIGINT NOT NULL COMMENT '目标或批准范围变化时使已选版本失效，单独撤销应用不影响其他应用',
+    `saved_by` VARCHAR(128) NOT NULL,
+    `created_at` DATETIME NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_market_connection_operation` (`operation_id`, `enabled`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Runtime 独占独立市场操作连接与应用授权';
+
+CREATE TABLE IF NOT EXISTS control_resource_owner (
+    resource_kind VARCHAR(16) COLLATE utf8mb4_bin NOT NULL,
+    resource_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    owner_user_id BIGINT NOT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
+    created_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    retired_at DATETIME(6) DEFAULT NULL,
+    PRIMARY KEY (resource_kind,resource_id),
+    KEY idx_resource_owner (owner_user_id,resource_kind,retired_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='独立资源负责人和授权修订号';
+
+CREATE TABLE IF NOT EXISTS control_resource_grant (
+    resource_kind VARCHAR(16) COLLATE utf8mb4_bin NOT NULL,
+    resource_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    subject_type VARCHAR(16) COLLATE utf8mb4_bin NOT NULL COMMENT 'USER / TEAM / AGENT / WORKFLOW',
+    subject_id VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+    action_code VARCHAR(24) COLLATE utf8mb4_bin NOT NULL COMMENT '协作与 USE 分开，工作流向外部知识源发送问题另需 EXTERNAL_QUERY',
+    expires_at_ms BIGINT DEFAULT NULL COMMENT 'UTC 毫秒，NULL 表示无固定到期时间',
+    granted_by BIGINT NOT NULL,
+    granted_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (resource_kind,resource_id,subject_type,subject_id,action_code),
+    KEY idx_resource_grantee (subject_type,subject_id,resource_kind,action_code,expires_at_ms)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='独立资源按主体和动作的明确授权';
+
 CREATE TABLE IF NOT EXISTS `control_prompt_template` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
-  `project_id` BIGINT NOT NULL COMMENT '所属项目 ID',
-  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `project_id` BIGINT DEFAULT NULL COMMENT '所属项目 ID',
+  `project_code` VARCHAR(96) DEFAULT NULL COMMENT '所属项目编码',
+  `resource_mode` VARCHAR(16) NOT NULL DEFAULT 'PROJECT',
   `prompt_key` VARCHAR(96) NOT NULL COMMENT '项目内唯一提示词标识',
   `name` VARCHAR(128) NOT NULL COMMENT '提示词展示名称',
   `description` VARCHAR(512) DEFAULT NULL COMMENT '用途说明',
@@ -5558,7 +5322,7 @@ CREATE TABLE IF NOT EXISTS `control_prompt_template` (
 CREATE TABLE IF NOT EXISTS `control_prompt_version` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
   `template_id` BIGINT NOT NULL COMMENT '关联提示词模板 ID',
-  `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
+  `project_code` VARCHAR(96) DEFAULT NULL COMMENT '所属项目编码',
   `prompt_key` VARCHAR(96) NOT NULL COMMENT '提示词标识',
   `version_number` INT NOT NULL COMMENT '不可变递增版本号',
   `system_template` MEDIUMTEXT DEFAULT NULL COMMENT 'System 提示词模板',
@@ -5579,7 +5343,7 @@ CREATE TABLE IF NOT EXISTS `control_prompt_version` (
 
 CREATE TABLE IF NOT EXISTS `control_project_entity_store` (
   `id` BIGINT NOT NULL AUTO_INCREMENT,
-  `project_id` BIGINT DEFAULT NULL COMMENT '所属项目 ID（可选）',
+  `project_id` BIGINT NOT NULL COMMENT '已验证的所属项目 ID',
   `project_code` VARCHAR(96) NOT NULL COMMENT '所属项目编码',
   `namespace_path` VARCHAR(255) NOT NULL COMMENT '规范化命名空间路径（以 / 分隔，最多 6 级，如 customer/cust_1024）',
   `item_key` VARCHAR(128) NOT NULL COMMENT '命名空间内实体键',
@@ -5598,23 +5362,15 @@ CREATE TABLE IF NOT EXISTS `control_project_entity_store` (
   KEY `idx_cpes_expires` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control 项目隔离的通用业务实体存储表（ReachStore）';
 
--- ============================================================================
--- 清理：删除为本次脚本创建的临时存储过程
--- ============================================================================
-DROP PROCEDURE IF EXISTS add_col_if_absent;
-DROP PROCEDURE IF EXISTS add_idx_if_absent;
-DROP PROCEDURE IF EXISTS add_unique_idx_if_absent;
-
 -- BEGIN seed: open-meteo-official-version
 -- 2026-10-09 Open-Meteo immutable official scalar-query version
--- Capability owner only. Add one immutable official profile; retain v1 and every existing binding/provider/credential.
 -- Source: https://raw.githubusercontent.com/open-meteo/open-meteo/930063f12047363861f775c685c16a98b52dbfe4/openapi/forecast.yml
 -- Raw official bytes SHA256: 512e29bca2afb06a088cc27fae5c6793a05e272c6404a67e3632cecb87f8516f
 -- Normalized curated OpenAPI snapshot SHA256: 570d8f8258ee4b9d187cb9d2f3416ef098f75c2320c1406f0eee1600781f51fc
--- No schema changes, no outbound HTTP, no historical success proof or implicit project selection.
+-- Directory example only. A connection requires evidence for this version and host.
 INSERT INTO capability_external_api_version
   (entry_id, version_key, base_url, openapi_url, spec_hash, raw_metadata_json, publication_status, published_at)
-SELECT e.id, 'official-930063f12047-scalar-query-20261009', 'https://api.open-meteo.com', 'https://raw.githubusercontent.com/open-meteo/open-meteo/930063f12047363861f775c685c16a98b52dbfe4/openapi/forecast.yml', '570d8f8258ee4b9d187cb9d2f3416ef098f75c2320c1406f0eee1600781f51fc', '{"sourceType":"OFFICIAL_OPENAPI_CURATED_PROFILE","sourceUrl":"https://raw.githubusercontent.com/open-meteo/open-meteo/930063f12047363861f775c685c16a98b52dbfe4/openapi/forecast.yml","sourceRevision":"930063f12047363861f775c685c16a98b52dbfe4","officialSpecByteSHA256":"512e29bca2afb06a088cc27fae5c6793a05e272c6404a67e3632cecb87f8516f","sourceSnapshotPath":"docs/integrations/api-market/open-meteo-forecast-scalar-20261009.json","specHash":"570d8f8258ee4b9d187cb9d2f3416ef098f75c2320c1406f0eee1600781f51fc","profile":"SCALAR_COORDINATES_ONLY","requestParameterSubset":["latitude","longitude"],"responseProjection":"Documented root metadata; additional properties allowed","oldVersionRetained":"v1","oldBindingsChanged":false}', 'PUBLISHED', '2026-10-09 12:04:03'
+SELECT e.id, 'official-930063f12047-scalar-query-20261009', 'https://api.open-meteo.com', 'https://raw.githubusercontent.com/open-meteo/open-meteo/930063f12047363861f775c685c16a98b52dbfe4/openapi/forecast.yml', '570d8f8258ee4b9d187cb9d2f3416ef098f75c2320c1406f0eee1600781f51fc', '{"sourceType":"OFFICIAL_OPENAPI_CURATED_PROFILE","sourceUrl":"https://raw.githubusercontent.com/open-meteo/open-meteo/930063f12047363861f775c685c16a98b52dbfe4/openapi/forecast.yml","sourceRevision":"930063f12047363861f775c685c16a98b52dbfe4","officialSpecByteSHA256":"512e29bca2afb06a088cc27fae5c6793a05e272c6404a67e3632cecb87f8516f","sourceSnapshotPath":"docs/integrations/api-market/open-meteo-forecast-scalar-20261009.json","specHash":"570d8f8258ee4b9d187cb9d2f3416ef098f75c2320c1406f0eee1600781f51fc","profile":"SCALAR_COORDINATES_ONLY","requestParameterSubset":["latitude","longitude"],"responseProjection":"Documented root metadata; additional properties allowed"}', 'PUBLISHED', '2026-10-09 12:04:03'
 FROM capability_external_api_entry e
 WHERE e.entry_key='open-meteo' AND e.auth_type='NONE' AND e.publication_status='PUBLISHED'
   AND NOT EXISTS (SELECT 1 FROM capability_external_api_version v WHERE v.entry_id=e.id AND v.version_key='official-930063f12047-scalar-query-20261009');
@@ -5635,7 +5391,7 @@ CREATE TABLE IF NOT EXISTS model_invocation (
     id VARCHAR(36) NOT NULL PRIMARY KEY,
     request_id VARCHAR(64) NOT NULL,
     instance_id VARCHAR(64) NOT NULL,
-    project_code VARCHAR(96),
+    project_code VARCHAR(96) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
     model_alias VARCHAR(64),
     call_source VARCHAR(32) NOT NULL,
     operation_name VARCHAR(32) NOT NULL,
@@ -5653,7 +5409,7 @@ CREATE INDEX idx_model_call_instance ON model_invocation (instance_id, started_m
 CREATE INDEX idx_model_call_project ON model_invocation (project_code, started_ms);
 CREATE INDEX idx_model_call_request ON model_invocation (request_id);
 CREATE TABLE IF NOT EXISTS model_project_limit (
-    project_code VARCHAR(96) NOT NULL PRIMARY KEY,
+    project_code VARCHAR(96) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
     per_minute INT NOT NULL,
     tokens_per_minute BIGINT NOT NULL,
     concurrent_calls INT NOT NULL,
@@ -5664,9 +5420,109 @@ CREATE TABLE IF NOT EXISTS model_project_limit (
     updated_ms BIGINT NOT NULL
 );
 
--- Written only after the complete schema and all seeds.
+CREATE TABLE IF NOT EXISTS capability_project_semantics (
+    project_id BIGINT NOT NULL PRIMARY KEY,
+    project_code VARCHAR(96) NOT NULL,
+    domains_json LONGTEXT NOT NULL,
+    glossary_json LONGTEXT NOT NULL,
+    disputes_json LONGTEXT NOT NULL,
+    revision INT NOT NULL DEFAULT 1,
+    updated_by BIGINT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    UNIQUE KEY uk_cap_proj_sem_code (project_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS capability_semantic_card (
+    project_id BIGINT NOT NULL,
+    qualified_name VARCHAR(320) COLLATE utf8mb4_bin NOT NULL,
+    project_code VARCHAR(96) NOT NULL,
+    asset_kind VARCHAR(24) NOT NULL,
+    domain_key VARCHAR(96) NULL,
+    domain_name VARCHAR(120) NULL,
+    card_json LONGTEXT NOT NULL,
+    human_locked TINYINT(1) NOT NULL DEFAULT 0,
+    revision INT NOT NULL DEFAULT 1,
+    updated_by BIGINT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (project_id, qualified_name),
+    KEY idx_cap_sem_card_proj (project_code, domain_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Personal observations and read receipts. Live ownership and execution remain with each source.
+CREATE TABLE IF NOT EXISTS control_personal_work_event (
+    owner_id BIGINT NOT NULL,
+    work_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    revision_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    status_label VARCHAR(128) NOT NULL,
+    event_ms BIGINT NOT NULL,
+    read_ms BIGINT NULL,
+    PRIMARY KEY (owner_id, revision_key),
+    KEY idx_personal_work_event (owner_id, work_key, event_ms)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人已观察的工作状态与已读回执';
+
+-- No backfill from usernames, connection labels or the last editor of an existing checkpoint.
+CREATE TABLE IF NOT EXISTS `control_ai_work_source` (
+    `source_kind` VARCHAR(24) NOT NULL,
+    `source_ref` VARCHAR(96) NOT NULL COMMENT 'Server-created batch, coding task or retrofit record identifier',
+    `project_id` BIGINT NOT NULL,
+    `project_code` VARCHAR(128) NOT NULL,
+    `initiator_id` BIGINT NOT NULL COMMENT 'Platform principal of the original request or explicit adoption',
+    `owner_user_id` BIGINT NOT NULL COMMENT 'Responsible platform principal. Never inferred from a client session',
+    `linked_task_id` VARCHAR(40) DEFAULT NULL COMMENT 'Unambiguous active onboarding claim when the batch was started',
+    `phase` VARCHAR(48) DEFAULT NULL COMMENT 'Onboarding milestone. Other sources use their owning aggregate',
+    `phase_revision` INT NOT NULL DEFAULT 0,
+    `batch_round` INT NOT NULL DEFAULT 0,
+    `completed_modules` INT NOT NULL DEFAULT 0,
+    `selected_modules` INT NOT NULL DEFAULT 0,
+    `changed_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`source_kind`, `source_ref`),
+    KEY `idx_ai_work_owner` (`owner_user_id`, `source_kind`, `changed_at`),
+    KEY `idx_ai_work_batch_task` (`linked_task_id`, `source_kind`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='Control-owned personal work attribution and onboarding batch milestones';
+
+-- Control. New, verified business conversations only. Do not backfill audit history.
+CREATE TABLE IF NOT EXISTS control_personal_conversation (
+    embed_id BIGINT NOT NULL,
+    conversation_id CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    user_id BIGINT NOT NULL,
+    business_user_id BIGINT NOT NULL,
+    binding_id BIGINT NOT NULL,
+    owner_key CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    source VARCHAR(16) NOT NULL,
+    epoch BIGINT NULL,
+    first_event_id BIGINT NULL,
+    last_event_id BIGINT NULL,
+    revision BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (embed_id),
+    UNIQUE KEY uk_personal_conversation_id (conversation_id),
+    KEY idx_personal_conversation_recent (user_id, last_event_id),
+    KEY idx_personal_conversation_scope (user_id, owner_key, last_event_id),
+    CONSTRAINT fk_personal_conversation_embed FOREIGN KEY (embed_id) REFERENCES control_embed_session(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人对话目录及创建时的归属快照，不保存消息正文或会话凭证';
+
+CREATE TABLE IF NOT EXISTS control_personal_conversation_message (
+    event_id BIGINT NOT NULL,
+    embed_id BIGINT NOT NULL,
+    epoch BIGINT NOT NULL,
+    PRIMARY KEY (event_id),
+    KEY idx_personal_conversation_messages (embed_id, epoch, event_id),
+    CONSTRAINT fk_personal_message_event FOREIGN KEY (event_id) REFERENCES control_embed_chat_event(id) ON DELETE CASCADE,
+    CONSTRAINT fk_personal_message_conversation FOREIGN KEY (embed_id) REFERENCES control_personal_conversation(embed_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人对话本代可见消息引用，清除上下文时同步移除';
+
+-- A missing row uses the default delivery policy. No changes to project access or work state.
+CREATE TABLE IF NOT EXISTS control_personal_report_preference (
+    owner_id BIGINT NOT NULL,
+    report_mode VARCHAR(16) NOT NULL,
+    immediate_exceptions TINYINT NOT NULL,
+    quiet_enabled TINYINT NOT NULL,
+    projects_json TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (owner_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人工作汇报设置，仅筛选已授权事项';
+
+-- Record the baseline only after the schema and all seeds are complete.
 INSERT INTO control_schema_history(version_id, script_hash, change_kind)
-VALUES ('20261219.01', '21c2dcb7f36a081b5b64e548fa94ba2d4336a99c765a58c3873fc10560998950', 'BASELINE');
-INSERT INTO control_schema_history(version_id, script_hash, change_kind)
-VALUES ('20261220.01', '252a90a6362f79fcd8fb6dc77e486963d7795af1ccb9837eb27cf802bc831b00', 'BASELINE');
+VALUES ('20261230.01', '12ef210e815e5f57a4537ab98f5d98e57d8ceb31f45480b71a2f59b27bab194b', 'BASELINE');
 -- END OF initV2.sql

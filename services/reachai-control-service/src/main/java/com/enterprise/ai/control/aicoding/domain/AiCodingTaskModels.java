@@ -37,20 +37,6 @@ public final class AiCodingTaskModels {
             List<TaskTargetCommand> targets,
             String executionMode,
             String sandboxProfile) {
-
-        /** Keeps existing in-process producers source compatible. */
-        public CreateTaskCommand(
-                Long projectId,
-                String projectCode,
-                String taskKind,
-                String executorProvider,
-                String title,
-                String objective,
-                String createdBy,
-                List<TaskTargetCommand> targets) {
-            this(projectId, projectCode, taskKind, executorProvider, title,
-                    objective, createdBy, targets, null, null);
-        }
     }
 
     public record TaskTargetView(
@@ -125,40 +111,6 @@ public final class AiCodingTaskModels {
             ConnectionView connection,
             List<TaskTargetView> targets,
             List<QuestionView> openQuestions) {
-
-        /** Source-compatible constructor for existing external-client callers. */
-        public TaskView(
-                String taskId,
-                Long projectId,
-                String projectCode,
-                String capabilityKey,
-                String taskKind,
-                String protocolVersion,
-                String executorProvider,
-                String title,
-                String objective,
-                String accessMode,
-                String executionStatus,
-                String resultContractKey,
-                String resultContractVersion,
-                String lastMessage,
-                String createdBy,
-                LocalDateTime startedAt,
-                LocalDateTime resultSubmittedAt,
-                LocalDateTime completedAt,
-                LocalDateTime createdAt,
-                LocalDateTime updatedAt,
-                ConnectionView connection,
-                List<TaskTargetView> targets,
-                List<QuestionView> openQuestions) {
-            this(taskId, projectId, projectCode, capabilityKey, taskKind,
-                    protocolVersion, executorProvider, "EXTERNAL_CLIENT", null,
-                    null, null, null, title, objective, accessMode,
-                    executionStatus, resultContractKey, resultContractVersion,
-                    lastMessage, createdBy, startedAt, resultSubmittedAt,
-                    completedAt, createdAt, updatedAt, connection, targets,
-                    openQuestions);
-        }
     }
 
     public record TaskEventView(
@@ -201,25 +153,6 @@ public final class AiCodingTaskModels {
             List<ReadinessItem> readiness,
             boolean acceptanceReady,
             List<String> blockers) {
-    }
-
-    public record ActivationClient(String provider, String sessionRef) {
-    }
-
-    public record ActivationCommand(
-            String schema,
-            String activationCode,
-            ActivationClient client) {
-    }
-
-    public record ActivationView(
-            String schema,
-            String taskId,
-            String protocolVersion,
-            String taskToken,
-            String taskRoot,
-            LocalDateTime tokenExpiresAt,
-            LocalDateTime leaseExpiresAt) {
     }
 
     public record CredentialPolicyView(
@@ -271,15 +204,6 @@ public final class AiCodingTaskModels {
             List<TaskTargetView> targets,
             LocalDateTime startedAt,
             LocalDateTime createdAt) {
-    }
-
-    public record TaskEndpoints(
-            String contextUrl,
-            String heartbeatUrl,
-            String eventsUrl,
-            String questionsUrl,
-            String artifactsUrl,
-            String verificationsUrlTemplate) {
     }
 
     public record VerificationView(
@@ -347,8 +271,7 @@ public final class AiCodingTaskModels {
             int questionOptionMaxCharacters,
             int questionOptionMaxCount,
             int textMaxUtf8Bytes,
-            int artifactKeyMaxCharacters,
-            int clientSessionRefMaxCharacters) {
+            int artifactKeyMaxCharacters) {
     }
 
     /** Machine-readable execution-state contract for one client event type. */
@@ -382,7 +305,6 @@ public final class AiCodingTaskModels {
             JsonNode scope,
             List<ReadinessItem> readiness,
             List<QuestionView> questions,
-            TaskEndpoints endpoints,
             ArtifactContractView artifactContract,
             TaskProtocolGuide protocolGuide,
             List<TaskRequiredResource> requiredResources,
@@ -395,8 +317,7 @@ public final class AiCodingTaskModels {
             String clientEventId,
             String eventType,
             String message,
-            JsonNode payload,
-            String reportedBy) {
+            JsonNode payload) {
     }
 
     public record AskQuestionCommand(
@@ -405,8 +326,7 @@ public final class AiCodingTaskModels {
             String questionId,
             String title,
             String body,
-            List<String> options,
-            String askedBy) {
+            List<String> options) {
     }
 
     public record AnswerQuestionCommand(String answer, String answeredBy) {
@@ -415,16 +335,12 @@ public final class AiCodingTaskModels {
     public record ArtifactContractRef(String key, String version) {
     }
 
-    public record ArtifactReporter(String provider, String sessionRef) {
-    }
-
     public record ArtifactEnvelope(
             String schema,
             String clientEventId,
             String artifactKey,
             ArtifactContractRef contract,
-            JsonNode content,
-            ArtifactReporter reportedBy) {
+            JsonNode content) {
     }
 
     public record ArtifactApplyResult(

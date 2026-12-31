@@ -19,8 +19,8 @@ class ReachParamNameTest {
 
     static class ContractApi {
         @ReachCapability(name = "contract.query")
-        public String query(@ReachParam(name = "contractNo", description = "Contract number") String contractNo) {
-            return contractNo;
+        public String query(@ReachParam(name = "contractNo", description = "Contract number") String localNumber) {
+            return localNumber;
         }
     }
 }

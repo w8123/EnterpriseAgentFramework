@@ -28,6 +28,10 @@ public final class GraphSpecCompiler {
             throw failure("RUNTIME_WORKFLOW_GRAPH_INVALID",
                     "Workflow GraphSpec JSON is invalid: " + ex.getMessage(), null, null);
         }
+        return compileGraph(graph, entryOverride);
+    }
+
+    ExecutableGraph compileGraph(GraphSpec graph, String entryOverride) {
         if (graph == null || graph.getNodes() == null || graph.getNodes().isEmpty()) {
             throw failure("RUNTIME_GRAPH_NODE_EMPTY", "GraphSpec requires at least one node", null, null);
         }
@@ -51,6 +55,12 @@ public final class GraphSpecCompiler {
             if (type == null || !type.type().equals(node.getType())) {
                 throw failure("RUNTIME_GRAPH_NODE_TYPE_INVALID",
                         "GraphSpec node.type must use a canonical value: " + node.getType(),
+                        nodeId, node.getType());
+            }
+            String unsupported = node.unsupportedConfigField();
+            if (unsupported != null) {
+                throw failure("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED",
+                        "GraphSpec " + node.getType() + " 的 config." + unsupported + " 不受支持或类型错误",
                         nodeId, node.getType());
             }
             if (type == AgentGraphNodeType.TOOL

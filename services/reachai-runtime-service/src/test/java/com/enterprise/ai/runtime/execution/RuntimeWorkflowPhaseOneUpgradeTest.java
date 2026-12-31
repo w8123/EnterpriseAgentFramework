@@ -44,7 +44,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         Map<String, Object> graph = Map.of(
                 "schemaVersion", 2,
@@ -56,8 +56,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
                         Map.of("id", "llm_1", "type", "LLM", "config", Map.of(
                                 "modelInstanceId", "m-1",
                                 "outputAlias", "triage",
-                                "systemPrompt", "Classify tickets",
-                                "userPrompt", "Ticket: {{ input }}",
+                                "messages", java.util.List.of(Map.of("role", "system", "content", "Classify tickets"), Map.of("role", "user", "content", "Ticket: {{ input }}")),
                                 "contextVariables", List.of("input", "var.customer_tier"),
                                 "outputFormat", "json",
                                 "structuredOutput", true,
@@ -100,7 +99,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, modelClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         Map<String, Object> graph = Map.of(
                 "schemaVersion", 2,
@@ -109,7 +108,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
                 "nodes", List.of(
                         Map.of("id", "llm_1", "type", "LLM", "config", Map.of(
                                 "modelInstanceId", "m-1",
-                                "userPrompt", "{{ input }}",
+                                "messages", java.util.List.of(Map.of("role", "user", "content", "{{ input }}")),
                                 "structuredOutput", true,
                                 "strictJsonSchema", true,
                                 "outputSchema", List.of(
@@ -162,7 +161,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, syncClient,
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
         executor.setModelStreamClient(fakeStreamClient);
         executor.setModelUsageRecorder(usageRecorder);
 
@@ -172,7 +171,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
                 "exitNodeIds", List.of("llm_1"),
                 "nodes", List.of(Map.of("id", "llm_1", "type", "LLM", "config", Map.of(
                         "modelInstanceId", "m-stream",
-                        "userPrompt", "{{ input }}"))),
+                        "messages", java.util.List.of(Map.of("role", "user", "content", "{{ input }}"))))),
                 "edges", List.of());
 
         List<String> deltas = new ArrayList<>();
@@ -238,7 +237,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         Map<String, Object> graph = Map.of(
                 "schemaVersion", 2,
@@ -280,7 +279,7 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         Map<String, Object> graph = Map.of(
                 "schemaVersion", 2,
@@ -318,11 +317,62 @@ class RuntimeWorkflowPhaseOneUpgradeTest {
     }
 
     @Test
+    void variableAssignReadsOneSnapshotOrAnOrderedSequenceAndRejectsMixedInputs() {
+        var executor = new RuntimeGraphSpecExecutor(objectMapper, mock(RuntimeModelServiceClient.class),
+                mock(RuntimeCapabilityCatalogClient.class), mock(RuntimeControlCatalogClient.class), null, null, null);
+        String graph = """
+                {"schemaVersion":2,"entryNodeId":"seed","exitNodeIds":["done"],
+                 "nodes":[
+                   {"id":"seed","type":"VARIABLE_ASSIGN","config":{"assignments":{"var.n":10}}},
+                   {"id":"step","type":"VARIABLE_ASSIGN","errorPolicy":{"strategy":"CONTINUE"},"config":%s},
+                   {"id":"done","type":"ANSWER","config":{"template":"{{ var.n }}|{{ var.previous }}"}}],
+                 "edges":[{"from":"seed","to":"step"},{"from":"step","to":"done"}]}
+                """;
+        var snapshot = executor.execute(graph.formatted("""
+                {"assignments":{"var.n":2,"var.previous":"var.n"},"operations":[]}
+                """), Map.of());
+        assertTrue(snapshot.success(), snapshot::answer);
+        assertEquals("2|10", snapshot.answer());
+        var ordered = executor.execute(graph.formatted("""
+                {"assignments":{},"operations":[{"target":"var.n","operator":"increment","value":2},
+                    {"target":"conversation.profile.count","operator":"set","value":"var.n"},
+                    {"target":"var.previous","operator":"set","value":"conversation.profile.count"}]}
+                """), Map.of());
+        assertTrue(ordered.success(), ordered::answer);
+        assertEquals("12|12", ordered.answer());
+        for (String alias : List.of("overwrite", "add", "subtract")) {
+            var failed = executor.execute(graph.formatted("""
+                    {"operations":[{"target":"var.n","operator":"%s","value":2}]}
+                    """.formatted(alias)), Map.of());
+            assertFalse(failed.success(), alias);
+            assertEquals("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED", failed.code());
+        }
+        for (String invalid : List.of(
+                """
+                {"assignments":{"var.n":2},"operations":[{"target":"var.n","operator":"increment","value":2}]}
+                """,
+                """
+                {"assignments":{"other":2},"operations":[{"target":"var.n","operator":"increment","value":2}]}
+                """,
+                """
+                {"assignments":{"var.n":2},"operations":{}}
+                """,
+                """
+                {"operations":[{"target":"var.n","operator":"increment","value":2},{}]}
+                """)) {
+            var failed = executor.execute(graph.formatted(invalid), Map.of());
+            assertFalse(failed.success(), invalid);
+            assertEquals("RUNTIME_GRAPH_NODE_CONFIG_UNSUPPORTED", failed.code());
+            assertEquals("step", failed.nodeId());
+        }
+    }
+
+    @Test
     void variableAssignSupportsAppendExtendIncrementDecrementMultiplyDivideAndClear() throws Exception {
         RuntimeGraphSpecExecutor executor = new RuntimeGraphSpecExecutor(
                 objectMapper, mock(RuntimeModelServiceClient.class),
                 mock(RuntimeCapabilityCatalogClient.class),
-                mock(RuntimeControlCatalogClient.class));
+                mock(RuntimeControlCatalogClient.class), null, null, null);
 
         Map<String, Object> graph = Map.of(
                 "schemaVersion", 2,

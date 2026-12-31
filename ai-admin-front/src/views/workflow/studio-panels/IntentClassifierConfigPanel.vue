@@ -92,6 +92,8 @@ import ConfigSection from './ConfigSection.vue'
 import StudioVariableSelect from './StudioVariableSelect.vue'
 import StudioVariableInsertButton from './StudioVariableInsertButton.vue'
 import { computed, ref, watch } from 'vue'
+import { defaultClassifierConfig } from '@/utils/studio/defaults'
+import { useEditableConfig } from './panelUtils'
 import type { CanvasNodeData, IntentClassifierNodeConfig, StudioVariableOption } from '@/types/studio'
 import type { ModelInstance } from '@/types/model'
 import ModelSelectEmptyState from '@/components/model/ModelSelectEmptyState.vue'
@@ -115,22 +117,11 @@ const strategyOptions = [
   { label: '混合', value: 'HYBRID' },
 ]
 
-const config = computed<IntentClassifierNodeConfig>(() => {
-  props.data.classifierConfig ||= {
-    inputExpression: 'input',
-    strategy: 'KEYWORD',
-    classes: [{ id: 'matched', label: 'Matched', keywords: [] }],
-    defaultRoute: 'else',
-    modelInstanceId: '',
-    confidenceThreshold: 0.7,
-    llmPrompt: '',
-  }
-  props.data.classifierConfig.strategy ||= 'KEYWORD'
-  props.data.classifierConfig.confidenceThreshold ??= 0.7
-  props.data.classifierConfig.modelInstanceId ||= ''
-  props.data.classifierConfig.llmPrompt ||= ''
-  return props.data.classifierConfig
-})
+const config = useEditableConfig<IntentClassifierNodeConfig>(
+  () => props.data.classifierConfig,
+  value => { props.data.classifierConfig = value },
+  defaultClassifierConfig,
+)
 
 const showKeywordSettings = computed(() => config.value.strategy !== 'LLM')
 const showLlmSettings = computed(() => config.value.strategy === 'LLM' || config.value.strategy === 'HYBRID')
@@ -179,9 +170,9 @@ function insertIntoPrompt(token: string) {
   config.value.llmPrompt = `${config.value.llmPrompt || ''}${token}`
 }
 
-watch(config, (value) => {
-  props.data.outputs = classifierOutputPorts(value)
-}, { deep: true, immediate: true })
+watch(config, (value, previous) => {
+  if (value === previous) props.data.outputs = classifierOutputPorts(value)
+}, { deep: true })
 
 function splitKeywords(value: string) {
   return (value || '')

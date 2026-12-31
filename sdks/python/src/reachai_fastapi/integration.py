@@ -23,7 +23,7 @@ from .catalog import CapabilityCatalog
 from .client import ReachAIOptions, RegistryClient
 from .credentials import CredentialStore
 from .protocol import verify_invocation
-from .business_index import BusinessIndexRequest, validate_resolution
+from .index_client import BusinessIndex
 from .nonce import CallbackNonceStore
 
 logger = logging.getLogger("reachai_fastapi")
@@ -57,7 +57,7 @@ class EmbedPrincipal:
 
 
 class _EmbedInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+    model_config = ConfigDict(extra="forbid")
     agent_id: str = Field(alias="agentId", min_length=1, max_length=192)
     page_instance_id: str = Field(alias="pageInstanceId", min_length=1, max_length=192)
     page_key: str | None = Field(default=None, alias="pageKey")
@@ -100,13 +100,12 @@ class ReachAI:
 
     def capability(self, *, name: str, title: str = "", description: str = "", side_effect: str = "WRITE",
                    business_identity_required: bool = False, required_roles: tuple[str, ...] = (),
-                   parameter_names: dict[str, str] | None = None, business_index_resolver: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+                   parameter_names: dict[str, str] | None = None) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         if self._mounted: raise RuntimeError("register capabilities before mounting")
         def decorate(function: Callable[..., Any]) -> Callable[..., Any]:
             return self.catalog.register(function, name=name, title=title, description=description,
                                          side_effect=side_effect, business_identity_required=business_identity_required,
-                                         required_roles=required_roles, parameter_names=parameter_names,
-                                         business_index_resolver=business_index_resolver)
+                                         required_roles=required_roles, parameter_names=parameter_names)
         return decorate
 
     def mark_empty_inventory_complete(self) -> None:
@@ -115,14 +114,15 @@ class ReachAI:
 
     async def exchange_embed_token(self, request: _EmbedInput, principal: EmbedPrincipal, origin: str) -> dict[str, Any]:
         result = await self.registry.post("/api/embed/token/exchange", {
+            "sdkLanguage": "python", "sdkInstanceId": self.registry.instance_id,
             "projectCode": self.options.project_code, "agentId": request.agent_id, "pageKey": request.page_key,
             "pageInstanceId": request.page_instance_id, "route": request.route, "origin": origin,
             "principal": {"externalUserId": principal.external_user_id, "globalUserId": principal.global_user_id,
                           "userName": principal.user_name, "roles": principal.roles, "attributes": principal.attributes},
             "businessSessionId": principal.business_session_id, "businessSessionExpiresAt": principal.business_session_expires_at,
         }, body_signed=True)
-        if "code" in result and str(result["code"]) != "200": raise ValueError("Embed exchange rejected")
-        result = result.get("data", result)
+        if result.get("code") != 200: raise ValueError("Embed exchange rejected")
+        result = result.get("data")
         if not isinstance(result, dict) or not isinstance(result.get("token"), str) or not result["token"]:
             raise ValueError("invalid Embed response")
         if isinstance(result.get("expiresIn"), bool) or not isinstance(result.get("expiresIn"), (int, float)) or result["expiresIn"] <= 0:
@@ -138,33 +138,27 @@ class ReachAI:
         result = await self.registry.post("/api/embed/token/business-session/revoke",
                                           {"projectCode": self.options.project_code, "businessSessionId": business_session_id},
                                           body_signed=True)
-        if str(result.get("code")) != "200": raise ValueError("business session revocation not confirmed")
+        if result.get("code") != 200: raise ValueError("business session revocation not confirmed")
 
-    async def index_upsert(self, index_code: str, record: dict[str, Any]) -> dict[str, Any]:
-        return await self._index_send(index_code, "upsert", record)
+    def business_index(self, code: str) -> BusinessIndex:
+        return BusinessIndex(self.options.project_code, code, lambda path, body:
+                             self.registry.post(path, body, body_signed=True, project_only=True))
 
-    async def index_batch(self, index_code: str, records: list[dict[str, Any]]) -> dict[str, Any]:
-        return await self._index_send(index_code, "batch", {"items": records})
-
-    async def index_delete(self, index_code: str, biz_id: str) -> dict[str, Any]:
-        return await self._index_send(index_code, "delete", {"bizId": biz_id})
-
-    async def _index_send(self, index_code: str, operation: str, body: dict[str, Any]) -> dict[str, Any]:
-        import re
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", self.options.project_code) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,62}", index_code):
-            raise ValueError("invalid business index path")
-        path = f"/api/knowledge-ingress/projects/{self.options.project_code}/biz-index/{index_code}/{operation}"
-        return await self.registry.post(path, body, body_signed=True, project_only=True)
-
-    def mount(self, app: FastAPI) -> None:
+    def mount(self, app: FastAPI, *, onboarding: bool = False) -> None:
+        """Use onboarding only before selecting modules. No capability endpoints are mounted then."""
         if self._mounted: raise RuntimeError("ReachAI already mounted")
-        self.catalog.registrations()  # Fail closed before starting a partial/unknown inventory.
+        if onboarding:
+            if self.catalog.configured:
+                raise RuntimeError("onboarding requires an unconfigured inventory")
+        else:
+            self.catalog.registrations()  # An unknown inventory must never be synchronized as empty.
         if any(item.business_identity_required for item in self.catalog._items.values()) and self.security_bridge is None:
             raise ValueError("business capabilities requiring identity need a security bridge")
         self._mounted = True
         router = APIRouter(include_in_schema=False)
+        methods = APIRouter(include_in_schema=False)
 
-        @router.post("/reachai/registry/capabilities/sync")
+        @methods.post("/reachai/registry/capabilities/sync")
         async def sync_callback(request: Request) -> JSONResponse:
             headers = request.headers
             if not await self.registry.verify_callback(headers.get("X-ReachAI-App-Key", ""), headers.get("X-ReachAI-Timestamp", ""),
@@ -178,7 +172,7 @@ class ReachAI:
                 logger.warning("ReachAI capability sync failed")
                 return JSONResponse({"error": "SYNC_FAILED"}, status_code=502)
 
-        @router.post("/reachai/capabilities/{name}/invoke")
+        @methods.post("/reachai/capabilities/{name}/invoke")
         async def invoke(name: str, request: Request) -> JSONResponse:
             handler = self.catalog.find(name)
             if handler is None: return JSONResponse({"error": "NOT_FOUND"}, status_code=404)
@@ -219,10 +213,10 @@ class ReachAI:
                 result = await self.security_bridge(identity, execute) if self.security_bridge else await execute()
                 # Same contract as the other SDKs: a bridge that skips execution is a failure, not a business result.
                 if not invoked: raise RuntimeError("security bridge did not invoke the capability")
-                if handler.business_index_resolver:
-                    result = validate_resolution(result, kwargs["request"], identity)
                 return JSONResponse(jsonable_encoder(result))
-            except Exception:
+            except Exception as exc:
+                if not invoked and isinstance(exc, PermissionError):
+                    return JSONResponse({"error": "FORBIDDEN"}, status_code=403)
                 return JSONResponse({"success": False, "code": "CAPABILITY_EXECUTION_FAILED", "message": "业务方法执行失败"}, status_code=500)
             finally:
                 current_invocation.reset(context_token)
@@ -246,6 +240,8 @@ class ReachAI:
                 return JSONResponse({"error": "EXCHANGE_FAILED"}, status_code=502)
 
         app.include_router(router)
+        if not onboarding:
+            app.include_router(methods)
         old_lifespan = app.router.lifespan_context
 
         @asynccontextmanager

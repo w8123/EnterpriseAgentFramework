@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 import type { PlatformPermissionView, PlatformRoleManagementView } from '@/api/platformAuth'
 import RolePermissionPanel from './RolePermissionPanel.vue'
 
@@ -43,10 +43,10 @@ const permissions: PlatformPermissionView[] = [
   },
   {
     id: 5,
-    permissionCode: 'a2a-hub:conformance:run',
-    permissionName: '运行 A2A 诊断与一致性检查',
-    resourceType: 'A2A_CONFORMANCE',
-    action: 'RUN',
+    permissionCode: 'a2a-hub:task:operate',
+    permissionName: '操作 A2A 任务',
+    resourceType: 'A2A_TASK',
+    action: 'OPERATE',
     reservedForSystemRole: false,
   },
   {
@@ -62,7 +62,7 @@ const permissions: PlatformPermissionView[] = [
     permissionName: '管理项目成员与自动授权',
     resourceType: 'PROJECT',
     action: 'MANAGE_MEMBERS',
-    reservedForSystemRole: false,
+    reservedForSystemRole: true,
   },
 ]
 
@@ -145,6 +145,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   wrapper?.unmount()
   document.body.innerHTML = ''
 })
@@ -175,6 +176,29 @@ describe('role permission matrix and workbench', () => {
     expect(wrapper.findAll('button').some((item) => item.text().trim() === '保存角色变更')).toBe(false)
   })
 
+  it('shows independent scope only for eligible custom permissions', async () => {
+    start()
+    await wrapper.findAll('.role-item')[2].trigger('click')
+    expect(wrapper.text()).toContain('项目 / 全局 / 独立资源')
+    await wrapper.setProps({ roles: [...roles.slice(0, 2), { ...roles[2], permissionCodes: ['platform:read'], permissionIds: [2] }] })
+    expect(wrapper.text()).not.toContain('独立资源')
+  })
+
+  it('confirms existing grants when editing an already inactive role and honors cancellation', async () => {
+    const confirm = vi.spyOn(ElMessageBox, 'confirm').mockRejectedValueOnce('cancel')
+      .mockResolvedValueOnce('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    start()
+    const role = { ...roles[2], status: 'INACTIVE', userCount: 1, grantCount: 2 }
+    await wrapper.setProps({ roles: [role] })
+    await button('保存角色变更').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 条授权涉及 1 个账号'), '确认停用角色', expect.anything())
+    expect(api.update).not.toHaveBeenCalled()
+    await button('保存角色变更').trigger('click')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith(3, expect.objectContaining({ status: 'INACTIVE', acknowledgeAssignedUsers: true }))
+  })
+
   it('supports matrix row bulk toggle, category filtering, and reserved permission protection on custom roles', async () => {
     start()
     await wrapper.findAll('.role-item')[2].trigger('click')
@@ -203,20 +227,20 @@ describe('role permission matrix and workbench', () => {
     expect(api.update).toHaveBeenCalledWith(
       3,
       expect.objectContaining({
-        permissionIds: expect.arrayContaining([3, 4, 2, 7]),
+        permissionIds: expect.arrayContaining([3, 4, 2]),
       }),
     )
     const updatedIds: number[] = api.update.mock.calls[0][1].permissionIds
     expect(updatedIds).not.toContain(1)
+    expect(updatedIds).not.toContain(7)
     expect(wrapper.emitted('changed')).toHaveLength(1)
   })
 
   it('copies a built-in role excluding reserved permissions, blocks reserved PROJECT_ADMIN code, and creates custom role', async () => {
     start()
-    // Copy PLATFORM_ADMIN -> pre-selects assignable permissions [2, 3, 4, 5, 7], excludes [1] (platform:admin)
     await wrapper.get('button[aria-label="复制当前角色为自定义角色"]').trigger('click')
     expect(wrapper.get('.role-title').text()).toBe('新建自定义角色')
-    expect(wrapper.find('.selected-summary').text()).toBe('已包含 5 / 7 项')
+    expect(wrapper.find('.selected-summary').text()).toBe('已包含 4 / 7 项')
 
     // Attempting to use reserved code PROJECT_ADMIN is rejected
     await wrapper.get('input[placeholder="例如 DATA_ANALYST"]').setValue('project_admin')
@@ -234,7 +258,7 @@ describe('role permission matrix and workbench', () => {
       expect.objectContaining({
         roleCode: 'TEAM_COORDINATOR',
         roleName: '团队协调员',
-        permissionIds: [2, 3, 4, 5, 7],
+        permissionIds: [2, 3, 4, 5],
         status: 'ACTIVE',
       }),
     )

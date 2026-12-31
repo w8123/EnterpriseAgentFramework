@@ -11,10 +11,10 @@ import com.enterprise.ai.control.a2a.application.port.A2aRuntimeExecutionGateway
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.ArtifactRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.MessageRecord;
-import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.OutboxRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.TaskEventRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTaskRepository.TaskRecord;
 import com.enterprise.ai.control.a2a.application.port.A2aTrustProfileRepository;
+import com.enterprise.ai.control.a2a.domain.A2aContentRetention;
 import com.enterprise.ai.control.a2a.domain.A2aDirection;
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
 import com.enterprise.ai.control.a2a.domain.A2aTaskLifecycle;
@@ -57,7 +57,7 @@ public class A2aTaskDispatchService {
     private final Clock clock;
 
     @Transactional
-    public DispatchPreparation prepareDispatch(String executionId) {
+    public DispatchPreparation prepareDispatch(String executionId, long messageRefId) {
         TaskRecord task = lock(executionId);
         if (task.state().terminal()) {
             return DispatchPreparation.skipped(task.taskId(), "TASK_ALREADY_TERMINAL");
@@ -107,12 +107,11 @@ public class A2aTaskDispatchService {
                     "POLICY", "POLICY_REJECTED");
             return DispatchPreparation.skipped(task.taskId(), "TRUST_NOT_ACTIVE");
         }
-        MessageRecord message = tasks.findLatestMessage(
-                        INBOUND, task.principalId(), task.tenantScope(), task.id(), "ROLE_USER")
+        MessageRecord message = tasks.findTaskInput(
+                        INBOUND, task.principalId(), task.tenantScope(), task.id(), messageRefId)
                 .orElse(null);
-        if (message == null || message.contentDeletedAt() != null
-                || message.payloadCiphertext() == null
-                || expired(message.retentionExpiresAt())) {
+        if (message == null || !A2aContentRetention.available(message.payloadCiphertext(),
+                message.contentDeletedAt(), message.retentionExpiresAt(), now())) {
             transitionTerminal(task, A2aTaskState.TASK_STATE_FAILED,
                     "A2A_MESSAGE_CONTENT_UNAVAILABLE", "Task input is no longer available",
                     "SYSTEM", "DISPATCH_FAILED");
@@ -150,11 +149,11 @@ public class A2aTaskDispatchService {
                 principal.principalType().name(), trust.trustLevel().name(),
                 principal.scopes().stream().sorted().toList(), working.runtimeInteractionId(),
                 trust.taskTimeoutMs(), canonicalMessage);
-        return DispatchPreparation.ready(working.taskId(), command);
+        return DispatchPreparation.ready(working.taskId(), command, message.contentClassification());
     }
 
     @Transactional
-    public void applyExecutionResult(String executionId, ExecutionResult received) {
+    public void applyExecutionResult(String executionId, ExecutionResult received, String classification) {
         TaskRecord task = lock(executionId);
         if (task.state().terminal()) {
             return;
@@ -178,10 +177,6 @@ public class A2aTaskDispatchService {
         validateOutput(result.agentMessage(), trust, revision);
         validateOutput(result.artifact(), trust, revision);
 
-        MessageRecord input = tasks.findLatestMessage(
-                        INBOUND, task.principalId(), task.tenantScope(), task.id(), "ROLE_USER")
-                .orElse(null);
-        String classification = input == null ? "INTERNAL" : input.contentClassification();
         LocalDateTime retention = task.retentionExpiresAt();
         LocalDateTime now = now();
         long sequence = task.lastEventSequence();
@@ -193,7 +188,7 @@ public class A2aTaskDispatchService {
                             INBOUND, task.principalId(), task.tenantScope(), output.resourceId()));
             tasks.saveMessage(new MessageRecord(
                     null, output.resourceId(), INBOUND, task.principalId(), task.tenantScope(),
-                    task.contextRefId(), task.id(), "ROLE_AGENT", encrypted.ciphertext(), null,
+                    task.contextRefId(), task.id(), "ROLE_AGENT", encrypted.ciphertext(),
                     encrypted.keyId(), encrypted.nonce(), output.sha256(),
                     output.sha256(), output.bytes(),
                     classification, safe(output.safeSummary()), "{}", retention, null, now));
@@ -210,9 +205,9 @@ public class A2aTaskDispatchService {
                             task.taskId(), output.resourceId()));
             tasks.saveArtifact(new ArtifactRecord(
                     null, task.id(), output.resourceId(), "Agent result", null,
-                    encrypted.ciphertext(), null, encrypted.keyId(), encrypted.nonce(),
+                    encrypted.ciphertext(), encrypted.keyId(), encrypted.nonce(),
                     output.sha256(), output.bytes(), mediaTypes(output.mediaTypes()),
-                    classification, safe(output.safeSummary()), 0, true,
+                    classification, safe(output.safeSummary()),
                     retention, null, now, now));
             sequence++;
             tasks.saveEvent(event(task, sequence, "ARTIFACT_UPDATED", null, null,
@@ -235,11 +230,6 @@ public class A2aTaskDispatchService {
                 "RUNTIME", null, "TASK", task.taskId(), safe(result.statusSummary()),
                 result.traceId(), now));
         tasks.touchContext(task.contextRefId(), now);
-    }
-
-    @Transactional
-    public CancelPreparation prepareCancel(String executionId) {
-        return prepareCancel(executionId, false);
     }
 
     @Transactional
@@ -304,7 +294,7 @@ public class A2aTaskDispatchService {
                 updated, sequence, "CANCEL_REQUESTED", task.state(), task.state(),
                 safeActorType(actorType), safeActor(actorId), "TASK", task.taskId(),
                 "Cancellation requested", task.traceId(), now));
-        tasks.saveOutbox(outbox(updated, "EXECUTION_CANCEL_REQUESTED", now));
+        tasks.saveOutbox(A2aTaskContracts.outbox(updated, "EXECUTION_CANCEL_REQUESTED", now, null));
     }
 
     @Transactional
@@ -345,7 +335,7 @@ public class A2aTaskDispatchService {
                 task, A2aTaskState.TASK_STATE_FAILED,
                 "A2A_TASK_DEADLINE_EXCEEDED", "Task execution deadline was exceeded",
                 "SYSTEM", "TASK_TIMED_OUT");
-        tasks.saveOutbox(outbox(failed, "EXECUTION_TIMEOUT_CANCEL_REQUESTED", now));
+        tasks.saveOutbox(A2aTaskContracts.outbox(failed, "EXECUTION_TIMEOUT_CANCEL_REQUESTED", now, null));
     }
 
     private void markUnknownLocked(
@@ -475,17 +465,7 @@ public class A2aTaskDispatchService {
             LocalDateTime now) {
         return new TaskEventRecord(
                 null, task.id(), sequence, opaque("evt"), eventType, from, to,
-                actorType, actorId, resourceType, resourceId, safe(summary), null,
-                null, traceId, now);
-    }
-
-    private OutboxRecord outbox(TaskRecord task, String eventType, LocalDateTime now) {
-        String eventId = opaque("outbox");
-        String safeRef = "{\"executionId\":\"" + task.executionId()
-                + "\",\"taskId\":\"" + task.taskId() + "\"}";
-        return new OutboxRecord(
-                null, eventId, "A2A_TASK", task.taskId(), eventType, safeRef,
-                "PENDING", 0, now, null, null, null, null, now, null, null);
+                actorType, actorId, resourceType, resourceId, safe(summary), traceId, now);
     }
 
     private String mediaTypes(List<String> values) {
@@ -495,10 +475,6 @@ public class A2aTaskDispatchService {
             throw new A2aDomainException("A2A_RUNTIME_OUTPUT_INVALID",
                     "Runtime output media types could not be persisted");
         }
-    }
-
-    private boolean expired(LocalDateTime value) {
-        return value != null && value.isBefore(now());
     }
 
     private boolean due(TaskRecord task, LocalDateTime now) {
@@ -562,13 +538,13 @@ public class A2aTaskDispatchService {
     }
 
     public record DispatchPreparation(
-            String taskId, DispatchCommand command, String skipReason) {
-        public static DispatchPreparation ready(String taskId, DispatchCommand command) {
-            return new DispatchPreparation(taskId, command, null);
+            String taskId, DispatchCommand command, String classification, String skipReason) {
+        public static DispatchPreparation ready(String taskId, DispatchCommand command, String classification) {
+            return new DispatchPreparation(taskId, command, classification, null);
         }
 
         public static DispatchPreparation skipped(String taskId, String reason) {
-            return new DispatchPreparation(taskId, null, reason);
+            return new DispatchPreparation(taskId, null, null, reason);
         }
 
         public boolean executable() {

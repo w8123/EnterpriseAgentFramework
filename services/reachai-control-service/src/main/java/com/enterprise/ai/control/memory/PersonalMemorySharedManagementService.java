@@ -21,8 +21,19 @@ public class PersonalMemorySharedManagementService {
     }
 
     public List<SharedSystem> systems(PersonalMemoryPrincipal owner) {
-        return links.linkedOwners(owner).stream().map(peer -> new SharedSystem(peer.linkId(),
-                peer.owner().ownerDomain().substring("BUSINESS:".length()), accountHint(peer.owner().runtimeUserId()))).toList();
+        return links.sharingPaths(owner).stream().map(path -> {
+            var peer = path.peer();
+            String domain = peer.owner().ownerDomain();
+            String systemCode = domain != null && domain.startsWith("BUSINESS:")
+                    ? domain.substring("BUSINESS:".length())
+                    : "platform";
+            String rawAccount = peer.owner().username() != null && !peer.owner().username().isBlank()
+                    ? peer.owner().username()
+                    : peer.owner().runtimeUserId();
+            return new SharedSystem(peer.linkId(), systemCode, accountHint(rawAccount),
+                    !PersonalMemoryIdentityLinkLookup.isPersonnelLink(peer.linkId()),
+                    path.alsoInDirectory() || PersonalMemoryIdentityLinkLookup.isPersonnelLink(peer.linkId()));
+        }).toList();
     }
 
     public MemoryPage list(PersonalMemoryPrincipal owner, long linkId, String keyword, Integer limit, Integer offset) {
@@ -50,5 +61,5 @@ public class PersonalMemorySharedManagementService {
         return "•••" + account.substring(account.offsetByCodePoints(0, count - keep));
     }
 
-    public record SharedSystem(long linkId, String projectCode, String accountHint) { }
+    public record SharedSystem(long linkId, String projectCode, String accountHint, boolean explicit, boolean directory) { }
 }

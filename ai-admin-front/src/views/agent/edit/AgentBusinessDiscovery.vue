@@ -7,7 +7,7 @@ import { normalizeActiveModelInstances } from '@/utils/modelSelection'
 import type { ModelInstance } from '@/types/model'
 import { discoveryConfig, updateDiscovery, strategyNames } from './businessDiscovery'
 
-const props = defineProps<{ projectCode?: string | null }>()
+const props = defineProps<{ projectCode?: string | null; independentAgentId?: string }>()
 const raw = defineModel<string>({ required: true })
 const settings = computed(() => discoveryConfig(raw.value)?.settings)
 const models = [
@@ -16,7 +16,7 @@ const models = [
 ] as const
 const catalog = ref<ModelInstance[]>([])
 const failed = ref(false)
-const allowed = canLoadModelCatalog()
+const allowed = !!props.independentAgentId || canLoadModelCatalog()
 const available = computed(() => catalog.value.filter(m => !m.projectCode || m.projectCode === props.projectCode))
 function update(key: string, value: string | boolean | number) {
   raw.value = updateDiscovery(raw.value, key, value ?? '')
@@ -25,7 +25,9 @@ onMounted(async () => {
   if (!allowed) return
   await Promise.all(models.map(async ({ type }) => {
     try {
-      const { data } = await getModelInstances({ modelType: type })
+      const { data } = await getModelInstances(props.independentAgentId
+        ? { modelType: type, forUse: true, appKind: 'AGENT', appId: props.independentAgentId }
+        : { modelType: type })
       catalog.value.push(...normalizeActiveModelInstances(data, type))
     } catch {
       failed.value = true
@@ -41,7 +43,7 @@ onMounted(async () => {
         <el-radio-button v-for="(label, value) in strategyNames" :key="value" :value="value">{{ label }}</el-radio-button>
       </el-radio-group>
     </AgentSetting>
-    <AgentSetting v-if="settings.strategy === 'AUTO'" title="全量加载上限" help="不超过此数量且目录大小符合预算时，全量提供给模型。包括接口、导航与页面操作。">
+    <AgentSetting v-if="settings.strategy === 'AUTO'" title="全量加载上限" help="不超过此数量且目录大小符合预算时，全量提供给模型。">
       <el-input-number :model-value="settings.threshold" aria-label="全量加载上限" :min="1" :max="64" :precision="0"
         @change="update('threshold', $event ?? 12)" />
     </AgentSetting>
@@ -64,7 +66,7 @@ onMounted(async () => {
     </div>
     <small v-if="failed">部分模型列表加载失败，已保留原配置。</small>
   </section>
-  <p v-else>请先修正高级设置中的扩展配置，再编辑业务检索设置。</p>
+  <p v-else>业务检索配置格式无效，请联系应用维护者修正后重新加载。</p>
 </template>
 
 <style scoped>

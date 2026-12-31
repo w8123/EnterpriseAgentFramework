@@ -52,13 +52,9 @@ export interface ApproverOptions {
   roles: Array<{ code: string; label: string }>
 }
 
-export function listWorkflowApprovals(scope: WorkflowApprovalScope = 'pending') {
-  return controlRequest.get<{ items: WorkflowApprovalItem[] }>('/api/me/workflow-approvals',
-    { params: { scope }, errorFeedback: 'local' })
-}
-
-export function countWorkflowApprovals() {
-  return controlRequest.get<{ count: number }>('/api/me/workflow-approvals/count', { errorFeedback: 'local' })
+export function listWorkflowApprovals(scope: WorkflowApprovalScope = 'pending', interactionId?: string, cursor?: string) {
+  return controlRequest.get<{ items: WorkflowApprovalItem[]; cursor?: string | null }>('/api/me/workflow-approvals',
+    { params: { scope, interactionId, cursor }, errorFeedback: 'local' })
 }
 
 export function decideWorkflowApproval(interactionId: string, decision: 'approve' | 'reject', comment?: string) {

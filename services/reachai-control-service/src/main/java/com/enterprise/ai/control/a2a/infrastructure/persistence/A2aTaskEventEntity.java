@@ -23,8 +23,6 @@ public class A2aTaskEventEntity {
     private String resourceType;
     private String resourceId;
     private String safeSummary;
-    private String safePayloadJson;
-    private Long runtimeSequence;
     private String traceId;
     private LocalDateTime createdAt;
 }

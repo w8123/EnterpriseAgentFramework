@@ -3,6 +3,8 @@ package com.enterprise.ai.reach.spring;
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestHeaders;
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner;
 import com.enterprise.ai.reach.sdk.graph.ReachAgentGraph;
+import com.enterprise.ai.reach.sdk.graph.ReachGraph;
+import com.enterprise.ai.reach.sdk.graph.ReachGraphSpec;
 import com.enterprise.ai.reach.sdk.agent.ReachAgent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.util.StringUtils;
@@ -30,7 +32,16 @@ public class ReachAiAgentGraphClient {
     }
 
     public String sync(List<ReachAgentGraph> graphs) {
-        return syncDefinitions("agent-graphs", "graphs", graphs == null ? new ArrayList<ReachAgentGraph>() : graphs);
+        List<ReachAgentGraph> definitions = graphs == null ? new ArrayList<ReachAgentGraph>() : graphs;
+        for (ReachAgentGraph graph : definitions) {
+            for (ReachGraphSpec.Node node : graph.getGraphSpec().getNodes()) {
+                String type = node.getType().trim().toUpperCase(java.util.Locale.ROOT);
+                String invalid = ReachGraph.invalidNodeField(type,
+                        node.getConfig() == null ? java.util.Collections.emptyMap() : node.getConfig());
+                if (invalid != null) throw new IllegalArgumentException(type + " invalid config." + invalid);
+            }
+        }
+        return syncDefinitions("agent-graphs", "graphs", definitions);
     }
 
     public String syncAgents(List<ReachAgent> definitions) {
@@ -46,7 +57,7 @@ public class ReachAiAgentGraphClient {
         Map<String, Object> request = new LinkedHashMap<String, Object>();
         request.put("syncId", UUID.randomUUID().toString());
         request.put("source", "STARTER");
-        request.put("apply", Boolean.TRUE);
+        if ("agent-graphs".equals(resource)) request.put("apply", Boolean.TRUE);
         request.put(collection, definitions);
         return post(projectCode, resource + "/sync", request);
     }

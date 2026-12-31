@@ -17,20 +17,23 @@ import static org.mockito.Mockito.when;
 
 class RuntimeProjectWorkflowExecutionStoreTest {
 
+    @org.junit.jupiter.api.extension.RegisterExtension
+    final WorkflowPersistenceFixture persistence = new WorkflowPersistenceFixture();
+
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @Test
-    void missingUpgradeTableLogsFallbackWarningOnceAndPreservesInMemorySemantics() {
+    void storageFailureCannotClaimOrReturnLocalEvidenceAndSharedMapperDeduplicates() {
         RuntimeProjectWorkflowExecutionMapper failingMapper = mock(RuntimeProjectWorkflowExecutionMapper.class);
         InvalidDataAccessResourceUsageException missingTable = new InvalidDataAccessResourceUsageException(
                 "Table 'reach_ai.runtime_project_workflow_execution' doesn't exist");
-        when(failingMapper.insert(any())).thenThrow(missingTable);
+        when(failingMapper.insert(any(RuntimeProjectWorkflowExecutionEntity.class))).thenThrow(missingTable);
         when(failingMapper.selectById(any())).thenThrow(missingTable);
         when(failingMapper.selectList(any())).thenThrow(missingTable);
         when(failingMapper.selectOne(any())).thenThrow(missingTable);
 
         RuntimeProjectWorkflowExecutionStore store = new RuntimeProjectWorkflowExecutionStore(failingMapper, objectMapper);
-        assertFalse(store.hasLoggedDbFallbackWarning());
 
         RuntimeProjectWorkflowExecutionService.ExecutionView view = new RuntimeProjectWorkflowExecutionService.ExecutionView(
                 "exec_101",
@@ -55,10 +58,29 @@ class RuntimeProjectWorkflowExecutionStoreTest {
                 "idem-101",
                 "ORD-101");
 
+        var offline = store;
+        var unavailable = org.junit.jupiter.api.Assertions.assertThrows(
+                RuntimeProjectWorkflowExecutionService.ExecutionException.class,
+                () -> offline.claimIdempotent(10L, "erp", "idem-101", "fp-101", view));
+        assertEquals(503, unavailable.status());
+        org.junit.jupiter.api.Assertions.assertThrows(NullPointerException.class,
+                () -> new RuntimeProjectWorkflowExecutionStore(null, objectMapper));
+        for (org.junit.jupiter.api.function.Executable query : List.<org.junit.jupiter.api.function.Executable>of(
+                () -> offline.findById("erp", "exec_101"),
+                () -> offline.findByWorkflowId("erp", "wf_1", "exec_101"),
+                () -> offline.findOtelTrace("erp", "exec_101"),
+                () -> offline.listByBusinessKey("erp", "ORD-101", 10))) {
+            assertEquals(503, org.junit.jupiter.api.Assertions.assertThrows(
+                    RuntimeProjectWorkflowExecutionService.ExecutionException.class, query).status());
+        }
+        var empty = new RuntimeProjectWorkflowExecutionStore(mock(RuntimeProjectWorkflowExecutionMapper.class), objectMapper);
+        assertEquals(503, org.junit.jupiter.api.Assertions.assertThrows(
+                RuntimeProjectWorkflowExecutionService.ExecutionException.class,
+                () -> empty.claimIdempotent(10L, "erp", "idem-101", "fp-101", view)).status());
+        store = persistence.executionStore(objectMapper);
         RuntimeProjectWorkflowExecutionStore.ClaimOutcome first = store.claimIdempotent(
                 10L, "erp", "idem-101", "fp-101", view);
         assertTrue(first.claimed());
-        assertTrue(store.hasLoggedDbFallbackWarning());
 
         RuntimeProjectWorkflowExecutionStore.ClaimOutcome duplicate = store.claimIdempotent(
                 10L, "erp", "idem-101", "fp-101", view);

@@ -101,6 +101,11 @@ final class RuntimeExecutionContextSupport {
         if (result == null) {
             return null;
         }
+        if (context != null && Boolean.TRUE.equals(context.get(RuntimeNodeEffects.CHECKPOINT_KEY))) {
+            var metadata = new LinkedHashMap<>(result.metadata());
+            metadata.put("sideEffectCommitted", true);
+            result = result.withMetadata(metadata);
+        }
         return result.withResumeCheckpoint(snapshotLiveContext(context));
     }
 

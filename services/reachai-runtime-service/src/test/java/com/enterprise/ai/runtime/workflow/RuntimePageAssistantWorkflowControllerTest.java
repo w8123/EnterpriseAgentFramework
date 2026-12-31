@@ -29,7 +29,7 @@ class RuntimePageAssistantWorkflowControllerTest {
         var command = new RuntimePageAssistantWorkflowController.AttachCommand(7L, "orders", null, "model-1", null, "a".repeat(64), false);
         RuntimePageAssistantWorkflowAttachment attachment = new RuntimePageAssistantWorkflowAttachment(
                 "agent-1", "orders-page-copilot", "wf-1", "orders-page-assistant",
-                "orders_page_assistant", 21L, 2, "ACTIVE", true);
+                "orders_page_assistant", 21L, 2, "ACTIVE", true, null);
         var expected = new PageAssistantAttachRequest(7L, "orders", null, "model-1", "platform-user:42", null, "a".repeat(64), false);
         when(service.attachReviewed("wf-1", expected)).thenReturn(attachment);
 

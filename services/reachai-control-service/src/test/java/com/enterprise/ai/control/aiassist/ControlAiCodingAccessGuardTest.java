@@ -100,6 +100,20 @@ class ControlAiCodingAccessGuardTest {
     }
 
     @Test
+    void rejectsTopLevelProjectIdWithoutWorkflowIdentity() {
+        CapabilityProjectOnboardingClient capabilityClient = mock(CapabilityProjectOnboardingClient.class);
+        RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);
+        ControlAiCodingAccessGuard guard = new ControlAiCodingAccessGuard(capabilityClient, runtimeClient);
+        when(runtimeClient.workflowAiCodingContext("wf-1")).thenReturn(ResponseEntity.ok(Map.of("projectId", 7L)));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> guard.requireWorkflowAccess("wf-1", "rac_secret"));
+
+        assertEquals(HttpStatus.BAD_GATEWAY, error.getStatusCode());
+        verifyNoInteractions(capabilityClient);
+    }
+
+    @Test
     void rejectsMissingWorkflowKeyBeforeRuntimeLookup() {
         CapabilityProjectOnboardingClient capabilityClient = mock(CapabilityProjectOnboardingClient.class);
         RuntimeProxyClient runtimeClient = mock(RuntimeProxyClient.class);

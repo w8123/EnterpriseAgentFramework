@@ -19,7 +19,7 @@ vi.mock('element-plus', () => ({
 
 beforeEach(() => vi.resetAllMocks())
 
-function failedPublish(error: unknown, codeDefined = false) {
+function failedPublish(error: unknown, codeDefined = false, review?: { revision: string; passed: boolean; dirty: boolean }) {
   vi.mocked(validateWorkflowVersion).mockResolvedValue({
     data: { valid: true, errors: [], warnings: [] },
   } as any)
@@ -27,7 +27,7 @@ function failedPublish(error: unknown, codeDefined = false) {
   confirmRelease.mockResolvedValue('confirm')
   const publishing = ref(false)
   const publishDialogOpen = ref(true)
-  const publishForm = { version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明' }
+  const publishForm = { version: 'v1.1.0', note: '保留发布说明' }
   const loadStudio = vi.fn()
   const syncPublishedPageAssistant = vi.fn()
   const saveStudio = vi.fn(async () => ({ workflowId: 'wf-orders', revision: 'revision-1' } as any))
@@ -35,7 +35,10 @@ function failedPublish(error: unknown, codeDefined = false) {
     workflowId: ref('wf-orders'),
     studioReadOnly: ref(codeDefined),
     canPublish: ref(true),
-    studio: ref({ workflowId: 'wf-orders', keySlug: 'orders', definitionAuthority: codeDefined ? 'SDK' : 'USER', revision: 'synced-r2' } as any),
+    reviewDirty: ref(!!review?.dirty),
+    studio: ref({ workflowId: 'wf-orders', keySlug: 'orders', definitionAuthority: codeDefined ? 'SDK' : 'USER',
+      revision: 'synced-r2', improvementReview: review && { revision: review.revision, evaluation: { passed: review.passed } },
+    } as any),
     nodes: ref([]),
     graphLintErrors: computed(() => []),
     graphLintWarnings: computed(() => []),
@@ -56,6 +59,31 @@ function failedPublish(error: unknown, codeDefined = false) {
 }
 
 describe('useWorkflowStudioRelease', () => {
+  it('warns about full publication and rejects updatedAt without a draft revision', async () => {
+    const action = failedPublish(new Error('unexpected publish'))
+    action.saveStudio.mockResolvedValueOnce({ workflowId: 'wf-orders', updatedAt: '2026-10-21' })
+    await action.handlePublishWorkflow()
+    expect(confirmRelease).toHaveBeenCalledWith(expect.stringContaining('本次为全量发布'), expect.anything(), expect.anything())
+    expect(publishWorkflowVersion).not.toHaveBeenCalled()
+    expect(action.publishDialogOpen.value).toBe(true)
+  })
+
+  it('preserves the exact evaluated revision, without an extra save or implicit reevaluation', async () => {
+    const action = failedPublish(new Error('changed'), false, { revision: 'synced-r2', passed: true, dirty: false })
+    await action.handlePublishWorkflow()
+    expect(action.saveStudio).not.toHaveBeenCalled()
+    expect(publishWorkflowVersion).toHaveBeenCalledWith('wf-orders', expect.objectContaining({ baseRevision: 'synced-r2' }), expect.anything())
+  })
+  it.each([
+    { revision: 'synced-r2', passed: true, dirty: true },
+    { revision: 'synced-r1', passed: true, dirty: false },
+    { revision: 'synced-r2', passed: false, dirty: false },
+  ])('rejects dirty, stale or failing review %j', async review => {
+    const action = failedPublish(new Error('unexpected'), false, review)
+    await action.handlePublishWorkflow()
+    expect(action.saveStudio).not.toHaveBeenCalled()
+    expect(publishWorkflowVersion).not.toHaveBeenCalled()
+  })
   it('publishes the reviewed SDK revision without writing the canvas', async () => {
     const actions = failedPublish(new Error('revision changed'), true)
     await actions.handlePublishWorkflow()
@@ -74,11 +102,11 @@ describe('useWorkflowStudioRelease', () => {
     expect(String(messages[messages.length - 1]?.[0])).not.toContain('HTTP_API_SOURCE_NOT_READY')
     expect(publishWorkflowVersion).toHaveBeenCalledTimes(1)
     expect(publishWorkflowVersion).toHaveBeenCalledWith('wf-orders', {
-      version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明', baseRevision: 'revision-1',
+      version: 'v1.1.0', note: '保留发布说明', baseRevision: 'revision-1',
     }, { errorFeedback: 'local' })
     expect(actions.publishDialogOpen.value).toBe(true)
     expect(actions.publishing.value).toBe(false)
-    expect(actions.publishForm).toEqual({ version: 'v1.1.0', rolloutPercent: 100, note: '保留发布说明' })
+    expect(actions.publishForm).toEqual({ version: 'v1.1.0', note: '保留发布说明' })
     expect(actions.loadStudio).not.toHaveBeenCalled()
     expect(actions.syncPublishedPageAssistant).not.toHaveBeenCalled()
     expect(ElMessage.success).not.toHaveBeenCalled()
@@ -118,7 +146,7 @@ describe('useWorkflowStudioRelease', () => {
       publishDialogOpen,
       releaseErrors: ref([]),
       releaseWarnings: ref([]),
-      publishForm: { version: 'v1', rolloutPercent: 100, note: '' },
+      publishForm: { version: 'v1', note: '' },
       validateWorkingCopy,
       saveStudio: vi.fn(),
       loadStudio: vi.fn(),
@@ -155,7 +183,7 @@ describe('useWorkflowStudioRelease', () => {
       publishDialogOpen: ref(false),
       releaseErrors: ref([]),
       releaseWarnings: ref([]),
-      publishForm: { version: 'v1.1.0', rolloutPercent: 100, note: '' },
+      publishForm: { version: 'v1.1.0', note: '' },
       validateWorkingCopy: vi.fn(async () => ({ valid: true, errors: [], warnings: [] })),
       saveStudio: vi.fn(async () => ({ workflowId: 'wf-1', revision: 'revision-1' } as any)),
       loadStudio: vi.fn(async () => ({ workflowId: 'wf-1' } as any)),
@@ -189,7 +217,7 @@ describe('useWorkflowStudioRelease', () => {
       publishDialogOpen: ref(false),
       releaseErrors: ref([]),
       releaseWarnings: ref([]),
-      publishForm: { version: 'v1.1.0', rolloutPercent: 100, note: '' },
+      publishForm: { version: 'v1.1.0', note: '' },
       validateWorkingCopy: vi.fn(async () => ({ valid: true, errors: [], warnings: [] })),
       saveStudio: vi.fn(async () => ({ workflowId: 'wf-1', revision: 'revision-1' } as any)),
       loadStudio: vi.fn(async () => ({ workflowId: 'wf-1' } as any)),

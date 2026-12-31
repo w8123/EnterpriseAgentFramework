@@ -1,15 +1,14 @@
 package com.enterprise.ai.control.prompt;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -20,7 +19,6 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -29,9 +27,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,7 +37,6 @@ import java.util.regex.Pattern;
 @Service
 public class ControlPromptRegistryService {
 
-    private static final Logger log = LoggerFactory.getLogger(ControlPromptRegistryService.class);
     private static final Pattern PROJECT_CODE_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_-]{0,95}");
     private static final Pattern PROMPT_KEY_PATTERN = Pattern.compile("[a-z][a-z0-9_.-]{1,95}");
     private static final Pattern LABEL_PATTERN = Pattern.compile("[a-z][a-z0-9_-]{1,31}");
@@ -53,19 +47,12 @@ public class ControlPromptRegistryService {
     private final ControlPromptVersionMapper versionMapper;
     private final ObjectMapper objectMapper;
 
-    private final AtomicBoolean dbFallbackWarned = new AtomicBoolean(false);
-    private final AtomicLong memoryTemplateIdSeq = new AtomicLong(1L);
-    private final AtomicLong memoryVersionIdSeq = new AtomicLong(1L);
-    private final ConcurrentHashMap<String, ControlPromptTemplateEntity> memoryTemplates = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, List<ControlPromptVersionEntity>> memoryVersions = new ConcurrentHashMap<>();
-
-    @Autowired
     public ControlPromptRegistryService(
-            @Autowired(required = false) ControlPromptTemplateMapper templateMapper,
-            @Autowired(required = false) ControlPromptVersionMapper versionMapper,
+            ControlPromptTemplateMapper templateMapper,
+            ControlPromptVersionMapper versionMapper,
             ObjectMapper objectMapper) {
-        this.templateMapper = templateMapper;
-        this.versionMapper = versionMapper;
+        this.templateMapper = Objects.requireNonNull(templateMapper);
+        this.versionMapper = Objects.requireNonNull(versionMapper);
         this.objectMapper = objectMapper;
     }
 
@@ -154,12 +141,40 @@ public class ControlPromptRegistryService {
             Map<String, Object> toSnapshot) {
     }
 
-    public synchronized PromptVersionView publishVersion(PublishPromptCommand cmd, String actor) {
+    @Transactional
+    public PromptVersionView publishVersion(PublishPromptCommand cmd, String actor) {
         if (cmd == null) {
             throw badRequest("prompt payload is required");
         }
         String projectCode = requireProjectCode(cmd.projectCode());
         String promptKey = requirePromptKey(cmd.promptKey());
+        var template = findProjectTemplate(projectCode, promptKey, true);
+        return persistVersion(cmd, actor, projectCode, promptKey, template).view();
+    }
+
+    public record IndependentVersion(long templateId, @JsonUnwrapped PromptVersionView view) { }
+    public record IndependentSummary(long templateId, @JsonUnwrapped PromptTemplateSummary summary,
+                                     Set<String> resourceActions) {
+        public IndependentSummary(long templateId, PromptTemplateSummary summary) {
+            this(templateId, summary, Set.of());
+        }
+    }
+
+    @Transactional
+    public IndependentVersion publishIndependent(Long templateId, PublishPromptCommand cmd, String actor) {
+        if (cmd == null || cmd.projectId() != null || StringUtils.hasText(cmd.projectCode())) {
+            throw badRequest("Independent prompts have no project scope");
+        }
+        String key = requirePromptKey(cmd.promptKey());
+        ControlPromptTemplateEntity template = templateId == null ? null : independentTemplate(templateId, true);
+        if (template != null && !key.equals(template.getPromptKey())) {
+            throw badRequest("Prompt key does not match template ID");
+        }
+        return persistVersion(cmd, actor, null, key, template);
+    }
+
+    private IndependentVersion persistVersion(PublishPromptCommand cmd, String actor, String projectCode,
+                                              String promptKey, ControlPromptTemplateEntity template) {
         boolean hasUser = StringUtils.hasText(cmd.userTemplate());
         boolean hasMessages = cmd.messagesTemplate() != null && !cmd.messagesTemplate().isEmpty();
         if (!hasUser && !hasMessages) {
@@ -181,11 +196,11 @@ public class ControlPromptRegistryService {
         validateVariablesSchemaDefinition(cmd.variablesSchema());
 
         LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
-        ControlPromptTemplateEntity template = findTemplate(projectCode, promptKey);
         int nextVersion;
         Map<String, Integer> labels;
         if (template == null) {
             template = new ControlPromptTemplateEntity();
+            template.setResourceMode(projectCode == null ? "INDEPENDENT" : "PROJECT");
             template.setProjectId(cmd.projectId());
             template.setProjectCode(projectCode);
             template.setPromptKey(promptKey);
@@ -222,7 +237,7 @@ public class ControlPromptRegistryService {
             }
         }
         template.setLabelsJson(writeJson(labels));
-        template = saveOrUpdateTemplate(template);
+        saveTemplate(template);
 
         String userTemplate = hasUser ? cmd.userTemplate() : "";
         String systemTemplate = cmd.systemTemplate();
@@ -247,29 +262,42 @@ public class ControlPromptRegistryService {
         version.setModelAlias(modelAlias);
         version.setModelOptionsJson(modelOptionsJson);
         version.setOutputSchemaJson(outputSchemaJson);
-        version.setCommitMessage(trimOrNull(cmd.commitMessage(), 512));
+        version.setCommitMessage(trimOrNull(cmd.commitMessage(), 256));
         version.setContentDigest(computeDigest(systemTemplate, userTemplate, messagesJson,
                 varsSchemaJson, modelAlias, modelOptionsJson, outputSchemaJson));
         version.setCreatedBy(actor);
         version.setCreatedAt(now);
-        saveVersion(version);
+        if (versionMapper.insert(version) != 1) {
+            throw new IllegalStateException("Prompt version was not saved");
+        }
 
-        return toVersionView(template, version, null);
+        return new IndependentVersion(template.getId(), toVersionView(template, version, null));
     }
 
-    public synchronized PromptTemplateSummary assignLabel(String projectCode,
-                                                          String promptKey,
-                                                          String rawLabel,
-                                                          int versionNumber,
-                                                          String actor) {
+    @Transactional
+    public PromptTemplateSummary assignLabel(String projectCode,
+                                             String promptKey,
+                                             String rawLabel,
+                                             int versionNumber,
+                                             String actor) {
         String proj = requireProjectCode(projectCode);
         String key = requirePromptKey(promptKey);
+        return updateLabel(requireProjectTemplate(proj, key, true), rawLabel, versionNumber, actor);
+    }
+
+    @Transactional
+    public IndependentSummary assignIndependentLabel(long id, String rawLabel, int versionNumber, String actor) {
+        return new IndependentSummary(id, updateLabel(independentTemplate(id, true), rawLabel, versionNumber, actor));
+    }
+
+    private PromptTemplateSummary updateLabel(ControlPromptTemplateEntity template, String rawLabel,
+                                              int versionNumber, String actor) {
+        String key = template.getPromptKey();
         String label = requireLabel(rawLabel);
         if ("latest".equals(label)) {
             throw badRequest("'latest' is reserved and automatically tracks latestVersion");
         }
-        ControlPromptTemplateEntity template = requireTemplate(proj, key);
-        ControlPromptVersionEntity ver = findVersion(proj, key, versionNumber);
+        ControlPromptVersionEntity ver = findTemplateVersion(template, versionNumber);
         if (ver == null) {
             throw notFound("Prompt version not found: " + key + "@v" + versionNumber);
         }
@@ -278,40 +306,87 @@ public class ControlPromptRegistryService {
         template.setLabelsJson(writeJson(labels));
         template.setUpdatedBy(actor);
         template.setUpdatedAt(LocalDateTime.now(ZoneOffset.UTC));
-        template = saveOrUpdateTemplate(template);
+        saveTemplate(template);
         return toTemplateSummary(template);
+    }
+
+    private void saveTemplate(ControlPromptTemplateEntity template) {
+        int affected = template.getId() == null ? templateMapper.insert(template) : templateMapper.updateById(template);
+        if (affected != 1 || template.getId() == null || template.getId() <= 0) {
+            throw new IllegalStateException("Prompt template was not saved");
+        }
+    }
+
+    private ControlPromptTemplateEntity independentTemplate(long id, boolean lock) {
+        var query = independentTemplates().eq(ControlPromptTemplateEntity::getId, id);
+        if (lock) {
+            query.last("FOR UPDATE");
+        }
+        ControlPromptTemplateEntity template = templateMapper.selectOne(query);
+        if (template == null) {
+            throw notFound("Independent prompt template not found");
+        }
+        return template;
+    }
+
+    private LambdaQueryWrapper<ControlPromptTemplateEntity> independentTemplates() {
+        return Wrappers.<ControlPromptTemplateEntity>lambdaQuery()
+                .eq(ControlPromptTemplateEntity::getResourceMode, "INDEPENDENT")
+                .isNull(ControlPromptTemplateEntity::getProjectId)
+                .isNull(ControlPromptTemplateEntity::getProjectCode)
+                .eq(ControlPromptTemplateEntity::getStatus, "ACTIVE");
+    }
+
+    public List<IndependentSummary> listIndependent(Set<String> granted) {
+        if (granted == null || granted.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = granted.stream().map(Long::valueOf).toList();
+        return templateMapper.selectList(independentTemplates()
+                        .in(ControlPromptTemplateEntity::getId, ids)
+                        .orderByDesc(ControlPromptTemplateEntity::getUpdatedAt))
+                .stream().map(t -> new IndependentSummary(t.getId(), toTemplateSummary(t))).toList();
+    }
+
+    private LambdaQueryWrapper<ControlPromptVersionEntity> templateVersions(ControlPromptTemplateEntity template) {
+        var query = Wrappers.<ControlPromptVersionEntity>lambdaQuery()
+                .eq(ControlPromptVersionEntity::getTemplateId, template.getId())
+                .eq(ControlPromptVersionEntity::getPromptKey, template.getPromptKey());
+        return "INDEPENDENT".equals(template.getResourceMode())
+                ? query.isNull(ControlPromptVersionEntity::getProjectCode)
+                : query.eq(ControlPromptVersionEntity::getProjectCode, template.getProjectCode());
+    }
+
+    private ControlPromptVersionEntity findTemplateVersion(ControlPromptTemplateEntity template, int version) {
+        return versionMapper.selectOne(templateVersions(template)
+                .eq(ControlPromptVersionEntity::getVersionNumber, version));
+    }
+
+    public List<IndependentVersion> listIndependentVersions(long id) {
+        var template = independentTemplate(id, false);
+        return versionMapper.selectList(templateVersions(template)
+                        .orderByDesc(ControlPromptVersionEntity::getVersionNumber))
+                .stream().map(v -> new IndependentVersion(id, toVersionView(template, v, null))).toList();
+    }
+
+    public IndependentVersion getIndependent(long id, Integer version, String label) {
+        return new IndependentVersion(id, resolve(independentTemplate(id, false), version, label));
     }
 
     public List<PromptTemplateSummary> listTemplates(String projectCode) {
         String proj = requireProjectCode(projectCode);
-        if (templateMapper != null) {
-            try {
-                List<ControlPromptTemplateEntity> rows = templateMapper.selectList(
-                        Wrappers.<ControlPromptTemplateEntity>lambdaQuery()
-                                .eq(ControlPromptTemplateEntity::getProjectCode, proj)
-                                .orderByDesc(ControlPromptTemplateEntity::getUpdatedAt));
-                if (rows != null && !rows.isEmpty()) {
-                    return rows.stream().map(this::toTemplateSummary).toList();
-                }
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        String prefix = proj + ":";
-        return memoryTemplates.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(prefix))
-                .map(Map.Entry::getValue)
-                .sorted(Comparator.comparing(ControlPromptTemplateEntity::getPromptKey))
-                .map(this::toTemplateSummary)
-                .toList();
+        return templateMapper.selectList(projectTemplates(proj)
+                        .orderByDesc(ControlPromptTemplateEntity::getUpdatedAt))
+                .stream().map(this::toTemplateSummary).toList();
     }
 
     public List<PromptVersionView> listVersions(String projectCode, String promptKey) {
         String proj = requireProjectCode(projectCode);
         String key = requirePromptKey(promptKey);
-        ControlPromptTemplateEntity template = requireTemplate(proj, key);
-        List<ControlPromptVersionEntity> rows = listVersionEntities(proj, key);
-        return rows.stream().map(v -> toVersionView(template, v, null)).toList();
+        var template = requireProjectTemplate(proj, key, false);
+        return versionMapper.selectList(templateVersions(template)
+                        .orderByDesc(ControlPromptVersionEntity::getVersionNumber))
+                .stream().map(v -> toVersionView(template, v, null)).toList();
     }
 
     public PromptVersionView getPrompt(String projectCode,
@@ -320,7 +395,11 @@ public class ControlPromptRegistryService {
                                        String label) {
         String proj = requireProjectCode(projectCode);
         String key = requirePromptKey(promptKey);
-        ControlPromptTemplateEntity template = requireTemplate(proj, key);
+        return resolve(requireProjectTemplate(proj, key, false), versionNumber, label);
+    }
+
+    private PromptVersionView resolve(ControlPromptTemplateEntity template, Integer versionNumber, String label) {
+        String key = template.getPromptKey();
         Map<String, Integer> labels = readLabels(template.getLabelsJson());
         int targetVersion;
         String resolvedLabel = null;
@@ -346,7 +425,7 @@ public class ControlPromptRegistryService {
             resolvedLabel = "latest";
             targetVersion = template.getLatestVersion() == null ? 1 : template.getLatestVersion();
         }
-        ControlPromptVersionEntity ver = findVersion(proj, key, targetVersion);
+        ControlPromptVersionEntity ver = findTemplateVersion(template, targetVersion);
         if (ver == null) {
             throw notFound("Prompt version not found: " + key + "@v" + targetVersion);
         }
@@ -358,7 +437,10 @@ public class ControlPromptRegistryService {
                                            Integer versionNumber,
                                            String label,
                                            Map<String, Object> variables) {
-        PromptVersionView prompt = getPrompt(projectCode, promptKey, versionNumber, label);
+        return render(getPrompt(projectCode, promptKey, versionNumber, label), variables);
+    }
+
+    RenderedPromptView render(PromptVersionView prompt, Map<String, Object> variables) {
         Map<String, Object> resolvedVars = validateAndApplyDefaults(prompt.variablesSchema(), variables);
         String renderedSystem = StringUtils.hasText(prompt.systemTemplate())
                 ? interpolate(prompt.systemTemplate(), resolvedVars)
@@ -402,6 +484,12 @@ public class ControlPromptRegistryService {
                                               int toVersion) {
         PromptVersionView left = getPrompt(projectCode, promptKey, fromVersion, null);
         PromptVersionView right = getPrompt(projectCode, promptKey, toVersion, null);
+        return diff(left, right);
+    }
+
+    PromptVersionDiffView diff(PromptVersionView left, PromptVersionView right) {
+        int fromVersion = left.version();
+        int toVersion = right.version();
         boolean sysChanged = !Objects.equals(left.systemTemplate(), right.systemTemplate());
         boolean userChanged = !Objects.equals(left.userTemplate(), right.userTemplate())
                 || !Objects.equals(left.messagesTemplate(), right.messagesTemplate());
@@ -539,124 +627,26 @@ public class ControlPromptRegistryService {
         return writeJson(val);
     }
 
-    private ControlPromptTemplateEntity requireTemplate(String projectCode, String promptKey) {
-        ControlPromptTemplateEntity found = findTemplate(projectCode, promptKey);
-        if (found == null) {
+    private LambdaQueryWrapper<ControlPromptTemplateEntity> projectTemplates(String projectCode) {
+        return Wrappers.<ControlPromptTemplateEntity>lambdaQuery()
+                .eq(ControlPromptTemplateEntity::getResourceMode, "PROJECT")
+                .eq(ControlPromptTemplateEntity::getProjectCode, projectCode);
+    }
+
+    private ControlPromptTemplateEntity findProjectTemplate(String projectCode, String promptKey, boolean lock) {
+        var query = projectTemplates(projectCode).eq(ControlPromptTemplateEntity::getPromptKey, promptKey);
+        if (lock) {
+            query.last("FOR UPDATE");
+        }
+        return templateMapper.selectOne(query);
+    }
+
+    private ControlPromptTemplateEntity requireProjectTemplate(String projectCode, String promptKey, boolean lock) {
+        var template = findProjectTemplate(projectCode, promptKey, lock);
+        if (template == null) {
             throw notFound("Prompt template not found: " + promptKey);
         }
-        return found;
-    }
-
-    private ControlPromptTemplateEntity findTemplate(String projectCode, String promptKey) {
-        if (templateMapper != null) {
-            try {
-                ControlPromptTemplateEntity db = templateMapper.selectOne(
-                        Wrappers.<ControlPromptTemplateEntity>lambdaQuery()
-                                .eq(ControlPromptTemplateEntity::getProjectCode, projectCode)
-                                .eq(ControlPromptTemplateEntity::getPromptKey, promptKey)
-                                .last("LIMIT 1"));
-                if (db != null) return db;
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        return memoryTemplates.get(projectCode + ":" + promptKey);
-    }
-
-    private ControlPromptTemplateEntity saveOrUpdateTemplate(ControlPromptTemplateEntity entity) {
-        if (templateMapper != null) {
-            try {
-                if (entity.getId() == null) {
-                    templateMapper.insert(entity);
-                } else {
-                    templateMapper.updateById(entity);
-                }
-                memoryTemplates.put(entity.getProjectCode() + ":" + entity.getPromptKey(), entity);
-                return entity;
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        if (entity.getId() == null) {
-            entity.setId(memoryTemplateIdSeq.getAndIncrement());
-        }
-        memoryTemplates.put(entity.getProjectCode() + ":" + entity.getPromptKey(), entity);
-        return entity;
-    }
-
-    private void saveVersion(ControlPromptVersionEntity version) {
-        if (versionMapper != null) {
-            try {
-                versionMapper.insert(version);
-                rememberVersionInMemory(version);
-                return;
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        if (version.getId() == null) {
-            version.setId(memoryVersionIdSeq.getAndIncrement());
-        }
-        rememberVersionInMemory(version);
-    }
-
-    private void rememberVersionInMemory(ControlPromptVersionEntity version) {
-        String key = version.getProjectCode() + ":" + version.getPromptKey();
-        List<ControlPromptVersionEntity> list = memoryVersions.computeIfAbsent(
-                key, k -> Collections.synchronizedList(new ArrayList<>()));
-        synchronized (list) {
-            list.removeIf(v -> Objects.equals(v.getVersionNumber(), version.getVersionNumber()));
-            list.add(version);
-        }
-    }
-
-    private ControlPromptVersionEntity findVersion(String projectCode, String promptKey, int versionNumber) {
-        if (versionMapper != null) {
-            try {
-                ControlPromptVersionEntity db = versionMapper.selectOne(
-                        Wrappers.<ControlPromptVersionEntity>lambdaQuery()
-                                .eq(ControlPromptVersionEntity::getProjectCode, projectCode)
-                                .eq(ControlPromptVersionEntity::getPromptKey, promptKey)
-                                .eq(ControlPromptVersionEntity::getVersionNumber, versionNumber)
-                                .last("LIMIT 1"));
-                if (db != null) return db;
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        List<ControlPromptVersionEntity> list = memoryVersions.get(projectCode + ":" + promptKey);
-        if (list == null) return null;
-        synchronized (list) {
-            return list.stream()
-                    .filter(v -> v.getVersionNumber() != null && v.getVersionNumber() == versionNumber)
-                    .findFirst()
-                    .orElse(null);
-        }
-    }
-
-    private List<ControlPromptVersionEntity> listVersionEntities(String projectCode, String promptKey) {
-        if (versionMapper != null) {
-            try {
-                List<ControlPromptVersionEntity> rows = versionMapper.selectList(
-                        Wrappers.<ControlPromptVersionEntity>lambdaQuery()
-                                .eq(ControlPromptVersionEntity::getProjectCode, projectCode)
-                                .eq(ControlPromptVersionEntity::getPromptKey, promptKey)
-                                .orderByDesc(ControlPromptVersionEntity::getVersionNumber));
-                if (rows != null && !rows.isEmpty()) {
-                    return rows;
-                }
-            } catch (DataAccessException ex) {
-                warnDbFallback(ex);
-            }
-        }
-        List<ControlPromptVersionEntity> list = memoryVersions.get(projectCode + ":" + promptKey);
-        if (list == null) return List.of();
-        synchronized (list) {
-            return list.stream()
-                    .sorted(Comparator.comparingInt((ControlPromptVersionEntity v) ->
-                            v.getVersionNumber() == null ? 0 : v.getVersionNumber()).reversed())
-                    .toList();
-        }
+        return template;
     }
 
     private PromptTemplateSummary toTemplateSummary(ControlPromptTemplateEntity t) {
@@ -746,13 +736,6 @@ public class ControlPromptRegistryService {
         }
     }
 
-    private void warnDbFallback(DataAccessException ex) {
-        if (dbFallbackWarned.compareAndSet(false, true)) {
-            log.warn("control_prompt_* DB access unavailable ({}), falling back to in-memory store",
-                    ex.getClass().getSimpleName());
-        }
-    }
-
     private static String requireProjectCode(String raw) {
         if (!StringUtils.hasText(raw) || !PROJECT_CODE_PATTERN.matcher(raw.trim()).matches()) {
             throw badRequest("Invalid projectCode");
@@ -777,7 +760,9 @@ public class ControlPromptRegistryService {
     private static String trimOrNull(String raw, int maxLen) {
         if (!StringUtils.hasText(raw)) return null;
         String trimmed = raw.trim();
-        return trimmed.length() <= maxLen ? trimmed : trimmed.substring(0, maxLen);
+        if (trimmed.length() <= maxLen) return trimmed;
+        int end = Character.isHighSurrogate(trimmed.charAt(maxLen - 1)) ? maxLen - 1 : maxLen;
+        return trimmed.substring(0, end);
     }
 
     private static ResponseStatusException badRequest(String msg) {

@@ -37,38 +37,42 @@ public class ModelRoutingService {
 
     public ChatResponse chat(ChatRequest request) {
         List<ModelInstanceRuntime> candidates = resolveCandidateChain(
-                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM);
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM,
+                Boolean.TRUE.equals(request.getDisableFallback()));
         return executeWithFallback(eligible(candidates,request,false), "chat",
                 runtime -> openAiCompatibleRuntimeClient.chat(runtime, request));
     }
 
     public Flux<ModelStreamEvent> chatStreamEvents(ChatRequest request) {
         List<ModelInstanceRuntime> candidates = resolveCandidateChain(
-                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM);
-        return streamWithFallback(eligible(candidates,request,true), 0, request);
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.LLM,
+                Boolean.TRUE.equals(request.getDisableFallback()));
+        return streamWithFallback(eligible(candidates, request, true),
+                runtime -> openAiCompatibleRuntimeClient.chatStreamEvents(runtime, request));
     }
 
     public EmbeddingResponse embed(EmbeddingRequest request) {
         List<ModelInstanceRuntime> candidates = resolveCandidateChain(
-                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.EMBEDDING);
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.EMBEDDING, false);
         return executeWithFallback(candidates, "embed",
                 runtime -> openAiCompatibleRuntimeClient.embed(runtime, request.getTexts()));
     }
 
     public RerankResponse rerank(RerankRequest request) {
         List<ModelInstanceRuntime> candidates = resolveCandidateChain(
-                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.RERANKER);
+                request.getModelInstanceId(), request.getFallbackModelInstanceIds(), ModelType.RERANKER, false);
         return executeWithFallback(candidates, "rerank",
                 runtime -> openAiCompatibleRuntimeClient.rerank(runtime, request));
     }
 
-    public static List<ModelInstanceRuntime> eligible(List<ModelInstanceRuntime> chain,ChatRequest request,boolean stream) {
-        var required=ModelFeatures.required(request,stream);
-        var primary=chain.get(0);
-        var context=ModelMeter.Call.current();
-        return chain.stream().filter(candidate -> candidate==primary ||
-                (ModelFeatures.compatible(primary,candidate) && ModelFeatures.accepts(candidate,required,true)))
-            .map(candidate->stream && candidate.getRevision()!=null ? candidate.toBuilder().call(context).build() : candidate).toList();
+    /** Both callers have already checked project ownership, type and model compatibility. */
+    public static List<ModelInstanceRuntime> eligible(List<ModelInstanceRuntime> chain, ChatRequest request, boolean stream) {
+        var required = ModelFeatures.required(request, stream);
+        var primary = chain.get(0);
+        var context = stream ? ModelMeter.Call.current() : null;
+        return chain.stream()
+                .filter(candidate -> candidate == primary || ModelFeatures.accepts(candidate, required, true))
+                .map(candidate -> stream ? candidate.toBuilder().call(context).build() : candidate).toList();
     }
 
     public static boolean isRetryableFailoverError(Throwable error) {
@@ -100,7 +104,7 @@ public class ModelRoutingService {
         return out;
     }
 
-    private <T> T executeWithFallback(List<ModelInstanceRuntime> candidates,
+    public static <T> T executeWithFallback(List<ModelInstanceRuntime> candidates,
                                       String operation,
                                       Function<ModelInstanceRuntime, T> action) {
         RuntimeException lastError = null;
@@ -120,14 +124,18 @@ public class ModelRoutingService {
         throw lastError != null ? lastError : new BizException(502, "模型调用失败，无可用候选模型实例");
     }
 
-    private Flux<ModelStreamEvent> streamWithFallback(List<ModelInstanceRuntime> candidates,
-                                                      int index,
-                                                      ChatRequest request) {
+    public static Flux<ModelStreamEvent> streamWithFallback(List<ModelInstanceRuntime> candidates,
+            Function<ModelInstanceRuntime, Flux<ModelStreamEvent>> action) {
+        return Flux.defer(() -> streamWithFallback(candidates, 0, action));
+    }
+
+    private static Flux<ModelStreamEvent> streamWithFallback(List<ModelInstanceRuntime> candidates, int index,
+            Function<ModelInstanceRuntime, Flux<ModelStreamEvent>> action) {
         ModelInstanceRuntime candidate = candidates.get(index);
         boolean hasNextCandidate = index + 1 < candidates.size();
         AtomicBoolean emitted = new AtomicBoolean(false);
         AtomicReference<ModelStreamEvent> suppressedPreEmitError = new AtomicReference<>();
-        return Flux.defer(() -> openAiCompatibleRuntimeClient.chatStreamEvents(candidate, request))
+        return Flux.defer(() -> action.apply(candidate))
                 .concatMap(ev -> {
                     if (isSubstantiveStreamEvent(ev)) {
                         emitted.set(true);
@@ -156,7 +164,7 @@ public class ModelRoutingService {
                         suppressedPreEmitError.set(null);
                         log.warn("model.stream.fallback prev={} next={} reason={}",
                                 candidate.getId(), candidates.get(index + 1).getId(), err.getMessage());
-                        return streamWithFallback(candidates, index + 1, request);
+                    return streamWithFallback(candidates, index + 1, action);
                     }
                     ModelStreamEvent heldError = suppressedPreEmitError.getAndSet(null);
                     if (heldError != null) {
@@ -172,9 +180,12 @@ public class ModelRoutingService {
 
     private List<ModelInstanceRuntime> resolveCandidateChain(String primaryId,
                                                              List<String> requestFallbacks,
-                                                             ModelType expectedType) {
+                                                             ModelType expectedType, boolean disableFallback) {
         ModelInstanceRuntime primary = resolveRuntime(primaryId);
         assertModelType(primary, expectedType);
+        // The signed application scope authorizes the selected model only. Instance-level
+        // defaults cannot silently add another billable target.
+        if (disableFallback || ModelMeter.Call.current().independent()) return List.of(primary);
 
         LinkedHashSet<String> seenIds = new LinkedHashSet<>();
         seenIds.add(primaryId.trim());

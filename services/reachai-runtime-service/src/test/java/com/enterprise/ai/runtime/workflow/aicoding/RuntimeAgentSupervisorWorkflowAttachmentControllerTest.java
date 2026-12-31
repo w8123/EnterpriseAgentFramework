@@ -23,7 +23,8 @@ class RuntimeAgentSupervisorWorkflowAttachmentControllerTest {
                 new RuntimeAgentSupervisorWorkflowAttachmentController(service);
         RuntimeWorkflowAgentAttachmentPort.AttachRequest request =
                 new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
-                        "wf-1", null, "orders-page-copilot", "model-1", "Cursor");
+                        "wf-1", null, "orders-page-copilot", "model-1", "Cursor",
+                        null, null, null, null, null, null, null, null, null, null);
         when(service.attachInKnownProject(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq("orders"), org.mockito.ArgumentMatchers.any())).thenReturn(new RuntimeWorkflowAgentAttachmentPort.AttachmentResult(
                 "workflow-tool-attachment.v1",
                 7L,
@@ -33,7 +34,7 @@ class RuntimeAgentSupervisorWorkflowAttachmentControllerTest {
                 new RuntimeWorkflowAgentAttachmentPort.ActiveConfigRef(21L, 2, "ACTIVE"),
                 "chat_flow",
                 true,
-                false));
+                false, null));
 
         ResponseEntity<?> response = controller.attach(identity(), 7L, reviewed(request));
 
@@ -57,7 +58,8 @@ class RuntimeAgentSupervisorWorkflowAttachmentControllerTest {
                 new RuntimeAgentSupervisorWorkflowAttachmentController(service);
         RuntimeWorkflowAgentAttachmentPort.AttachRequest request =
                 new RuntimeWorkflowAgentAttachmentPort.AttachRequest(
-                        "missing", null, null, null, null);
+                        "missing", null, null, null, null,
+                        null, null, null, null, null, null, null, null, null, null);
         when(service.attachInKnownProject(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq("orders"), org.mockito.ArgumentMatchers.any())).thenThrow(new AiCodingAttachmentException(
                 "WORKFLOW_NOT_FOUND", "workflow not found: missing",
                 org.springframework.http.HttpStatus.NOT_FOUND));
@@ -75,13 +77,15 @@ class RuntimeAgentSupervisorWorkflowAttachmentControllerTest {
         var controller = new RuntimeAgentSupervisorWorkflowAttachmentController(service);
         org.junit.jupiter.api.Assertions.assertThrows(org.springframework.web.server.ResponseStatusException.class,
                 () -> controller.attach(new org.springframework.mock.web.MockHttpServletRequest(), 7L,
-                        new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf", null, null, null, "forged")));
+                        new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf", null, null, null, "forged",
+                        null, null, null, null, null, null, null, null, null, null)));
         org.mockito.Mockito.verifyNoInteractions(service);
     }
     @Test void signedIdentityCannotAttachWithoutReadRevisionAndExplicitTarget() {
         var service = mock(RuntimeAgentSupervisorWorkflowAttachmentService.class);
         var controller = new RuntimeAgentSupervisorWorkflowAttachmentController(service);
-        var response = controller.attach(identity(), 7L, new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf", "agent-1", null, null, "forged"));
+        var response = controller.attach(identity(), 7L, new RuntimeWorkflowAgentAttachmentPort.AttachRequest("wf", "agent-1", null, null, "forged",
+                        null, null, null, null, null, null, null, null, null, null));
         assertEquals(400, response.getStatusCode().value());
         org.mockito.Mockito.verifyNoInteractions(service);
     }

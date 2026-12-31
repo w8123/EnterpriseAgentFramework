@@ -22,7 +22,7 @@ return [
     'credential_key' => env('REACHAI_CREDENTIAL_KEY', ''),
 
     // Callback replay protection. The file store covers one server; several servers need
-    // a shared ReachAI\NonceStore class here (for example a ReachAI\PdoNonceStore subclass).
+    // a ReachAI\NonceStore implementation here, or bind a configured PdoNonceStore in the container.
     'nonce_dir' => env('REACHAI_NONCE_DIR', ''),
     'nonce_store' => null,
 

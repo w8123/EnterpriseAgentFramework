@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ToolParameter } from '@/types/tool'
+import type { AssetParameter } from '@/types/assetParameter'
 import {
   contextIsExecutable,
   diagnosticReasonLabel,
@@ -14,7 +14,7 @@ const hash = 'a'.repeat(64)
 
 describe('business method trial invocation contract helpers', () => {
   it('builds an ephemeral logical tree from accepted dotted declarations without changing input binding', () => {
-    const parameters: ToolParameter[] = [
+    const parameters: AssetParameter[] = [
       { name: 'request', type: 'object', description: '', required: true },
       { name: 'request.customer.id', type: 'string', description: '', required: true },
       { name: 'request.items', type: 'array', description: '', required: false },
@@ -27,7 +27,7 @@ describe('business method trial invocation contract helpers', () => {
   })
 
   it('keeps nested arrays and objects typed while showing a separate sensitive projection', () => {
-    const parameters: ToolParameter[] = [{
+    const parameters: AssetParameter[] = [{
       name: 'request', type: 'object', description: '', required: true, children: [
         { name: 'token', type: 'string', description: '', required: true, metadata: { sensitive: true } },
         { name: 'items', type: 'array', description: '', required: false, children: [
@@ -50,7 +50,7 @@ describe('business method trial invocation contract helpers', () => {
       traceId: 'trace-7',
       projectId: 8,
       projectCode: 'orders',
-      qualifiedName: 'orders.lookup',
+      qualifiedName: 'orders:lookup',
       identityMode: 'PROJECT_CREDENTIAL_NO_BUSINESS_IDENTITY',
       terminal: true,
     }
@@ -77,13 +77,13 @@ describe('business method trial invocation contract helpers', () => {
   it('requires the accepted source hash before enabling an invocation', () => {
     expect(contextIsExecutable({
       contractVersion: 1, name: 'orders.lookup', assetType: 'BUSINESS_METHOD', projectId: 8, projectCode: 'orders',
-      qualifiedName: 'orders.lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
+      qualifiedName: 'orders:lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: hash, sourceContractHash: hash,
       sourceAvailability: 'READY', enabled: true, credentialAvailable: true, businessIdentityRequired: false,
       executable: true, parameters: [],
     })).toBe(true)
     expect(contextIsExecutable({
       contractVersion: 1, name: 'orders.lookup', assetType: 'BUSINESS_METHOD', projectId: 8, projectCode: 'orders',
-      qualifiedName: 'orders.lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: 'b'.repeat(64), sourceContractHash: hash,
+      qualifiedName: 'orders:lookup', currentContractHash: hash, executionRevision: 'd'.repeat(64), acceptedContractHash: 'b'.repeat(64), sourceContractHash: hash,
       sourceAvailability: 'READY', enabled: true, credentialAvailable: true, businessIdentityRequired: false,
       executable: true, parameters: [],
     })).toBe(false)

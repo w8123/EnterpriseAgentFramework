@@ -13,7 +13,6 @@ export default defineConfig({
     environment: 'happy-dom',
     include: [
       'src/views/skill/**/*.test.ts',
-      'src/views/skill-market/**/*.test.ts',
     ],
     css: false,
   },

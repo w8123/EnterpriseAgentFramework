@@ -31,6 +31,7 @@ public class McpProtocolRequestGuard {
     public static final Set<String> ALLOWED_METHODS = Set.of(
             "initialize", "notifications/initialized", "server/discover", "tools/list", "tools/call",
             McpWorkflowBinding.METHOD);
+    private static final Set<String> UI_RESOURCE_METHODS = Set.of("resources/list", "resources/templates/list", "resources/read");
 
     private static final String BEARER_PREFIX = "Bearer ";
 
@@ -65,6 +66,10 @@ public class McpProtocolRequestGuard {
 
     /** Structural JSON-RPC 2.0 validation plus the MCP method whitelist. */
     public ValidatedRequest validate(HttpServletRequest httpRequest, Map<String, Object> body) {
+        return validate(httpRequest, body, false);
+    }
+
+    ValidatedRequest validate(HttpServletRequest httpRequest, Map<String, Object> body, boolean allowUiResources) {
         if (body == null) {
             throw protocolError("MCP_REQUEST_INVALID", "a JSON-RPC 2.0 request body is required");
         }
@@ -80,7 +85,7 @@ public class McpProtocolRequestGuard {
             throw protocolError("MCP_REQUEST_INVALID", "method is required");
         }
         String normalized = text.trim();
-        if (!ALLOWED_METHODS.contains(normalized)) {
+        if (!ALLOWED_METHODS.contains(normalized) && !(allowUiResources && UI_RESOURCE_METHODS.contains(normalized))) {
             throw protocolError("MCP_METHOD_NOT_FOUND", "method not found: " + normalized);
         }
         Map<String, Object> params = params(body.get("params"));

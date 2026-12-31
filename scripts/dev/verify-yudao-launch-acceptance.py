@@ -89,13 +89,6 @@ class Http:
         return result
 
 
-def pages(value):
-    if isinstance(value, list):
-        return value
-    return next((value[key] for key in ("records", "items", "list", "content")
-                 if isinstance(value.get(key), list)), [])
-
-
 def login_platform(base):
     admin = Http(base)
     session = admin.api("POST", "/api/platform/auth/login", body={
@@ -165,9 +158,19 @@ class Employee:
             print("演示员工连接未确认撤销，请在本机管理端核对。", file=sys.stderr)
 
 
+def demo_project_id(admin):
+    projects = admin.api("GET", "/api/scan-projects", params={"keyword": PROJECT})
+    require(isinstance(projects, list), "项目列表格式错误")
+    project_id = next((item["id"] for item in projects if item.get("projectCode") == PROJECT), None)
+    require(project_id is not None, "一键体验的芋道项目尚未完成接入")
+    return project_id
+
+
 def call_log(admin, project_id, employee, tool):
     query = {"connectionId": employee.connection_id, "toolName": tool, "method": "tools/call"}
-    results = pages(admin.api("GET", "/api/mcp/call-logs", params=query))
+    page = admin.api("GET", "/api/mcp/call-logs", params=query)
+    require(isinstance(page, dict) and isinstance(page.get("items"), list), "MCP 调用日志缺少 items 列表")
+    results = page["items"]
     return sorted((row for row in results if str(row.get("projectId")) == str(project_id)),
                   key=lambda row: int(row["id"]))
 
@@ -309,9 +312,7 @@ def main():
     tag = uuid4().hex[:12]
     try:
         admin = login_platform(args.reachai)
-        projects = pages(admin.api("GET", "/api/scan-projects", params={"keyword": PROJECT}))
-        project_id = next((item["id"] for item in projects if item.get("projectCode") == PROJECT), None)
-        require(project_id is not None, "一键体验的芋道项目尚未完成接入")
+        project_id = demo_project_id(admin)
         writer = Employee(admin, args.yudao, WRITER)
         employees.append(writer)
         try:

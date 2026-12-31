@@ -62,10 +62,10 @@ const isBareWidget = computed(() => metric.value != null)
 const widgetTitle = computed(() => {
   if (props.instance.config.title?.trim()) return resolveWidgetTitle(props.instance)
   if (props.instance.widgetKey === 'ranking.agent-top') {
-    return props.context.rangeLabel === '近 24 小时' ? '今日 TOP Agent' : `${props.context.rangeLabel} TOP Agent`
+    return `${props.context.rangeLabel} TOP Agent`
   }
   if (props.instance.widgetKey === 'trend.usage') {
-    return props.context.rangeLabel === '近 24 小时' ? '今日运行态势' : `${props.context.rangeLabel}运行态势`
+    return `${props.context.rangeLabel}运行态势`
   }
   return resolveWidgetTitle(props.instance)
 })
@@ -83,7 +83,6 @@ const projectSummaries = computed(() =>
   <DashboardWidgetFrame
     :instance-id="instance.instanceId"
     :title="widgetTitle"
-    :subtitle="definition?.category === 'KPI' ? undefined : ''"
     :editing="editing"
     :selected="selected"
     :bare="isBareWidget && !restrictedDomains.length"
@@ -129,14 +128,13 @@ const projectSummaries = computed(() =>
       :status="context.runsStatus"
       :items="agentRanking"
       @open="(agent) => emit('openAgent', agent)"
-      @view-all="emit('openAgents')"
       @retry="emit('retryRuns')"
     />
     <DashboardUsageTrend
       v-else-if="instance.widgetKey === 'trend.usage'"
       :status="context.runsStatus"
       :buckets="context.trendBuckets"
-      :range-label="context.rangeLabel"
+      :distinct-users="context.distinctUsers"
       @retry="emit('retryRuns')"
     />
     <WidgetAttention
@@ -144,9 +142,8 @@ const projectSummaries = computed(() =>
       :status="context.runsStatus"
       :items="context.attentionItems"
       :has-signals="context.attentionHasSignals"
-      :sample-count="context.runsData.length"
+      :total-runs="context.totalRuns"
       @open="(target) => emit('openAttention', target)"
-      @view-all="emit('openRunops')"
       @retry="emit('retryRuns')"
     />
     <WidgetProjectCards
@@ -154,7 +151,6 @@ const projectSummaries = computed(() =>
       :status="context.projectStatus"
       :projects="projectSummaries"
       @open="(project) => emit('openProject', project)"
-      @view-all="emit('openProjects')"
       @retry="emit('retryAll')"
     />
     <DashboardTokenDistribution

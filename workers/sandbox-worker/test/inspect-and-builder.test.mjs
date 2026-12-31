@@ -5,14 +5,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { Readable } from 'node:stream';
+import { SandboxInspector } from '../src/inspector.mjs';
 import { fileURLToPath } from 'node:url';
 import { sha256Hex, signSandboxRequest } from '../src/auth.mjs';
 import {
   SandboxImageManifestError,
   generateSandboxDockerfile,
   parseSandboxImageManifest,
+  runCli,
 } from '../src/build-image.mjs';
-import { ALLOWED_COMPONENT_IDS, COMPONENT_CATALOG, SANDBOX_MANIFEST_SCHEMA } from '../src/catalog.mjs';
+import { COMPONENT_BY_ID, COMPONENT_CATALOG, SANDBOX_MANIFEST_SCHEMA } from '../src/catalog.mjs';
+import { makeFileEntry, treeDigest } from './skill-package-fixture.mjs';
 import { createSandboxServer } from '../src/server.mjs';
 
 const SECRET = 'test-inspect-hmac-shared-secret-32-bytes!!';
@@ -91,15 +95,6 @@ async function signedPost(baseUrl, pathname, payload, secret = SECRET, customHea
   return signedPostRaw(baseUrl, pathname, JSON.stringify(payload), secret, customHeaders);
 }
 
-function makeFileEntry(relativePath, utf8Content) {
-  const buf = Buffer.from(utf8Content, 'utf8');
-  return {
-    path: relativePath,
-    contentBase64: buf.toString('base64'),
-    sha256: sha256Hex(buf),
-  };
-}
-
 function makeWorkspaceFile(fileName, utf8Content) {
   const buf = Buffer.from(utf8Content, 'utf8');
   return {
@@ -114,14 +109,61 @@ test('fixed component catalog contains all 20 required lowercase IDs with valid 
     COMPONENT_CATALOG.map((item) => item.id),
     EXPECTED_CATALOG_IDS,
   );
-  assert.equal(ALLOWED_COMPONENT_IDS.size, 20);
+  assert.equal(COMPONENT_BY_ID.size, 20);
   for (const item of COMPONENT_CATALOG) {
+    assert.equal(COMPONENT_BY_ID.get(item.id), item);
     assert.match(item.id, /^[a-z0-9-]+$/);
     assert.ok(['language', 'python', 'node', 'system'].includes(item.kind));
     assert.ok(item.name.length > 0);
     assert.ok(item.description.length > 0);
     assert.equal(item.description.includes('??'), false);
   }
+});
+
+test('catalog probes use the same modules, alternate imports and distributions as the image builder', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'reachai-inspect-specs-'));
+  try {
+    const inspector = new SandboxInspector({
+      runner: {
+        pythonExecutable: 'python', nodeExecutable: 'node',
+        buildNodeImportLoaderArgs: () => [], createIsolatedEnv: () => ({}),
+      },
+    });
+    assert.equal(inspector.probeTimeoutMs, 8000);
+    const scripts = {};
+    inspector.runBoundedCommand = async ({ command, argv }) => {
+      scripts[command] = command === 'python' ? argv.at(-1) : await fs.readFile(argv.at(-1), 'utf8');
+      return { ok: false };
+    };
+    await inspector.probePythonRuntimeAndPackages(root);
+    await inspector.probeNodeRuntimeAndPackages(root, null);
+    const python = JSON.parse(JSON.parse(scripts.python.match(/^SPECS = json\.loads\((.*)\)$/m)[1]));
+    const node = JSON.parse(scripts.node.match(/^const PACKAGES = (.*);$/m)[1]);
+    assert.deepEqual(python, COMPONENT_CATALOG.filter(item => item.kind === 'python')
+      .map(item => [item.id, item.pythonImports, item.pythonDistNames, Boolean(item.anyImportMode)]));
+    assert.deepEqual(node, COMPONENT_CATALOG.filter(item => item.kind === 'node').map(item => [item.id, item.nodeModule]));
+    assert.deepEqual(python.find(([id]) => id === 'pymupdf'), ['pymupdf', ['pymupdf', 'fitz'], ['PyMuPDF', 'pymupdf'], true]);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+test('signed inspection requires a JSON object and rejects an explicitly null check before probing', async () => {
+  const calls = [];
+  const { server } = createSandboxServer({
+    sharedSecret: SECRET, runner: {}, inspector: { async inspect(options) { calls.push(options); return { ok: true }; } },
+  });
+  for (const [text, expected] of [['', 400], ['  ', 400], ['{"check":null}', 400], ['{}', 200], ['{"check":true}', 200]]) {
+    const body = Buffer.from(text);
+    const url = '/v1/admin/inspect';
+    const headers = signSandboxRequest({ secret: SECRET, method: 'POST', path: url, timestamp: Date.now(), nonce: crypto.randomUUID(), body });
+    const req = Object.assign(Readable.from([body]), { method: 'POST', url, headers });
+    const status = await new Promise(resolve => {
+      server.emit('request', req, { writeHead(code) { this.status = code; }, end() { resolve(this.status); } });
+    });
+    assert.equal(status, expected);
+  }
+  assert.deepEqual(calls, [{ check: false }, { check: true }]);
 });
 
 test('POST /v1/admin/inspect refuses when secret is unconfigured even if allowUnauthenticated is true, and enforces HMAC + strict schema', async () => {
@@ -169,15 +211,18 @@ test('POST /v1/admin/inspect refuses when secret is unconfigured even if allowUn
     assert.equal((await second.json()).code, 'SANDBOX_AUTH_NONCE_REPLAYED');
 
     // Malformed JSON and disallowed fields (no arbitrary commands or runtime package installs)
-    const badJson = await signedPostRaw(baseUrl, '/v1/admin/inspect', '{invalid');
-    assert.equal(badJson.status, 400);
-    assert.equal(badJson.json.code, 'SANDBOX_JSON_INVALID');
+    for (const malformed of ['{invalid', '', '  ']) {
+      const badJson = await signedPostRaw(baseUrl, '/v1/admin/inspect', malformed);
+      assert.equal(badJson.status, 400);
+      assert.equal(badJson.json.code, 'SANDBOX_JSON_INVALID');
+    }
 
     for (const invalidPayload of [
       [],
       'check',
       { check: 'true' },
       { check: 1 },
+      { check: null },
       { command: 'uname -a' },
       { check: true, install: ['dayjs'] },
     ]) {
@@ -250,6 +295,23 @@ test('POST /v1/admin/inspect probes real versions, returns all 20 components inc
         assert.equal(item.message.includes('??'), false);
       }
       assert.ok(body.checks.some((c) => c.name === 'Office 组件套件'));
+      assert.equal(body.checks.some((c) => c.name === '独立代码隔离 (bwrap)'), false);
+    },
+  );
+
+  await withServer(
+    {
+      maxConcurrency: 2,
+      allowedRuntimes: ['python', 'node'],
+      dynamicCode: true,
+    },
+    async ({ baseUrl, runner }) => {
+      const res = await signedPost(baseUrl, '/v1/admin/inspect', {});
+      assert.equal(res.status, 200);
+      const bwrapCheck = res.json.checks.find((c) => c.name === '独立代码隔离 (bwrap)');
+      assert.ok(bwrapCheck);
+      assert.equal(bwrapCheck.ok, runner.dynamicCode === true);
+      assert.ok(bwrapCheck.message.length > 0);
     },
   );
 });
@@ -374,6 +436,7 @@ test('isolated Node Skill scripts (.mjs & .cjs) import pre-installed Node packag
 
       const esmExec = await signedPost(baseUrl, '/v1/skills/execute', {
         packageSha256: pkgSha,
+        contentTreeSha256: treeDigest(files),
         scriptPath: 'scripts/run-esm.mjs',
         files,
         workspace: {
@@ -393,6 +456,7 @@ test('isolated Node Skill scripts (.mjs & .cjs) import pre-installed Node packag
 
       const cjsExec = await signedPost(baseUrl, '/v1/skills/execute', {
         packageSha256: pkgSha,
+        contentTreeSha256: treeDigest(files),
         scriptPath: 'scripts/run-cjs.cjs',
       });
       assert.equal(cjsExec.status, 200);
@@ -504,12 +568,14 @@ test('POST /v1/admin/inspect enforces short TTL cache, supports forced check:tru
 
         // Also occupy the single execution slot to verify inspect works when busy and reports activeExecutions=1
         const pkgSha = sha256Hex(Buffer.from('pkg-busy-slot'));
+        const files = [
+          makeFileEntry('scripts/slow.mjs', 'await new Promise((r) => setTimeout(r, 350)); console.log("done");'),
+        ];
         const slowExecPromise = signedPost(baseUrl, '/v1/skills/execute', {
           packageSha256: pkgSha,
           scriptPath: 'scripts/slow.mjs',
-          files: [
-            makeFileEntry('scripts/slow.mjs', 'await new Promise((r) => setTimeout(r, 350)); console.log("done");'),
-          ],
+          files,
+          contentTreeSha256: treeDigest(files),
         });
 
         await new Promise((r) => setTimeout(r, 80));
@@ -546,6 +612,12 @@ test('POST /v1/admin/inspect enforces short TTL cache, supports forced check:tru
   }
 });
 
+test('image builder CLI rejects undocumented and duplicate manifest flags', async () => {
+  for (const argv of [['--manifest', 'x'], ['--spec', 'x'], ['-i', 'x', '--input', 'y'], ['x', '-i', 'y']]) {
+    await assert.rejects(runCli(argv), { code: 'SANDBOX_CLI_ARGS_INVALID' });
+  }
+});
+
 test('offline image builder validates reachai.sandbox.v1 whitelist and generates deterministic multi-stage Dockerfile preserving Office and Node isolated imports', async () => {
   const manifestInput = {
     schema: SANDBOX_MANIFEST_SCHEMA,
@@ -555,6 +627,7 @@ test('offline image builder validates reachai.sandbox.v1 whitelist and generates
       'openpyxl',
       'pymupdf',
       'pillow',
+      'numpy',
       'libreoffice',
       'tesseract',
       'noto-cjk',
@@ -571,6 +644,7 @@ test('offline image builder validates reachai.sandbox.v1 whitelist and generates
     'openpyxl',
     'pillow',
     'pymupdf',
+    'numpy',
     'dayjs',
     'sharp',
     'libreoffice',
@@ -609,7 +683,16 @@ test('offline image builder validates reachai.sandbox.v1 whitelist and generates
   assert.match(df, /RUN\s+cd\s+\/tmp\s+&&\s+node\s+--disable-proto=delete\s+--input-type=module/);
 
   // 3. Python & system packages only install requested non-baseline additions and end as non-root 65532:65532
-  assert.match(df, /'pillow>=13,<14'/);
+  const lock = await fs.readFile(path.resolve(__dirname, '..', 'office-requirements.txt'), 'utf8');
+  assert.match(lock, /^pillow==13\./m);
+  assert.match(lock, /^numpy==2\./m);
+  assert.doesNotMatch(df, /'pillow>=13,<14'|'numpy>=2\.0\.0,<3'/);
+  assert.match(df, /import PIL\.Image/);
+  const withoutOffice = await generateSandboxDockerfile(
+    { schema: SANDBOX_MANIFEST_SCHEMA, components: ['pillow', 'numpy'] }, { preserveOffice: false },
+  );
+  assert.match(withoutOffice.dockerfile, /'pillow>=13,<14'/);
+  assert.match(withoutOffice.dockerfile, /'numpy>=2\.0\.0,<3'/);
   assert.match(df, /'pymupdf>=1\.24\.0,<2'/);
   assert.match(df, /libreoffice-writer-nogui/);
   assert.match(df, /tesseract-ocr-chi-sim/);

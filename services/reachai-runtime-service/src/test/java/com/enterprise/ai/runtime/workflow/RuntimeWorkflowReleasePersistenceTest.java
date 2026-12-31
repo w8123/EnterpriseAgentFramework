@@ -101,7 +101,7 @@ class RuntimeWorkflowReleasePersistenceTest {
                 new ObjectMapper().readValue((String) call.getArgument(0), com.enterprise.ai.agent.graph.GraphSpec.class));
         pins = mock(RuntimeCapabilityContractPins.class);
         when(pins.pin(anyString(), any())).thenAnswer(call -> call.getArgument(0));
-        releases = new RuntimeWorkflowVersionService(versions, definitions, validation, new ObjectMapper(), pins, events, references);
+        releases = new RuntimeWorkflowVersionService(versions, definitions, validation, new ObjectMapper(), pins, events, references, mock(RuntimeWorkflowImprovementReview.class));
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
         var workflow = new RuntimeWorkflowDefinitionEntity();
         workflow.setId("wf-orders");
@@ -144,7 +144,7 @@ class RuntimeWorkflowReleasePersistenceTest {
     }
 
     @Test void reviewedPublicationBindsOwnerParametersAndTheActiveRelease() {
-        var initial = tx.execute(status -> releases.publish("wf-orders", "initial", 100, null, "platform:42", REVISION));
+        var initial = tx.execute(status -> releases.publish("wf-orders", "initial", null, "platform:42", REVISION));
         String revision = workflows.selectById("wf-orders").getUpdatedAt().toString();
         var preview = tx.execute(status -> releases.previewPublication(publicationRequest(revision, null)));
         var approved = publicationRequest(revision, preview.publicationDigest());
@@ -200,7 +200,7 @@ class RuntimeWorkflowReleasePersistenceTest {
                 gate.await();
                 try {
                     tx.execute(status -> releases.publish("wf-orders", UUID.randomUUID().toString().substring(0, 8),
-                            100, null, "platform:42", REVISION));
+                            null, "platform:42", REVISION));
                     return true;
                 } catch (RuntimeWorkflowRevisionConflictException conflict) { return false; }
             };
@@ -260,9 +260,9 @@ class RuntimeWorkflowReleasePersistenceTest {
     void failedAuditWriteRollsBackActivationAndRevision() {
         var failingEvents = mock(RuntimeWorkflowReleaseEventMapper.class);
         when(failingEvents.insert(any(RuntimeWorkflowReleaseEventEntity.class))).thenThrow(new IllegalStateException("audit unavailable"));
-        var service = new RuntimeWorkflowVersionService(versions, definitions, validation, new ObjectMapper(), pins, failingEvents, references);
+        var service = new RuntimeWorkflowVersionService(versions, definitions, validation, new ObjectMapper(), pins, failingEvents, references, mock(RuntimeWorkflowImprovementReview.class));
         assertThrows(IllegalStateException.class, () -> tx.execute(status ->
-                service.publish("wf-orders", "v1", 100, null, "platform:42", REVISION)));
+                service.publish("wf-orders", "v1", null, "platform:42", REVISION)));
         assertEquals(0, versions.selectCount(null));
         assertEquals(LocalDateTime.parse(REVISION), workflows.selectById("wf-orders").getUpdatedAt());
         var evidence = references.inspect(Set.of("orders_read"));
@@ -278,9 +278,9 @@ class RuntimeWorkflowReleasePersistenceTest {
         var failingIndex = spy(references);
         doThrow(new IllegalStateException("reference store unavailable")).when(failingIndex).indexVersion(any());
         var service = new RuntimeWorkflowVersionService(versions, definitions, validation, new ObjectMapper(), pins,
-                events, failingIndex);
+                events, failingIndex, mock(RuntimeWorkflowImprovementReview.class));
         assertThrows(IllegalStateException.class, () -> tx.execute(status ->
-                service.publish("wf-orders", "v2", 100, null, "platform:55", baseRevision)));
+                service.publish("wf-orders", "v2", null, "platform:55", baseRevision)));
         assertEquals(1, versions.selectCount(null));
         assertEquals(first.getId(), versions.listActive("wf-orders").get(0).getId());
         assertEquals(1, events.selectCount(null));
@@ -291,7 +291,7 @@ class RuntimeWorkflowReleasePersistenceTest {
     }
 
     private RuntimeWorkflowVersionEntity publish(String version, String actor, String baseRevision) {
-        return tx.execute(status -> releases.publish("wf-orders", version, 100, null, actor, baseRevision));
+        return tx.execute(status -> releases.publish("wf-orders", version, null, actor, baseRevision));
     }
 
     private String revision() { return workflows.selectById("wf-orders").getUpdatedAt().toString(); }

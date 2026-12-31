@@ -36,7 +36,6 @@ import java.util.Set;
 public class PlatformEmbedOfficeController {
 
     private static final String IDENTITY_SOURCE = "EMBED_SESSION";
-    private static final String DEFAULT_TENANT_ID = "default";
     private static final int MAX_FILE_NAME_LENGTH = 120;
     private static final int MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
     private static final int READ_BUFFER_BYTES = 8192;
@@ -324,20 +323,13 @@ public class PlatformEmbedOfficeController {
         if (session == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         }
-        String trustedUserId = firstText(session.getExternalUserId(), session.getGlobalUserId());
-        if (!StringUtils.hasText(trustedUserId)) {
+        if (!StringUtils.hasText(session.getExternalUserId()) || !StringUtils.hasText(session.getTenantId())
+                || !StringUtils.hasText(session.getSessionId()) || !StringUtils.hasText(session.getProjectCode())
+                || !StringUtils.hasText(session.getAgentId())) {
             return null;
         }
-        String resolvedSessionId = firstText(session.getSessionId(), sessionId);
-        String projectCode = firstText(session.getProjectCode(), null);
-        String agentId = firstText(session.getAgentId(), null);
-        if (!StringUtils.hasText(resolvedSessionId) || !StringUtils.hasText(projectCode) || !StringUtils.hasText(agentId)) {
-            throw new IllegalArgumentException("Session identity is incomplete");
-        }
-        String tenantId = firstText(session.getTenantId(), DEFAULT_TENANT_ID);
-        Long rawEpoch = chatEventService.currentEpochForTransfer(session);
-        long epoch = rawEpoch == null ? 0L : rawEpoch;
-        return new SessionContext(projectCode, agentId, resolvedSessionId, tenantId, trustedUserId, epoch);
+        return new SessionContext(session.getProjectCode(), session.getAgentId(), session.getSessionId(),
+                session.getTenantId(), session.getExternalUserId(), chatEventService.currentEpochForTransfer(session));
     }
 
     private PlatformEmbedTokenClaims verifyBearer(String authorization) {
@@ -470,15 +462,5 @@ public class PlatformEmbedOfficeController {
         return ResponseEntity.status(status)
                 .cacheControl(CacheControl.noStore())
                 .build();
-    }
-
-    private static String firstText(String first, String second) {
-        if (StringUtils.hasText(first)) {
-            return first.trim();
-        }
-        if (StringUtils.hasText(second)) {
-            return second.trim();
-        }
-        return null;
     }
 }

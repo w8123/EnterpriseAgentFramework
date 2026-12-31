@@ -8,6 +8,7 @@ import { platformSessionNavigation } from '@/auth/platformNavigation'
 import { filterSidebarMenu, resolveActiveMenu, sidebarMenu } from '@/components/common/sidebarMenu'
 import {
   buildSandboxManifest,
+  computeEnvironmentDiff,
   computePhysicalSlotPool,
   computeTaskTrend,
   evaluateEnvironmentDependencies,
@@ -44,9 +45,9 @@ vi.mock('@/api/skill', () => ({
 function createOverviewFixture(overrides: Partial<SandboxOverview> = {}): SandboxOverview {
   const now = Date.now()
   return {
-    backend: 'docker-worker',
-    workflowMode: 'restricted-python',
-    officeStorage: 'minio://reachai-artifacts',
+    backend: 'sidecar',
+    workflowMode: 'subprocess',
+    officeStorage: 's3',
     revision: 7,
     policy: {
       limit: 2,
@@ -291,6 +292,11 @@ describe('sandbox route and admin-only navigation', () => {
 })
 
 describe('sandboxModel domain rules', () => {
+  it('识别只移除依赖的版本变化，忽略编码大小写', () => {
+    const original = { ...createOverviewFixture().environments[0]!, required: ['NumPy', 'Pandas'] }
+    expect(computeEnvironmentDiff({ ...original, required: ['numpy'] }, original)).toEqual(['移除依赖要求 · pandas'])
+  })
+
   it('uses physical worker maxConcurrency rather than summing shared logical env max', () => {
     const fixture = createOverviewFixture()
     const pool = computePhysicalSlotPool(fixture)
@@ -399,6 +405,27 @@ describe('sandboxModel domain rules', () => {
     expect(realTrend.successRateText).toBe('50.0%')
     expect(realTrend.avgDurationText).toBe('3.0 s')
     expect(realTrend.curvePath).toContain('M0 ')
+
+    const hourlyTrend = computeTaskTrend([], '7d', now, [
+      {
+        hourEpochMs: now - 3 * 86_400_000,
+        total: 120,
+        settled: 100,
+        success: 95,
+        totalDurationMs: 250_000,
+      },
+      {
+        hourEpochMs: now - 3_600_000,
+        total: 80,
+        settled: 80,
+        success: 80,
+        totalDurationMs: 110_000,
+      },
+    ])
+    expect(hourlyTrend.periodTaskCount).toBe(200)
+    expect(hourlyTrend.totalText).toBe('200')
+    expect(hourlyTrend.successRateText).toBe('97.2%')
+    expect(hourlyTrend.avgDurationText).toBe('2.0 s')
   })
 
   it('merges existing and newly added lowercase component IDs into reachai.sandbox.v1 manifest', () => {
@@ -433,11 +460,17 @@ describe('SandboxManagement UI behavior', () => {
         backend: 'disabled',
         workers: [{ id: 'default', status: 'UNKNOWN' }],
         tasks: [],
+        checks: [
+          { name: 'Skill 沙箱后端', ok: false, message: 'Skill 脚本沙箱未启用（backend=disabled），已审核脚本不会执行' },
+          { name: '持久配置存储', ok: true, message: '当前使用默认初始配置' },
+        ],
       }),
     })
     mountPage()
     await flushPromises()
     expect(queryTestId('sandbox-service-status')?.textContent).toContain('未启用')
+    expect(queryTestId('sandbox-check-hint')?.textContent?.trim()).toBe('沙箱未启用')
+    expect(queryTestId('sandbox-check-hint')?.classList.contains('is-neutral')).toBe(true)
     expect(queryTestId('sandbox-physical-unknown')?.textContent?.trim()).toBe('未启用')
     expect(queryTestId('sandbox-overview-env-row-default')).toBeNull()
     expect(document.body.querySelector('#pane-overview')?.textContent).not.toContain('管理环境')
@@ -450,6 +483,8 @@ describe('SandboxManagement UI behavior', () => {
 
     await clickTestId('sandbox-check-hint')
     expect(queryTestId('sandbox-drawer-check')).not.toBeNull()
+    expect(queryTestId('sandbox-drawer-check')?.textContent).not.toContain('自检发现 1 项异常')
+    expect(queryTestId('sandbox-drawer-check')?.textContent).toContain('未启用')
     expect(apiMocks.runCheck).not.toHaveBeenCalled()
 
     const tabs = wrapper!.findComponent({ name: 'ElTabs' })
@@ -631,7 +666,7 @@ describe('SandboxManagement UI behavior', () => {
     await clickTestId('sandbox-publish-btn')
 
     expect(apiMocks.saveEnvironment).toHaveBeenCalledWith({
-      revision: baseOverview.revision,
+      revision: postDeployOverview.revision,
       environment: {
         id: '',
         name: '合同识别与转换环境',
@@ -683,19 +718,40 @@ describe('SandboxManagement UI behavior', () => {
     expect(queryTestId('sandbox-policy-card')?.textContent).toContain('最长等待 60 秒')
     expect(document.body.textContent).toContain('对话成果保留说明')
 
+    apiMocks.getOverview.mockResolvedValueOnce({
+      data: createOverviewFixture({ revision: 8, policy: { limit: 3, queue: true, wait: 60, calls: 6 } }),
+    })
+    await clickTestId('sandbox-refresh')
+    expect(queryTestId('sandbox-policy-card')?.textContent).toContain('每人并发 3 个任务')
+    expect(queryTestId('sandbox-save-policy-btn')?.hasAttribute('disabled')).toBe(true)
+
     await setInputByTestId('sandbox-policy-limit', '4')
     await setInputByTestId('sandbox-policy-wait', '120')
     await setInputByTestId('sandbox-policy-calls', '10')
 
+    // Simulate 409 version conflict -> clicking 刷新最新策略 advances base revision while preserving dirty draft
+    apiMocks.updatePolicy.mockRejectedValueOnce({
+      response: { status: 409, data: { message: '沙箱配置版本已变更，请刷新后重试' } },
+    })
+    await clickTestId('sandbox-save-policy-btn')
+    expect(queryTestId('sandbox-policy-error')?.textContent).toContain('沙箱配置版本已变更')
+
+    apiMocks.getOverview.mockResolvedValueOnce({
+      data: createOverviewFixture({ revision: 9 }),
+    })
+    const reloadPolicyBtn = Array.from(queryTestId('sandbox-policy-error')!.querySelectorAll('button'))[0]!
+    reloadPolicyBtn.click()
+    await flushPromises()
+
     const updatedOverview = createOverviewFixture({
-      revision: 8,
+      revision: 10,
       policy: { limit: 4, queue: true, wait: 120, calls: 10 },
     })
     apiMocks.updatePolicy.mockResolvedValueOnce({ data: updatedOverview })
     await clickTestId('sandbox-save-policy-btn')
 
-    expect(apiMocks.updatePolicy).toHaveBeenCalledWith({
-      revision: 7,
+    expect(apiMocks.updatePolicy).toHaveBeenLastCalledWith({
+      revision: 9,
       policy: { limit: 4, queue: true, wait: 120, calls: 10 },
     })
     expect(queryTestId('sandbox-policy-card')?.textContent).toContain('每人并发 4 个任务')

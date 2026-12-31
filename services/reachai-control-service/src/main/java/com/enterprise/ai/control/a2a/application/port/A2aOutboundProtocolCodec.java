@@ -2,7 +2,6 @@ package com.enterprise.ai.control.a2a.application.port;
 
 import com.enterprise.ai.control.a2a.domain.A2aTaskState;
 
-import java.time.LocalDateTime;
 import java.util.List;
 
 /** Typed, duplicate-safe A2A 1.0 HTTP+JSON request/response codec. */
@@ -49,7 +48,7 @@ public interface A2aOutboundProtocolCodec {
         }
     }
 
-    record EncodedOperation(byte[] requestBody, String requestSha256) {
+    record EncodedOperation(byte[] requestBody) {
         public EncodedOperation {
             requestBody = requestBody == null ? new byte[0] : requestBody.clone();
         }
@@ -61,11 +60,9 @@ public interface A2aOutboundProtocolCodec {
     }
 
     record DecodedResponse(
-            String canonicalEnvelopeJson,
             String remoteTaskId,
             String remoteContextId,
             A2aTaskState state,
-            LocalDateTime statusTimestamp,
             String safeStatusSummary,
             List<DecodedMessage> messages,
             List<DecodedArtifact> artifacts) {

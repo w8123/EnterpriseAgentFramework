@@ -1,8 +1,8 @@
 package com.enterprise.ai.reach.sdk.client;
 
+import com.enterprise.ai.reach.sdk.bizindex.ReachBusinessIndex;
 import com.enterprise.ai.reach.sdk.auth.ReachAiProjectRequestSigner;
 import com.enterprise.ai.reach.sdk.workflow.WorkflowSchemas;
-import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
@@ -11,11 +11,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -316,7 +314,7 @@ public final class ReachAiResources {
                               String key,
                               Map<String, Object> value,
                               StorePutOptions options) {
-        List<String> ns = requireNamespace(namespace, false);
+        List<String> ns = requireNamespace(namespace);
         String itemKey = requireStoreKey(key);
         if (value == null) {
             throw new IllegalArgumentException("Store value must not be null");
@@ -341,7 +339,7 @@ public final class ReachAiResources {
     /** Reads a structured entity item from {@code ReachStore}, returning {@code null} when absent or expired. */
     public StoreItem storeGet(List<String> namespace, String key) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
-        body.put("namespace", requireNamespace(namespace, false));
+        body.put("namespace", requireNamespace(namespace));
         body.put("key", requireStoreKey(key));
         JsonNode data = invoke("store/get", body);
         if (!data.path("found").asBoolean(false) || !data.hasNonNull("item")) {
@@ -357,7 +355,7 @@ public final class ReachAiResources {
     /** Deletes an item from {@code ReachStore}, returning {@code true} if an active or stored entry was removed. */
     public boolean storeDelete(List<String> namespace, String key) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
-        body.put("namespace", requireNamespace(namespace, false));
+        body.put("namespace", requireNamespace(namespace));
         body.put("key", requireStoreKey(key));
         JsonNode data = invoke("store/delete", body);
         return data.path("deleted").asBoolean(false);
@@ -368,7 +366,7 @@ public final class ReachAiResources {
         StoreSearchOptions opts = options == null ? StoreSearchOptions.defaults() : options;
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         if (opts.getNamespacePrefix() != null && !opts.getNamespacePrefix().isEmpty()) {
-            body.put("namespacePrefix", requireNamespace(opts.getNamespacePrefix(), true));
+            body.put("namespacePrefix", requireNamespace(opts.getNamespacePrefix()));
         }
         if (opts.getQuery() != null && !opts.getQuery().trim().isEmpty()) {
             body.put("query", opts.getQuery().trim());
@@ -394,7 +392,7 @@ public final class ReachAiResources {
     public List<StoreNamespaceSummary> storeNamespaces(List<String> prefix, Integer maxDepth, Integer limit) {
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         if (prefix != null && !prefix.isEmpty()) {
-            body.put("prefix", requireNamespace(prefix, true));
+            body.put("prefix", requireNamespace(prefix));
         }
         if (maxDepth != null) {
             body.put("maxDepth", maxDepth);
@@ -546,11 +544,8 @@ public final class ReachAiResources {
         return promptKey.trim();
     }
 
-    private static List<String> requireNamespace(List<String> namespace, boolean allowEmpty) {
+    private static List<String> requireNamespace(List<String> namespace) {
         if (namespace == null || namespace.isEmpty()) {
-            if (allowEmpty) {
-                return Collections.emptyList();
-            }
             throw new IllegalArgumentException("Store namespace must not be empty");
         }
         if (namespace.size() > 6) {
@@ -589,9 +584,20 @@ public final class ReachAiResources {
         return input;
     }
 
+    public ReachBusinessIndex businessIndex(String code) {
+        return new ReachBusinessIndex(code, (operation, input) -> {
+            ReachAiClientConfig config = requireConfig();
+            String path = "/api/knowledge-ingress/projects/" + config.getProjectCode() + "/biz-index/" + code + "/" + operation;
+            return signedPost(config, path, input);
+        });
+    }
+
     private JsonNode invoke(String operation, Map<String, Object> input) {
         ReachAiClientConfig config = requireConfig();
-        String path = "/api/project-resources/" + config.getProjectCode() + "/" + operation;
+        return signedPost(config, "/api/project-resources/" + config.getProjectCode() + "/" + operation, input);
+    }
+
+    private JsonNode signedPost(ReachAiClientConfig config, String path, Object input) {
         try {
             byte[] body = json.writeValueAsBytes(input);
             Map<String, String> headers = ReachAiProjectRequestSigner.sign(config.getAppKey(), config.getAppSecret(),
@@ -669,58 +675,11 @@ public final class ReachAiResources {
 
     private static void defaultStream(String url, Map<String, String> headers, byte[] body, SseEventConsumer consumer)
             throws IOException {
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
-        try {
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(300000);
-            connection.setRequestMethod("POST");
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(body.length);
-            connection.setRequestProperty("Content-Type", "application/json");
-            connection.setRequestProperty("Accept", "text/event-stream");
-            headers.forEach(connection::setRequestProperty);
-            try (OutputStream stream = connection.getOutputStream()) {
-                stream.write(body);
-            }
-            int status = connection.getResponseCode();
-            if (status < 200 || status >= 300) {
-                String errorDetail = readBoundedError(connection.getErrorStream());
-                String suffix = errorDetail.isEmpty() ? "" : ": " + errorDetail;
-                throw new IOException("ReachAI chat stream returned HTTP " + status + suffix);
-            }
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8))) {
-                String eventName = "message";
-                StringBuilder data = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.isEmpty()) {
-                        if (data.length() > 0) {
-                            consumer.onEvent(eventName, data.toString());
-                            data.setLength(0);
-                        }
-                        eventName = "message";
-                        continue;
-                    }
-                    if (line.startsWith(":")) {
-                        continue;
-                    }
-                    if (line.startsWith("event:")) {
-                        eventName = line.substring(6).trim();
-                    } else if (line.startsWith("data:")) {
-                        if (data.length() > 0) data.append('\n');
-                        String piece = line.substring(5);
-                        data.append(piece.startsWith(" ") ? piece.substring(1) : piece);
-                    }
-                }
-                if (data.length() > 0) {
-                    consumer.onEvent(eventName, data.toString());
-                }
-            }
-        } finally {
-            connection.disconnect();
-        }
+        ReachSse.post(url, headers, body, 300000, consumer::onEvent, (status, errorStream) -> {
+            String errorDetail = readBoundedError(errorStream);
+            String suffix = errorDetail.isEmpty() ? "" : ": " + errorDetail;
+            return new IOException("ReachAI chat stream returned HTTP " + status + suffix);
+        });
     }
 
     private static String readBoundedError(InputStream errorStream) {
@@ -1097,10 +1056,10 @@ public final class ReachAiResources {
         public <T> T structuredAs(Class<T> type) {
             Objects.requireNonNull(type, "type");
             try {
-                if (structuredOutput != null && !structuredOutput.isNull()) {
-                    return mapper.treeToValue(structuredOutput, type);
+                if (hasToolCalls() || structuredOutput == null || structuredOutput.isNull()) {
+                    throw new IllegalStateException("Expected validated structuredOutput from a completed chat turn");
                 }
-                return mapper.readValue(content, type);
+                return mapper.treeToValue(structuredOutput, type);
             } catch (IOException ex) {
                 throw new IllegalStateException("Failed to deserialize structured chat output into " + type.getName(), ex);
             }
@@ -1180,10 +1139,6 @@ public final class ReachAiResources {
             this.parentContext = parentContext;
         }
 
-        public Evidence(String chunkId, String fileId, String title, Float score, String content) {
-            this(chunkId, fileId, title, score, content, null, null);
-        }
-
         public String getChunkId() { return chunkId; }
         public String getFileId() { return fileId; }
         public String getTitle() { return title; }
@@ -1211,58 +1166,44 @@ public final class ReachAiResources {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static final class PromptTemplateView {
-        private String id;
         private String projectCode;
         private String promptKey;
         private String name;
-        private String description;
         @JsonProperty("version")
-        @JsonAlias({"versionNo"})
         private Integer version;
         @JsonProperty("resolvedLabel")
-        @JsonAlias({"label"})
         private String resolvedLabel;
         private Map<String, Integer> labels;
         private String modelAlias;
         private Map<String, Object> modelOptions;
         @JsonProperty("systemTemplate")
-        @JsonAlias({"systemPrompt"})
         private String systemTemplate;
         @JsonProperty("userTemplate")
-        @JsonAlias({"userPrompt"})
         private String userTemplate;
         private List<PromptMessage> messagesTemplate;
         private Map<String, Object> variablesSchema;
         private Map<String, Object> outputSchema;
         private String commitMessage;
         @JsonProperty("contentDigest")
-        @JsonAlias({"digest"})
         private String contentDigest;
         private String createdBy;
         private String createdAt;
 
-        public String getId() { return id; }
         public String getProjectCode() { return projectCode; }
         public String getPromptKey() { return promptKey; }
         public String getName() { return name; }
-        public String getDescription() { return description; }
         public Integer getVersion() { return version; }
-        public Integer getVersionNo() { return version; }
         public String getResolvedLabel() { return resolvedLabel; }
-        public String getLabel() { return resolvedLabel; }
         public Map<String, Integer> getLabels() { return labels; }
         public String getModelAlias() { return modelAlias; }
         public Map<String, Object> getModelOptions() { return modelOptions; }
         public String getSystemTemplate() { return systemTemplate; }
-        public String getSystemPrompt() { return systemTemplate; }
         public String getUserTemplate() { return userTemplate; }
-        public String getUserPrompt() { return userTemplate; }
         public List<PromptMessage> getMessagesTemplate() { return messagesTemplate; }
         public Map<String, Object> getVariablesSchema() { return variablesSchema; }
         public Map<String, Object> getOutputSchema() { return outputSchema; }
         public String getCommitMessage() { return commitMessage; }
         public String getContentDigest() { return contentDigest; }
-        public String getDigest() { return contentDigest; }
         public String getCreatedBy() { return createdBy; }
         public String getCreatedAt() { return createdAt; }
     }
@@ -1272,10 +1213,8 @@ public final class ReachAiResources {
         private String projectCode;
         private String promptKey;
         @JsonProperty("version")
-        @JsonAlias({"versionNo"})
         private Integer version;
         @JsonProperty("resolvedLabel")
-        @JsonAlias({"label"})
         private String resolvedLabel;
         private String modelAlias;
         private Map<String, Object> modelOptions;
@@ -1285,15 +1224,12 @@ public final class ReachAiResources {
         private Map<String, Object> resolvedVariables;
         private Map<String, Object> outputSchema;
         @JsonProperty("contentDigest")
-        @JsonAlias({"digest"})
         private String contentDigest;
 
         public String getProjectCode() { return projectCode; }
         public String getPromptKey() { return promptKey; }
         public Integer getVersion() { return version; }
-        public Integer getVersionNo() { return version; }
         public String getResolvedLabel() { return resolvedLabel; }
-        public String getLabel() { return resolvedLabel; }
         public String getModelAlias() { return modelAlias; }
         public Map<String, Object> getModelOptions() { return modelOptions; }
         public String getSystemPrompt() { return systemPrompt; }
@@ -1302,27 +1238,16 @@ public final class ReachAiResources {
         public Map<String, Object> getResolvedVariables() { return resolvedVariables; }
         public Map<String, Object> getOutputSchema() { return outputSchema; }
         public String getContentDigest() { return contentDigest; }
-        public String getDigest() { return contentDigest; }
 
         /** Converts this rendered prompt into {@link ChatMessage} items ready for {@link ReachAiResources#chat}. */
         public List<ChatMessage> toChatMessages() {
-            if (messages != null && !messages.isEmpty()) {
-                List<ChatMessage> multiTurn = new ArrayList<ChatMessage>(messages.size());
-                for (PromptMessage item : messages) {
-                    if (item != null && item.getRole() != null && !item.getRole().trim().isEmpty()) {
-                        multiTurn.add(ChatMessage.of(item.getRole(), item.getContent()));
-                    }
+            if (messages == null) throw new IllegalStateException("Missing rendered prompt messages");
+            List<ChatMessage> list = new ArrayList<ChatMessage>(messages.size());
+            for (PromptMessage item : messages) {
+                if (item == null || item.getRole() == null || item.getRole().trim().isEmpty()) {
+                    throw new IllegalStateException("Invalid rendered prompt message");
                 }
-                if (!multiTurn.isEmpty()) {
-                    return multiTurn;
-                }
-            }
-            List<ChatMessage> list = new ArrayList<ChatMessage>(2);
-            if (systemPrompt != null && !systemPrompt.trim().isEmpty()) {
-                list.add(ChatMessage.system(systemPrompt));
-            }
-            if (userPrompt != null && !userPrompt.trim().isEmpty()) {
-                list.add(ChatMessage.user(userPrompt));
+                list.add(ChatMessage.of(item.getRole(), item.getContent()));
             }
             return list;
         }

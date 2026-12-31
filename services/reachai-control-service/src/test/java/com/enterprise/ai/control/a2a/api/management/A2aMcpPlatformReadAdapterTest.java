@@ -1,6 +1,11 @@
 package com.enterprise.ai.control.a2a.api.management;
 
 import com.enterprise.ai.control.a2a.domain.A2aDomainException;
+import com.enterprise.ai.control.a2a.application.task.A2aTaskManagementService;
+import com.enterprise.ai.control.a2a.application.task.A2aTaskPayloadService;
+import com.enterprise.ai.control.identity.PlatformAuthAuditService;
+import com.enterprise.ai.control.identity.PlatformConsoleAuthInterceptor;
+import org.springframework.web.server.ResponseStatusException;
 import com.enterprise.ai.control.identity.PlatformAuthenticatedSession;
 import com.enterprise.ai.control.identity.PlatformDelegatedRequestScope;
 import com.enterprise.ai.control.identity.PlatformPrincipal;
@@ -15,11 +20,13 @@ import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class A2aMcpPlatformReadAdapterTest {
-    private final A2aTaskManagementController tasks = mock(A2aTaskManagementController.class);
+    private final A2aTaskPayloadService payloads = mock(A2aTaskPayloadService.class);
+    private final PlatformAuthAuditService audit = mock(PlatformAuthAuditService.class);
+    private final A2aTaskManagementController tasks = new A2aTaskManagementController(
+            mock(A2aTaskManagementService.class), payloads, new A2aHubManagementAccess(), audit);
     private final A2aPublicationController publications = mock(A2aPublicationController.class);
     private final PlatformDelegatedRequestScope scope = mock(PlatformDelegatedRequestScope.class);
     private final HttpServletRequest request = mock(HttpServletRequest.class);
@@ -31,13 +38,25 @@ class A2aMcpPlatformReadAdapterTest {
 
     @SuppressWarnings("unchecked")
     A2aMcpPlatformReadAdapterTest() {
-        when(scope.run(eq(actor), any())).thenAnswer(call -> ((Function<HttpServletRequest, ResponseEntity<?>>) call.getArgument(1)).apply(request));
+        when(scope.run(any(), any())).thenAnswer(call -> {
+            when(request.getAttribute(PlatformConsoleAuthInterceptor.SESSION_REQUEST_ATTRIBUTE)).thenReturn(call.getArgument(0));
+            return ((Function<HttpServletRequest, ResponseEntity<?>>) call.getArgument(1)).apply(request);
+        });
     }
 
     @Test void payloadReadsGoThroughTheAuditedConsoleEndpoint() {
-        doReturn(ResponseEntity.ok(Map.of("payload", "x"))).when(tasks).artifactPayload(request, "task-1", "artifact-2", "INBOUND");
-        assertEquals(200, adapter.read(actor, Read.ARTIFACT_PAYLOAD, "task-1", "artifact-2", Map.of("direction", "INBOUND")).getStatusCode().value());
-        verify(tasks).artifactPayload(request, "task-1", "artifact-2", "INBOUND");
+        var denied = org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class, () ->
+                adapter.read(actor, Read.ARTIFACT_PAYLOAD, "task-1", "artifact-2", Map.of("direction", "INBOUND")));
+        assertEquals(403, denied.getStatusCode().value());
+        verifyNoInteractions(payloads, audit);
+        var allowed = new PlatformAuthenticatedSession(actor.user(), "s", null, List.of(),
+                List.of(A2aHubManagementAccess.READ, A2aHubManagementAccess.READ_PAYLOAD), List.of());
+        var response = adapter.read(allowed, Read.ARTIFACT_PAYLOAD, "task-1", "artifact-2", Map.of("direction", "INBOUND"));
+        assertEquals(200, response.getStatusCode().value());
+        assertEquals("no-store", response.getHeaders().getCacheControl());
+        verify(payloads).artifact("task-1", "INBOUND", "artifact-2");
+        verify(audit).record(allowed, "A2A_ARTIFACT_PAYLOAD_READ", "A2A_ARTIFACT", "artifact-2",
+                Map.of("taskId", "task-1", "artifactId", "artifact-2"));
     }
 
     @Test void domainErrorsKeepTheConsoleStatus() {

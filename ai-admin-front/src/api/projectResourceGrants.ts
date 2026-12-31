@@ -1,22 +1,27 @@
 import { controlRequest } from './request'
 
-export interface ProjectResourceGrantView {
+export interface ResourceGrantUsage {
+  definitions: boolean
+  direct: boolean
+}
+
+interface ProjectResourceGrantMaps {
+  models: Record<string, ResourceGrantUsage & { instanceId: string }>
+  executors: Record<string, string>
+  knowledge: Record<string, ResourceGrantUsage & { baseId: number }>
+}
+
+export interface ProjectResourceGrantView extends ProjectResourceGrantMaps {
   projectCode: string
   projectId: number | null
   workspaceId: string | null
-  models: Record<string, string>
-  executors: Record<string, string>
-  knowledge: Record<string, number>
   hasYamlBaseline: boolean
   hasDynamicOverride: boolean
 }
 
-export interface UpsertProjectResourceGrantsRequest {
+export interface UpsertProjectResourceGrantsRequest extends ProjectResourceGrantMaps {
   projectId?: number | null
   workspaceId?: string | null
-  models: Record<string, string>
-  executors: Record<string, string>
-  knowledge: Record<string, number>
 }
 
 export interface DeleteProjectResourceGrantsResponse {

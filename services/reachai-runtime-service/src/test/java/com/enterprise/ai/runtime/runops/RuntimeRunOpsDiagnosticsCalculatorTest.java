@@ -97,7 +97,7 @@ class RuntimeRunOpsDiagnosticsCalculatorTest {
                 "nodeId", "workflow-1", "toolName", "workflow.call",
                 "errorCode", "TIMEOUT".equals(status) ? "STEP_TIMEOUT" : "",
                 "metadata", Map.of("workflowId", "workflow-1", "workflowVersionId", versionId,
-                        "workflowVersion", "version-" + versionId, "runtimeType", "LANGGRAPH4J")),
+                        "workflowVersion", "version-" + versionId, "runtimeType", "GRAPH_SPEC")),
                 RuntimeRunOpsSpanView.class);
     }
 }

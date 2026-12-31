@@ -85,7 +85,7 @@
           <span v-if="preview.version">（{{ preview.version }}）</span>
           <span class="batch-hint"> · 共 {{ preview.candidates.length }} 个接口，{{ importableCount }} 个可导入{{ existingCount ? `，${existingCount} 个已存在（导入会更新）` : '' }}{{ preview.skipped ? `，跳过 ${preview.skipped} 个` : '' }}</span>
         </div>
-        <el-button link type="primary" @click="reset">{{ mode === 'platform' ? '重新填写' : '换一份文档' }}</el-button>
+        <el-button link type="primary" :disabled="importing || parsing" @click="reset">{{ mode === 'platform' ? '重新填写' : '换一份文档' }}</el-button>
       </div>
       <LiquidGlassNotice v-if="preview.warnings.length" type="warning" source="backdrop" title="注意" :description="preview.warnings.join('；')" />
 
@@ -109,7 +109,7 @@
         <el-button link @click="selectVisible(false)">取消当前列表</el-button>
       </div>
 
-      <div class="batch-table" role="table" aria-label="文档里的接口">
+      <div class="batch-table" role="table" aria-label="文档里的接口" :inert="importing">
         <div v-for="item in visibleRows" :key="item.key" class="batch-table-row" :class="{ 'is-disabled': !!item.unsupported }" role="row">
           <el-checkbox :model-value="selected.has(item.key)" :disabled="!!item.unsupported" :aria-label="`选择 ${item.key}`"
             @update:model-value="toggle(item.key, !!$event)" />
@@ -135,12 +135,12 @@
         <p v-if="hiddenRows" class="batch-hint batch-empty">还有 {{ hiddenRows }} 个没显示，请用上面的搜索或筛选缩小范围</p>
       </div>
 
-      <section class="batch-settings" aria-label="统一设置">
+      <section class="batch-settings" aria-label="统一设置" :inert="importing">
         <strong>统一设置</strong>
         <div class="batch-settings-grid">
           <label class="batch-field">
             <span>所属系统</span>
-            <el-select v-if="targets.length > 1" :model-value="targetId" aria-label="所属系统" @update:model-value="changeTarget">
+            <el-select v-if="targets.length > 1" :model-value="targetId" aria-label="所属系统" :disabled="importing || parsing" @update:model-value="changeTarget">
               <el-option v-for="item in targets" :key="item.id" :label="item.name" :value="item.id" />
             </el-select>
             <span v-else class="batch-static">{{ target.name }}</span>
@@ -159,32 +159,21 @@
             <span>API Key 请求头</span>
             <el-input v-model="settings.authHeaderName" placeholder="如 X-Api-Key" aria-label="API Key 请求头名称" />
           </label>
-          <label class="batch-field">
-            <span>业务分组</span>
-            <el-select v-model="settings.groupMode" aria-label="业务分组方式">
-              <el-option label="按文档里的标签 / 目录" value="DOCUMENT" />
-              <el-option label="全部放进一个分组" value="CUSTOM" />
-              <el-option label="不分组" value="NONE" />
-            </el-select>
-          </label>
-          <label v-if="settings.groupMode === 'CUSTOM'" class="batch-field">
-            <span>分组名称</span>
-            <el-input v-model="settings.groupName" maxlength="64" placeholder="如 ERP 库存" aria-label="分组名称" />
-          </label>
         </div>
+        <small class="batch-hint">文档分组用于预览筛选。导入后可在「业务资源管理」中调整正式模块归属。</small>
         <el-checkbox v-if="preview.format === 'DIFY'" v-model="saveDifyKey" :disabled="!canSaveDifyKey">
           保存 API 密钥并配置好调用（把密钥加密存成本项目的凭据，给这些接口配上 Dify 地址；需要同时勾选「导入后直接接纳」）
         </el-checkbox>
         <small v-if="preview.format === 'DIFY' && !canSaveDifyKey" class="batch-hint">你没有这个项目的凭据管理权限，导入后请让有权限的同事在接口详情里配置凭据。</small>
-        <el-checkbox v-model="settings.acceptReadOnly" :disabled="settings.acceptAfterImport">只读查询接口导入后直接接纳（查询不改数据，接进来助手就能用）</el-checkbox>
-        <el-checkbox v-model="settings.acceptAfterImport">所有接口导入后直接接纳（包括写入类；不勾选时写入类是「待接纳」，逐个核对后再接纳）</el-checkbox>
+        <el-checkbox v-model="settings.acceptReadOnly" :disabled="settings.acceptAfterImport">只读查询接口导入后直接接纳（调用仍需授权）</el-checkbox>
+        <el-checkbox v-model="settings.acceptAfterImport">导入后接纳所有已核实的接口（包括写入类，待核实项除外）</el-checkbox>
         <p v-if="mode !== 'platform'" class="batch-hint">令牌、密码这些取值不会导入；调用时用的服务地址和令牌，导入后在「接口鉴权」里统一配置一次就行。</p>
       </section>
 
       <div class="batch-row batch-actions">
         <span v-if="error" class="batch-error" role="alert">{{ error }}</span>
         <span v-if="progress" class="batch-hint">{{ progress.stage === 'saving' ? '正在导入' : '正在接纳' }} {{ progress.done }}/{{ progress.total }}</span>
-        <el-button type="primary" :loading="importing" :disabled="!canWrite || !selected.size" @click="runImport">导入选中的 {{ selected.size }} 个接口</el-button>
+        <el-button type="primary" :loading="importing" :disabled="!canWrite || !selected.size || parsing || !targetReady" @click="runImport">导入选中的 {{ selected.size }} 个接口</el-button>
       </div>
     </template>
 
@@ -201,7 +190,7 @@
       </div>
       <div class="batch-row batch-actions">
         <el-button @click="reset">{{ mode === 'platform' ? '再接一个' : '再导入一份' }}</el-button>
-        <el-button v-if="canConfigureAuth" @click="emit('configure-auth', targetId)">去配置接口鉴权</el-button>
+        <el-button v-if="canConfigureAuth && outcome.saved" @click="emit('configure-auth', targetId)">去配置接口鉴权</el-button>
         <el-button type="primary" @click="emit('done', { imported: true, projectId: targetId })">完成</el-button>
       </div>
     </template>
@@ -209,7 +198,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import PluginPicker from '@/views/plugins/PluginPicker.vue'
 import { LiquidGlassNotice } from '@/components/common/liquid-glass'
 import { previewHttpApiDocument, previewWorkflowPlatform, type HttpApiImportPreview } from '@/api/httpApi'
@@ -229,6 +218,7 @@ const props = withDefaults(defineProps<{
   mode?: 'document' | 'platform'
 }>(), { targets: () => [], canConfigureAuth: false, mode: 'document' })
 const emit = defineEmits<{
+  imported: [result: { projectId: number; sampleApiId: number }]
   done: [result: { imported: boolean; projectId: number }]
   'configure-auth': [projectId: number]
 }>()
@@ -265,6 +255,10 @@ const outcome = ref<BatchImportOutcome | null>(null)
 
 const targets = computed(() => props.targets.some(item => item.id === props.project.id) ? props.targets : [props.project, ...props.targets])
 const target = computed(() => targets.value.find(item => item.id === targetId.value) || props.project)
+const previewProjectId = ref<number>()
+const targetReady = computed(() => target.value.id === targetId.value && previewProjectId.value === targetId.value)
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const canParse = computed(() => {
   if (!props.canWrite || parsing.value) return false
   if (props.mode === 'platform') {
@@ -341,7 +335,7 @@ async function parse() {
     } else {
       const body = sourceMode.value === 'url'
         ? { url: url.value.trim(), ...(needsLogin.value && authorization.value.trim() ? { authorization: authorization.value.trim() } : {}) }
-        : { content: content.value, fileName: fileName.value || undefined }
+        : { content: content.value }
       ;({ data } = await previewHttpApiDocument(targetId.value, { ...body, stripPrefix: stripPrefix.value.trim() }))
     }
     if (data.format === 'DIFY') {
@@ -350,6 +344,7 @@ async function parse() {
       saveDifyKey.value = canSaveDifyKey.value
     }
     preview.value = data
+    previewProjectId.value = targetId.value
     selected.value = new Set(defaultSelection(data.candidates))
     Object.assign(filter, { keyword: '', group: '', method: '', host: '', onlyNew: false })
     settings.sideEffects = {}
@@ -360,6 +355,7 @@ async function parse() {
 }
 
 async function changeTarget(id: number) {
+  if (importing.value || parsing.value || !targets.value.some(item => item.id === id)) return
   targetId.value = id
   const next = targets.value.find(item => item.id === id)
   stripPrefix.value = next?.contextPath && next.contextPath !== '/' ? next.contextPath : ''
@@ -390,7 +386,7 @@ function selectVisible(on: boolean) {
 }
 
 async function runImport() {
-  if (!preview.value || importing.value || !props.canWrite) return
+  if (!preview.value || importing.value || parsing.value || !targetReady.value || !props.canWrite) return
   const invalid = validateSettings(settings)
   if (invalid) { error.value = invalid; return }
   const chosen = preview.value.candidates.filter(item => selected.value.has(item.key) && !item.unsupported)
@@ -399,7 +395,15 @@ async function runImport() {
   importing.value = true
   progress.value = { done: 0, total: chosen.length, stage: 'saving' }
   try {
-    const result = await runBatchImport(targetId.value, chosen, settings, originOf(preview.value.format), value => { progress.value = value })
+    const id = targetId.value
+    const projectCode = target.value.projectCode
+    const current = () => !disposed && props.canWrite && targetReady.value && id === targetId.value
+      && target.value.projectCode === projectCode
+    const result = await runBatchImport(id, chosen, settings, originOf(preview.value.format),
+      value => { progress.value = value }, current)
+    if (!current()) return
+    const sample = result.savedApis.find(item => item.accepted) || result.savedApis[0]
+    if (sample) emit('imported', { projectId: targetId.value, sampleApiId: sample.apiId })
     connectionText.value = ''
     connectionError.value = false
     if (preview.value.format === 'DIFY' && saveDifyKey.value && canSaveDifyKey.value && difyKey) {
@@ -410,7 +414,8 @@ async function runImport() {
       } else {
         const fetched = preview.value.fetchedFrom || ''
         const connection = await configureDifyConnections({ projectId: targetId.value, projectCode: target.value.projectCode || '',
-          title: preview.value.title, apiKey: difyKey, origin: fetched ? new URL(fetched).origin : '', apiIds })
+          title: preview.value.title, apiKey: difyKey, origin: fetched ? new URL(fetched).origin : '', apiIds },
+          () => current() && canSaveDifyKey.value)
         connectionError.value = !!connection.error
         connectionText.value = connection.error || `已保存 API 密钥，${connection.configured} 个接口配好了 Dify 地址，可以直接调用`
       }
@@ -434,7 +439,7 @@ function reset() {
   selected.value = new Set()
 }
 
-defineExpose({ reset })
+defineExpose({ reset, importing })
 </script>
 
 <style scoped>
@@ -473,6 +478,8 @@ defineExpose({ reset })
 .batch-empty { padding: 12px; margin: 0; }
 .batch-settings { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--el-fill-color-light); }
 .batch-settings p { margin: 0; }
+.batch-settings :deep(.el-checkbox) { height: auto; white-space: normal; }
+.batch-settings :deep(.el-checkbox__label) { white-space: normal; line-height: 1.5; }
 .batch-settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 16px; }
 .batch-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .batch-static { font-size: 14px; color: var(--text-primary); line-height: 32px; }

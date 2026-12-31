@@ -2,7 +2,6 @@ package com.enterprise.ai.runtime.runops.consolehttpapi;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.enterprise.ai.common.capability.HttpApiConsoleContracts;
-import com.enterprise.ai.common.capability.HttpApiConsolePolicy;
 import com.enterprise.ai.common.capability.HttpApiJsonBinding;
 import com.enterprise.ai.common.capability.HttpApiRequestPolicy;
 import com.enterprise.ai.common.capability.HttpApiResponseProtection;
@@ -75,14 +74,12 @@ public class RuntimeHttpApiInvocationService {
             return outcome(claimed);
         }
         try {
-            Prepared current = prepare(command);
-            if (!Objects.equals(prepared.credentialRevision(), current.credentialRevision())) {
-                return finish(claimed, "NOT_DISPATCHED", "NOT_DISPATCHED",
-                        "HTTP_API_CREDENTIAL_REVISION_CHANGED", null, null, null);
-            }
+            // The command already pins the revision. A second prepare rejects drift before returning.
+            prepare(command);
         } catch (RuntimeException changed) {
-            return finish(claimed, "NOT_DISPATCHED", "NOT_DISPATCHED",
-                    "HTTP_API_PRE_DISPATCH_CHANGED", null, null, null);
+            String code = changed instanceof Conflict conflict && "HTTP_API_CREDENTIAL_CHANGED".equals(conflict.code())
+                    ? "HTTP_API_CREDENTIAL_REVISION_CHANGED" : "HTTP_API_PRE_DISPATCH_CHANGED";
+            return finish(claimed, "NOT_DISPATCHED", "NOT_DISPATCHED", code, null, null, null);
         }
         if (!markDispatching(command.invocationId())) return outcome(require(command.invocationId()));
         WorkflowHttpClient.HttpExecutionResult response;
@@ -211,18 +208,15 @@ public class RuntimeHttpApiInvocationService {
         if (credential != null && !StringUtils.hasText(credential.revision())) {
             throw new Conflict("HTTP_API_CREDENTIAL_REVISION_UNAVAILABLE", "项目凭据修订不可用，请刷新凭据后重试");
         }
-        // Explicit pins apply to reads too; legacy read callers may still omit the revision.
-        if ((HttpApiRequestPolicy.requiresWriteConfirmation(owner.acceptedContract().path("sideEffect").asText())
-                || command.expectedCredentialRevision() != null)
-                && !Objects.equals(command.expectedCredentialRevision(), credential == null ? null : credential.revision())) {
+        if (!Objects.equals(command.expectedCredentialRevision(), credential == null ? null : credential.revision())) {
             throw new Conflict("HTTP_API_CREDENTIAL_CHANGED", "项目凭据已变化，请刷新连接并重新确认");
         }
         String headerName = credential == null || credential.secret() == null ? null
                 : credential.secret().get("headerName") instanceof String name ? name : null;
-        String authReason = HttpApiConsolePolicy.connectionAuthReason(owner.acceptedContract(),
+        String authReason = HttpApiRequestPolicy.connectionAuthReason(owner.acceptedContract(),
                 connection.authMode(), credential == null ? null : credential.type(), headerName);
         if (authReason != null) throw new Conflict("HTTP_API_AUTH_MISMATCH", authReason);
-        HttpApiConsolePolicy.BoundRequest bound = HttpApiConsolePolicy.bind(owner.acceptedContract(),
+        HttpApiRequestPolicy.BoundRequest bound = HttpApiRequestPolicy.bind(owner.acceptedContract(),
                 command.pathParams(), command.queryParams(), command.body(), json);
         // Pin sensitive values to this verified accepted schema and actual bound body before dispatch.
         // They stay in the local Prepared value, never in a ledger/snapshot or client-authored metadata.
@@ -525,7 +519,7 @@ public class RuntimeHttpApiInvocationService {
         return claim;
     }
     private record Prepared(RuntimeHttpApiConnectionService.ConnectionSnapshot connection, RuntimeWorkflowCredentialRuntime credential,
-                            String credentialRevision, HttpApiConsolePolicy.BoundRequest bound,
+                            String credentialRevision, HttpApiRequestPolicy.BoundRequest bound,
                             List<String> inputSecrets, JsonNode acceptedContract) { }
     private record Claim(ConsoleCapabilityInvocationEntity row, boolean owner) { }
 

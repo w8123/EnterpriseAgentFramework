@@ -22,6 +22,7 @@ import type { StudioFieldSchema } from '@/types/studio'
 import { buildWorkflowDebugWorkingCopyPayload } from '@/utils/workflowStudio'
 import { runDisplayName } from '@/utils/workflowRunOps'
 import { normalizeJson } from '@/views/workflow/composables/workflowStudioJson'
+import type { WorkflowStudioMetaForm } from './useWorkflowStudioPersistence'
 import { debugStepStatus, stringifyDebugPayload, formatElapsed, type WorkflowNodeTraceState } from './workflowStudioTrace'
 import { isWorkflowSessionInFlight } from '@/conversation/core/adapters/adaptWorkflowSessionView'
 import type { CanvasSnapshot } from '@/types/studio'
@@ -47,16 +48,9 @@ export function resolveWorkflowInitialChatField(fields: StudioFieldSchema[]): St
   return WORKFLOW_CONVERSATION_FIELD_NAMES.has(field.name.trim().toLowerCase()) ? field : null
 }
 
-export interface WorkflowStudioMetaForm {
-  name: string
-  keySlug: string
-  workflowKind: string
-  description: string
-  defaultModelInstanceId: string
-}
-
 export interface UseWorkflowStudioDebugRunDeps {
   debugSessionScope: Readonly<Ref<string>>
+  canDebug: Readonly<Ref<boolean>>
   workflowId: Readonly<Ref<string>>
   studio: Ref<WorkflowWorkingCopyState | null>
   workflowMeta: WorkflowStudioMetaForm
@@ -311,6 +305,9 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     deps.debugMessage.value = ''
     deps.nodeDebugMessage.value = ''
     deps.nodeDebugStateJson.value = '{}'
+    deps.nodeDebugStateText.value = '{}'
+    deps.replayTraceInput.value = ''
+    deps.selectedRecentTraceId.value = ''
     pinnedNodeOutputs.value = {}
     debugVariableOverrides.value = {}
     Object.keys(deps.debugInputParams).forEach(key => { delete deps.debugInputParams[key] })
@@ -424,6 +421,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
       error: '异常',
       waiting: '等待',
       running: '运行中',
+      unknown: '未知',
     }
     const elapsed = state.elapsedMs ? ` · ${formatElapsed(state.elapsedMs)}` : ''
     return `${statusMap[state.status] || state.status}${elapsed}`
@@ -494,6 +492,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function handleDebug() {
+    if (!deps.canDebug.value) return
     const isCurrent = currentDebugScope()
     deps.debugOpen.value = true
     deps.propertyPanelCollapsed.value = false
@@ -521,6 +520,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     values?: Record<string, unknown>
     interactionId?: string
   }) {
+    if (!deps.canDebug.value) return
     const isCurrent = currentDebugScope()
     if (!isCurrent()) return
     const controller = ensureDebugController()
@@ -561,6 +561,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function handleRunWorkingCopyDebug() {
+    if (!deps.canDebug.value) return
     const inputParams = buildDebugInputParams()
     const message = debugMessageFromParams(inputParams)
     if (!message.trim()) {
@@ -576,13 +577,6 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
       })
       return
     }
-    await beginWorkingCopyDebugTurn({ message })
-  }
-
-  async function handleDebugConversationSend(text: string) {
-    const message = text.trim()
-    if (!message) return
-    deps.debugMessage.value = ''
     await beginWorkingCopyDebugTurn({ message })
   }
 
@@ -627,19 +621,6 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     } finally {
       if (isCurrent()) deps.debugLoading.value = false
     }
-  }
-
-  async function handleDebugUiSubmit(values: Record<string, unknown>) {
-    const waitingBlock = debugConversationSnapshot.value.messages
-      .flatMap((message) => message.blocks)
-      .find((block) => block.type === 'interaction' && block.state === 'waiting')
-    const interactionId = deps.debugSession.value?.uiRequest?.interactionId
-      || (waitingBlock && waitingBlock.type === 'interaction' ? waitingBlock.request.interactionId : undefined)
-    if (!interactionId) {
-      ElMessage.warning('当前没有可提交的交互')
-      return
-    }
-    await handleDebugInteractionSubmit(interactionId, 'submit', values)
   }
 
   /** 取消交互卡片：仅 submit action=cancel，不调用 session cancel / controller.cancel() */
@@ -800,6 +781,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function handleRunPublishedDebug() {
+    if (!deps.canDebug.value) return
     const isCurrent = currentDebugScope()
     if (!isCurrent()) return
     const inputParams = buildDebugInputParams()
@@ -870,6 +852,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function runNodeDebug() {
+    if (!deps.canDebug.value) return
     const isCurrent = currentDebugScope()
     if (!isCurrent()) return
     if (deps.ensurePanelValidationClear && !deps.ensurePanelValidationClear()) return
@@ -912,6 +895,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function handleRunNodeDebug() {
+    if (!deps.canDebug.value) return
     if (!deps.selectedNode.value) return
     deps.debugNodeId.value = deps.selectedNode.value.id
     if (deps.nodeDebugMessage.value.trim()) {
@@ -990,6 +974,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
   }
 
   async function runDebugBatchRow(rowInput: Record<string, unknown>) {
+    if (!deps.canDebug.value) throw new Error('无工作流调试权限')
     const { data } = await debugWorkflowRun({
       ...buildDebugBaseRequest(),
       message: typeof rowInput.message === 'string'
@@ -1008,6 +993,7 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
 
   /** Re-run from the state captured immediately before the selected node. */
   async function handleRerunFromNode(nodeId: string) {
+    if (!deps.canDebug.value) return
     const isCurrent = currentDebugScope()
     if (!isCurrent()) return
     const steps = deps.debugRunResult.value?.steps || []
@@ -1067,10 +1053,8 @@ export function useWorkflowStudioDebugRun(deps: UseWorkflowStudioDebugRunDeps) {
     openNodeTrace,
     handleDebug,
     handleRunWorkingCopyDebug,
-    handleDebugUiSubmit,
     handleDebugInteractionSubmit,
     handleDebugInteractionCancel,
-    handleDebugConversationSend,
     handleCancelDebugSession,
     loadRecentStudioRuns,
     handleLoadTraceReplay,

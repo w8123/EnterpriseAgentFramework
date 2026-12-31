@@ -51,46 +51,20 @@ describe('capabilityRetrofitViewModel (AI 改造记录)', () => {
     ).toBe('3 项能力 · 2 读 1 写')
   })
 
-  it('matches both SDK business methods and HTTP APIs to catalog tools for MCP publication', () => {
-    const tools: ToolInfo[] = [
-      {
-        id: 1,
-        name: 'newbee_erpReceivablePage',
-        qualifiedName: 'newbee-mall:erpReceivablePage',
-        assetType: 'BUSINESS_METHOD',
-        projectCode: 'newbee-mall',
-      } as unknown as ToolInfo,
-      {
-        id: 2,
-        name: 'order_refund_apply',
-        qualifiedName: 'newbee-mall:order_refund_apply',
-        assetType: 'HTTP_API',
-        projectCode: 'newbee-mall',
-      } as unknown as ToolInfo,
-    ]
-
-    const matchedBm = matchCatalogToolForCapability(
-      {
-        name: 'erpReceivablePage',
-        kind: 'BUSINESS_METHOD',
-        qualifiedName: 'newbee-mall:erpReceivablePage',
-        catalogToolName: null,
-      },
-      tools,
-      'newbee-mall',
-    )
-    expect(matchedBm?.name).toBe('newbee_erpReceivablePage')
-
-    const matchedApi = matchCatalogToolForCapability(
-      {
-        name: 'order_refund_apply',
-        kind: 'HTTP_API',
-        qualifiedName: null,
-        catalogToolName: 'order_refund_apply',
-      },
-      tools,
-      'newbee-mall',
-    )
-    expect(matchedApi?.name).toBe('order_refund_apply')
+  it('resolves only unique active tools from the exact project, kind and qualified name', () => {
+    const method = { kind: 'BUSINESS_METHOD', qualifiedName: 'mall:list', catalogToolName: 'mall_list' }
+    const http = { kind: 'HTTP_API', qualifiedName: 'http-api:mall:list', catalogToolName: 'mall_http' }
+    const tool: ToolInfo = { name: 'mall_list', title: '查询', source: 'sdk', description: '', parameters: [],
+      projectId: 42, projectCode: 'mall', enabled: true, sourceAvailability: 'READY', assetType: method.kind, qualifiedName: method.qualifiedName }
+    const api = { ...tool, name: 'mall_http', assetType: http.kind, qualifiedName: http.qualifiedName }
+    const match = (tools: ToolInfo[], cap = method) => matchCatalogToolForCapability(cap, tools, 'mall', 42)
+    expect(match([api, tool])).toEqual({ sourceKind: 'CAPABILITY', sourceRef: 'mall_list' })
+    expect(match([tool, api], http)).toEqual({ sourceKind: 'HTTP_API', sourceRef: 'http-api:mall:list' })
+    expect(match([tool, tool])).toBeUndefined()
+    expect(match([api], { ...http, qualifiedName: '' })).toBeUndefined()
+    for (const patch of [{ enabled: false }, { sourceAvailability: 'SOURCE_MISSING' }, { qualifiedName: 'other:list' }, { projectCode: null },
+      { projectId: 7 }, { assetType: 'HTTP_API' }, { assetType: null }, { name: 'list' }]) {
+      expect(match([{ ...tool, ...patch }])).toBeUndefined()
+    }
   })
 })

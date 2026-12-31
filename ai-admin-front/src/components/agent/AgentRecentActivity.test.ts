@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { listEvalOpsExperiments } from '@/api/agentEval'
 import AgentRecentActivity from './AgentRecentActivity.vue'
 
 vi.mock('@/api/runops', () => ({
@@ -19,6 +20,7 @@ describe('AgentRecentActivity', () => {
       props: { agentId: 'a1', canReadRuns: true, canEvaluate: true },
     })
     await flushPromises()
+    expect(listEvalOpsExperiments).toHaveBeenCalledWith({ targetType: 'AGENT', targetId: 'a1' })
     expect(wrapper.text()).toContain('调试 · 10-19 10:05')
     expect(wrapper.text()).toContain('配置 v12 · 2.3s')
     expect(wrapper.text()).not.toContain('inputType')

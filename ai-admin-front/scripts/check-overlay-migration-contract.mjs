@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { parse as parseSfc } from '@vue/compiler-sfc'
+import { compileStyle, parse as parseSfc } from '@vue/compiler-sfc'
 import { parse as parseTemplate } from '@vue/compiler-dom'
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -69,7 +69,10 @@ for (const file of collectVueFiles(srcRoot)) {
     const inspect = (node) => {
       if (node.type === 1) {
         const attr = name => node.props.find(prop => prop.type === 6 && prop.name === name)?.value?.content || ''
-        if (['dialog', 'alertdialog'].includes(attr('role'))) {
+        const boundRole = node.props.find(prop => prop.type === 7 && prop.name === 'bind'
+          && prop.arg?.isStatic && prop.arg.content === 'role')?.exp?.content
+        const mayOpenDialog = boundRole && /(['"])(?:dialog|alertdialog)\1/.test(boundRole)
+        if (['dialog', 'alertdialog'].includes(attr('role')) || mayOpenDialog) {
           customDialogCount++
           const classes = `${attr('class')} ${attr('popper-class')}`.split(/\s+/)
           const isolatedClass = isolatedDialogAllowlist.get(path)
@@ -100,18 +103,55 @@ if (/\.el-(dialog|drawer|overlay)\b/.test(theme)) {
   errors.push('src/styles/theme.scss: 主题文件不得重新接管弹窗、抽屉或遮罩层皮肤')
 }
 
-const overlays = readFileSync(resolve(srcRoot, 'styles/_overlays.scss'), 'utf8')
+const overlayFile = 'src/styles/_overlays.scss'
+const { rawResult, errors: styleErrors } = compileStyle({
+  source: readFileSync(resolve(projectRoot, overlayFile), 'utf8'),
+  filename: overlayFile,
+  id: 'shared-overlays',
+  preprocessLang: 'scss',
+})
+if (styleErrors.length) throw styleErrors[0]
+const rules = []
+rawResult.root.walkRules(rule => rules.push(rule))
+const selectors = new Set(rules.flatMap(rule => rule.selectors))
 for (const selector of [
   '.app-dialog.el-dialog',
-  '.app-dialog__body--delegated-scroll',
   '.app-drawer.el-drawer',
   '.el-message-box',
   '.app-frosted-overlay.el-popper.is-light',
   '.el-overlay',
 ]) {
-  if (!overlays.includes(selector)) {
+  if (!selectors.has(selector)) {
     errors.push(`src/styles/_overlays.scss: 缺少共享覆盖层契约 ${selector}`)
   }
+}
+
+function expectOverlayDeclaration(selector, property, expected, media) {
+  const values = rules
+    .filter(rule => rule.selectors.includes(selector) && (media
+      ? rule.parent.name === 'media' && rule.parent.params === media
+      : rule.parent === rawResult.root))
+    .flatMap(rule => rule.nodes.filter(node => node.type === 'decl' && node.prop === property))
+  if (values.length !== 1 || values[0].value !== expected || values[0].important) {
+    errors.push(`${overlayFile}: ${media || '默认'} ${selector} 必须唯一声明 ${property}: ${expected}`)
+  }
+}
+
+const dialogBody = '.app-dialog.el-dialog .el-dialog__body'
+expectOverlayDeclaration(dialogBody, 'overflow', 'auto')
+expectOverlayDeclaration(dialogBody, 'overscroll-behavior', 'contain')
+expectOverlayDeclaration(dialogBody, 'max-block-size', 'min(70vh, 44rem)')
+expectOverlayDeclaration(dialogBody, 'max-block-size', 'none', '(max-width: 600px)')
+expectOverlayDeclaration('.app-dialog.el-dialog.is-fullscreen .el-dialog__body', 'max-block-size', 'none')
+for (const selector of ['.app-dialog.el-dialog', '.app-drawer.el-drawer', '.el-message-box']) {
+  expectOverlayDeclaration(selector, 'background', 'var(--surface-fallback-overlay)', '(prefers-reduced-transparency: reduce)')
+  expectOverlayDeclaration(selector, 'background', 'Canvas', '(forced-colors: active)')
+}
+for (const area of ['.main-content', '.sidebar-aside']) {
+  expectOverlayDeclaration('body.el-popup-parent--hidden ' + area, 'overflow', 'hidden')
+}
+if ([...selectors].some(selector => selector.includes('.app-dialog__body--delegated-scroll'))) {
+  errors.push(`${overlayFile}: 不得恢复已退役的正文委托滚动样式`)
 }
 
 const components = readFileSync(resolve(srcRoot, 'styles/_components.scss'), 'utf8')

@@ -215,13 +215,6 @@
           </template>
           <p class="business-logins__hint">员工直接用业务系统的账号进来，不用另外记 ReachAI 密码。</p>
         </div>
-
-        <details v-if="!isMobileDeviceView" class="dev-hint">
-          <summary>本地开发登录说明</summary>
-          <p>
-            本地开发默认账号 <code>admin</code> / <code>admin123</code>，已为你预填。生产部署必须关闭 LOCAL 登录或替换默认凭据。
-          </p>
-        </details>
         </template>
       </section>
     </div>
@@ -527,8 +520,8 @@ onMounted(() => {
   void loadImLoginsAndAutoSignIn()
 })
 const form = reactive({
-  username: 'admin',
-  password: 'admin123',
+  username: '',
+  password: '',
 })
 
 async function handleLogin() {
@@ -1400,59 +1393,6 @@ async function handleLogin() {
   color: var(--text-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.dev-hint {
-  margin-top: 24px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.dev-hint summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: pointer;
-  user-select: none;
-  list-style: none;
-  transition: color 0.2s ease;
-}
-
-.dev-hint summary:hover {
-  color: var(--brand-primary);
-}
-
-.dev-hint summary::-webkit-details-marker {
-  display: none;
-}
-
-.dev-hint summary::after {
-  content: '';
-  width: 7px;
-  height: 7px;
-  margin-left: 2px;
-  border-right: 1.5px solid currentColor;
-  border-top: 1.5px solid currentColor;
-  transform: rotate(45deg);
-  transition: transform 0.22s ease;
-}
-
-.dev-hint[open] summary::after {
-  transform: rotate(135deg) translateX(-1px) translateY(1px);
-}
-
-.dev-hint p {
-  margin: 9px 0 0;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--brand-soft-bg);
-  line-height: 1.55;
-}
-
-.dev-hint code {
-  color: var(--brand-primary);
-  font-family: var(--font-family-mono);
-  font-weight: 700;
 }
 
 .im-login-redirecting {

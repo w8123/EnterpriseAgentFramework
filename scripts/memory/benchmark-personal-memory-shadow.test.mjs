@@ -107,9 +107,9 @@ test('evaluation passes a safe ID-only result and detects owner and deletion lea
   const safeProvider = {
     name: 'safe',
     implementation: 'test',
-    lifecycle: { confirmedAbsent: true },
+    lifecycle: { attemptedDeleteIds: ['a-deleted'], confirmedAbsent: true },
   }
-  const safe = evaluateProvider({
+  const safeInput = {
     fixture: value,
     ownerSalt: 'salt',
     provider: safeProvider,
@@ -117,8 +117,16 @@ test('evaluation passes a safe ID-only result and detects owner and deletion lea
       { queryId: 'q1', latencyMs: 2, hits: [{ memoryId: 'a-active', score: 1 }] },
       { queryId: 'q-delete', latencyMs: 1, hits: [] },
     ],
-  })
+  }
+  const safe = evaluateProvider(safeInput)
   assert.equal(safe.safetyPassed, true)
+  for (const lifecycle of [undefined, {}, { confirmedAbsent: true },
+    { attemptedDeleteIds: ['other'], confirmedAbsent: true },
+    { ...safeProvider.lifecycle, confirmedAbsent: 'true' }, { ...safeProvider.lifecycle, confirmedAbsent: false }]) {
+    const unchecked = evaluateProvider({ ...safeInput, provider: { ...safeProvider, lifecycle } })
+    assert.equal(unchecked.safetyPassed, false)
+    assert.equal(unchecked.developerQualityPassed, false)
+  }
   assert.equal(safe.metrics.canonicalCoverageAtK, 1)
   assert.equal(safe.metrics.negativeQueryFalsePositiveRate, 0)
   assert.equal(safe.productionPromotionEligible, false)

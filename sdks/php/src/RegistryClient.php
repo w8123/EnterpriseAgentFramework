@@ -7,7 +7,7 @@ namespace ReachAI;
 /** Registry and authenticated project requests; writes are never replayed automatically. */
 final class RegistryClient
 {
-    public const SDK_VERSION = '1.1.0';
+    public const SDK_VERSION = '2.0.0';
 
     /** @var Options */
     private $options;
@@ -79,14 +79,12 @@ final class RegistryClient
             'visibility' => 'PRIVATE',
             'baseUrl' => $this->options->baseUrl,
             'contextPath' => $this->options->contextPath,
-            'appKey' => $credentials !== null ? $credentials->appKey() : null,
         ];
         if ($this->options->allowedOrigins !== []) {
             $registerBody['allowedOrigins'] = array_values($this->options->allowedOrigins);
         }
-        $response = $this->post('/api/registry/projects/register', $registerBody, $enrollment);
-        $data = self::payload($response);
-        if (!is_array($data) || ($data['projectCode'] ?? null) !== $this->options->projectCode) {
+        $data = $this->post('/api/registry/projects/register', $registerBody, $enrollment);
+        if (($data['projectCode'] ?? null) !== $this->options->projectCode) {
             throw new ReachAIException('registration project mismatch or incomplete response');
         }
         if ($enrollment) {
@@ -116,8 +114,7 @@ final class RegistryClient
                 'phpVersion' => PHP_VERSION,
             ],
         ]);
-        $data = self::payload($result);
-        $instance = is_array($data) ? ($data['instance'] ?? null) : null;
+        $instance = $result['instance'] ?? null;
         if (!is_array($instance) || ($instance['instanceId'] ?? null) !== $this->instanceId) {
             throw new ReachAIException('heartbeat response is incomplete');
         }
@@ -137,15 +134,13 @@ final class RegistryClient
         $result = $this->post($this->projectPath('capabilities/sync'), [
             'syncId' => Protocol::uuid4(),
             'source' => $source,
-            'apply' => false,
             'capabilities' => $inventory,
         ]);
-        $data = self::payload($result);
         // Identical inventories reuse the earlier snapshot id; check project, id shape and count instead.
-        $returned = is_array($data) ? ($data['syncId'] ?? null) : null;
-        $received = is_array($data) ? ($data['received'] ?? null) : null;
+        $returned = $result['syncId'] ?? null;
+        $received = $result['received'] ?? null;
         if (!is_string($returned) || trim($returned) === '' || strlen($returned) > 64
-            || ($data['projectCode'] ?? null) !== $this->options->projectCode
+            || ($result['projectCode'] ?? null) !== $this->options->projectCode
             || !is_int($received) || $received !== count($inventory)) {
             throw new ReachAIException('capability sync response is incomplete');
         }
@@ -191,7 +186,7 @@ final class RegistryClient
         if (!is_array($value) || $value !== [] && Protocol::isList($value)) {
             throw new ReachAIException('invalid ReachAI response');
         }
-        if (array_key_exists('code', $value) && (string) $value['code'] !== '200') {
+        if (array_key_exists('code', $value) && $value['code'] !== 200) {
             throw new ReachAIException('ReachAI application request failed');
         }
         return $value;
@@ -217,15 +212,6 @@ final class RegistryClient
         } catch (\InvalidArgumentException $e) {
             return false;
         }
-    }
-
-    /**
-     * @param array<string, mixed> $response
-     * @return mixed
-     */
-    private static function payload(array $response)
-    {
-        return array_key_exists('data', $response) ? $response['data'] : $response;
     }
 
     private function projectPath(string $suffix): string

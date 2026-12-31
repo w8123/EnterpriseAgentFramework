@@ -107,17 +107,11 @@ export function importMarkdownDocument(rawMarkdown: string): DocContent {
   const nextId = () => `b-${seq++}`
   let hasTitle = false
 
-  const lines = normalized.split('\n')
+  const lines = normalized.replace(/\f/g, '\n\f\n').split('\n')
   let i = 0
 
   while (i < lines.length) {
     const rawLine = lines[i]
-    if (rawLine.includes('\f')) {
-      const subParts = rawLine.split('\f')
-      lines.splice(i, 1, ...subParts.flatMap((part, idx) => (idx === 0 ? [part] : ['\f', part])))
-      continue
-    }
-
     if (rawLine === '\f') {
       blocks.push({ id: nextId(), kind: 'pageBreak', text: '' })
       i += 1

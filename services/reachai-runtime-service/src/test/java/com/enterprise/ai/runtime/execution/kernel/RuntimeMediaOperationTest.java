@@ -26,7 +26,7 @@ class RuntimeMediaOperationTest {
         when(node.getId()).thenReturn("scan");
         var resolver = new RuntimeNodeValueResolver();
         var untrusted =
-                new RuntimeNodeExecutionContext(null, Map.of("projectCode", "orders"), null, null);
+                new RuntimeNodeExecutionContext(null, Map.of("projectCode", "orders"), null, null, 1);
         Map<String, Object> config =
                 Map.of(
                         "modelOperation",
@@ -54,7 +54,7 @@ class RuntimeMediaOperationTest {
                                 "input",
                                 "Hello"),
                         null,
-                        null);
+                        null, 1);
         handler.setResolver(
                 (id, ref) -> {
                     assertEquals("wf", id);

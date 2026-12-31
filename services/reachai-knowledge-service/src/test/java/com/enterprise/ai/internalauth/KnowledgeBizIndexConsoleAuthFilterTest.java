@@ -191,7 +191,8 @@ class KnowledgeBizIndexConsoleAuthFilterTest {
     private KnowledgeInternalAuthFilter filter(KnowledgeInternalNonceStore nonceStore,
                                                long maxBodyBytes) {
         return new KnowledgeInternalAuthFilter(
-                SECRET, "", 300, maxBodyBytes, nonceStore);
+                SECRET, "", 300, maxBodyBytes, 10_485_760, nonceStore,
+                new com.fasterxml.jackson.databind.ObjectMapper(), new org.springframework.mock.env.MockEnvironment());
     }
 
     private MockHttpServletRequest signedRequest(byte[] actualBody, byte[] signedBody) {

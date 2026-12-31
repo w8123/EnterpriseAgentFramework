@@ -2,9 +2,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, inject, provide, toRef } from 'vue'
 import AiUsageActivityPanel from './AiUsageActivityPanel.vue'
-import { failureRate, insightEvidence, pickDefaultModel } from './activityView'
+import { failureRate, insightEvidence } from './activityView'
 import type { ActivityInsight, ActivityReport } from '@/types/mcp'
-import type { ModelInstance } from '@/types/model'
 
 const mocks = vi.hoisted(() => ({
   getActivityReport: vi.fn(),
@@ -22,7 +21,9 @@ vi.mock('element-plus', async importOriginal => ({
   ElMessageBox: { confirm: vi.fn().mockResolvedValue('confirm') },
 }))
 
-vi.mock('@/auth/platformSession', () => ({ platformSessionUser: { value: { permissions: ['*'] } } }))
+const profile = vi.hoisted(() => ({ value: { permissions: ['*'],
+  permissionGrants: [] as { permissionCode: string; scopeType: string; scopeValue: string }[] } }))
+vi.mock('@/auth/platformSession', () => ({ platformSessionUser: profile }))
 vi.mock('@/api/mcp', () => ({
   getActivitySetting: (...a: unknown[]) => mocks.getActivitySetting(...a),
   getActivityReport: (...a: unknown[]) => mocks.getActivityReport(...a),
@@ -95,7 +96,8 @@ function mountPanel(projectCode?: string) {
         LiquidGlassNotice: { props: ['title', 'description'], template: '<div class="notice">{{ title }} {{ description }}</div>' },
         LiquidGlassEmptyState: { props: ['title', 'description'], template: '<div class="empty">{{ title }} {{ description }}<slot /></div>' },
         LiquidGlassInput: { props: ['modelValue'], emits: ['update:modelValue'], template: '<input class="prompt" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />' },
-        LiquidGlassSelect: { props: ['modelValue'], template: '<select><slot /></select>' },
+        LiquidGlassSelect: { props: ['modelValue'], emits: ['update:modelValue'],
+          template: '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option value="">只用程序统计</option><slot /></select>' },
         LiquidGlassTable: { template: '<div class="glass-table"><slot /></div>' },
         LiquidGlassTabs: TabsStub,
         ElTabPane: TabPaneStub,
@@ -112,15 +114,34 @@ function mountPanel(projectCode?: string) {
 }
 
 beforeEach(() => {
+  profile.value = { permissions: ['*'], permissionGrants: [{ permissionCode: '*', scopeType: 'GLOBAL', scopeValue: '*' }] }
   Object.values(mocks).forEach((mock) => mock.mockReset())
   mocks.getActivityInsights.mockResolvedValue({ data: [insight] })
-  mocks.getModelInstances.mockResolvedValue({ data: { data: [
+  mocks.getModelInstances.mockResolvedValue({ data: [
     { id: 'm1', name: 'GPT', modelName: 'gpt', modelType: 'LLM', status: 'ACTIVE' },
     { id: 'm2', name: 'DeepSeek Flash', modelName: 'deepseek-v4-flash', modelType: 'LLM', status: 'ACTIVE' },
-  ] } })
+    { id: 'foreign', name: '其他系统', projectCode: 'other', modelType: 'LLM', status: 'ACTIVE' },
+    { id: 'inactive', name: '已停用', modelType: 'LLM', status: 'INACTIVE' },
+  ] })
 })
 
 describe('AiUsageActivityPanel', () => {
+  it('does not offer collection controls or fetch models with only platform or embed management', async () => {
+    const permissions = ['mcp-hub:read', 'platform:write', 'embed:manage', 'model:read']
+    profile.value = { permissions, permissionGrants: permissions.map(permissionCode =>
+      ({ permissionCode, scopeType: 'GLOBAL', scopeValue: '*' })) }
+    mocks.getActivityReport.mockResolvedValue({ data: report() })
+    const wrapper = mountPanel('yudao-erp')
+    await flushPromises()
+    expect(wrapper.text()).toContain('新增客户')
+    expect(wrapper.findAll('button').some(button => button.text() === '采集设置')).toBe(false)
+    await wrapper.get('[data-name="insights"]').trigger('click')
+    await flushPromises()
+    expect(mocks.getActivityInsights).toHaveBeenCalled()
+    expect(mocks.getModelInstances).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('shows frequent operations and common problems with failure rates', async () => {
     mocks.getActivityReport.mockResolvedValue({ data: report() })
     const wrapper = mountPanel('yudao-erp')
@@ -141,7 +162,7 @@ describe('AiUsageActivityPanel', () => {
     expect(mocks.getActivityInsights).not.toHaveBeenCalled()
   })
 
-  it('generates insights with the cheap default model and recommends one to employees', async () => {
+  it('uses rules by default, invokes only an explicitly selected model and restores rules on clear', async () => {
     mocks.getActivityReport.mockResolvedValue({ data: report() })
     mocks.generateActivityInsights.mockResolvedValue({ data: {
       days: 30, events: 12, truncated: false, sessions: 4, flows: 0, pitfalls: 1, ai: true, notice: null, insights: [insight],
@@ -154,9 +175,21 @@ describe('AiUsageActivityPanel', () => {
     expect(wrapper.text()).toContain('「新增客户」容易失败')
     expect(wrapper.text()).toContain('1 次重试后成功')
     expect(mocks.getModelInstances).toHaveBeenCalledWith({ modelType: 'LLM', projectCode: undefined })
-    await wrapper.findAll('.glass-button').find((b) => b.text() === '重新归纳')!.trigger('click')
-    await flushPromises()
-    expect(mocks.generateActivityInsights).toHaveBeenCalledWith('yudao-erp', { days: 30, modelInstanceId: 'm2' })
+    const chooseModel = wrapper.get('[aria-label="归纳用的模型"]')
+    expect(chooseModel.text()).not.toContain('其他系统')
+    expect(chooseModel.text()).not.toContain('已停用')
+    const generate = async () => {
+      await wrapper.findAll('.glass-button').find(b => b.text() === '重新归纳')!.trigger('click')
+      await flushPromises()
+    }
+    await generate()
+    expect(mocks.generateActivityInsights).toHaveBeenLastCalledWith('yudao-erp', { days: 30, modelInstanceId: undefined })
+    await chooseModel.setValue('m2')
+    await generate()
+    expect(mocks.generateActivityInsights).toHaveBeenLastCalledWith('yudao-erp', { days: 30, modelInstanceId: 'm2' })
+    await chooseModel.setValue('')
+    await generate()
+    expect(mocks.generateActivityInsights).toHaveBeenLastCalledWith('yudao-erp', { days: 30, modelInstanceId: undefined })
     expect(wrapper.text()).toContain('找到 0 个常用流程、1 个易错步骤')
     await wrapper.get('input.prompt').setValue('帮我新增客户（填写名称）')
     await wrapper.findAll('.glass-button').find((b) => b.text() === '推荐给员工')!.trigger('click')
@@ -264,14 +297,5 @@ describe('activityView', () => {
     expect(failureRate(3, 1)).toBe('33%')
     expect(failureRate(40, 1)).toBe('2.5%')
     expect(insightEvidence({ ...insight, kind: 'FLOW', evidence: { people: 2, sessions: 5 } })).toBe('2 人做过 5 次')
-  })
-
-  it('prefers a flash model for summaries', () => {
-    const models = [
-      { id: 'a', name: 'Qwen', modelName: 'qwen-max' },
-      { id: 'b', name: 'DeepSeek', modelName: 'deepseek-v4-flash' },
-    ] as ModelInstance[]
-    expect(pickDefaultModel(models)?.id).toBe('b')
-    expect(pickDefaultModel([])).toBeUndefined()
   })
 })

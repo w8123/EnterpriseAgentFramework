@@ -1,7 +1,5 @@
 package com.enterprise.ai.service.impl;
 
-import com.baomidou.mybatisplus.core.MybatisConfiguration;
-import com.baomidou.mybatisplus.extension.spring.MybatisSqlSessionFactoryBean;
 import com.enterprise.ai.pipeline.PipelineContext;
 import com.enterprise.ai.pipeline.document.job.DocumentImportPublicationGuard;
 import com.enterprise.ai.pipeline.document.job.DocumentIndexVectorManifest;
@@ -13,7 +11,6 @@ import com.enterprise.ai.vector.impl.MilvusVectorService;
 import io.milvus.client.MilvusServiceClient;
 import io.milvus.param.ConnectParam;
 import io.milvus.param.collection.FlushParam;
-import org.mybatis.spring.SqlSessionTemplate;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,10 +38,7 @@ class KnowledgeCombinedPublicationIT {
                 jdbc.update("INSERT INTO knowledge_base(id,name,code,vector_collection_name,embedding_model_instance_id) VALUES (7,'测试知识库','business-kb',?,'fixture-model')", collection);
                 assertEquals("测试知识库", jdbc.queryForObject("SELECT name FROM knowledge_base WHERE id=7", String.class));
                 jdbc.update("INSERT INTO knowledge_document_import_job(job_id,file_id,knowledge_base_id,knowledge_base_code,file_name,file_type,source_object_key,provider_type,status,stage,lease_owner,lease_until,vector_collection_name) VALUES ('job','file',7,'business-kb','a.pdf','pdf','source','DOCLING','INDEXING','INDEXING','stale','2099-01-01 00:00:00',?)", collection);
-                var config = new MybatisConfiguration(); config.setMapUnderscoreToCamelCase(true);
-                for (var mapper : List.of(KnowledgeBaseRepository.class, FileInfoRepository.class, ChunkRepository.class, DocumentImportJobRepository.class, DocumentIndexExecutionRepository.class)) config.addMapper(mapper);
-                var factory = new MybatisSqlSessionFactoryBean(); factory.setDataSource(source); factory.setConfiguration(config);
-                var session = new SqlSessionTemplate(factory.getObject());
+                var session = KnowledgeIndexTestSupport.session(source);
                 var bases = session.getMapper(KnowledgeBaseRepository.class);
                 var files = session.getMapper(FileInfoRepository.class);
                 var chunks = session.getMapper(ChunkRepository.class);
@@ -94,6 +88,7 @@ class KnowledgeCombinedPublicationIT {
                 assertTrue(core.retrieve(request).getItems().isEmpty());
                 tx.executeWithoutResult(status -> metadata.process(current));
                 assertTrue(current.isImportPublished());
+                assertNotNull(files.selectOne(null).requireRecordGeneration());
                 assertEquals("PUBLISHED", jdbc.queryForObject("SELECT state FROM knowledge_document_index_execution WHERE lease_owner='current'", String.class));
                 assertEquals("REGISTERED", jdbc.queryForObject("SELECT state FROM knowledge_document_index_execution WHERE lease_owner='stale'", String.class));
                 var result = core.retrieve(request);

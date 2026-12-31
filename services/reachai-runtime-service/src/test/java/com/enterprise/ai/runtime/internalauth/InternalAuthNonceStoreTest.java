@@ -63,7 +63,7 @@ class InternalAuthNonceStoreTest {
         String active = "new-runtime-internal-service-secret-32bytes";
         String previous = "old-runtime-internal-service-secret-32bytes";
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                active, previous, 300, 600, 1000, 1024);
+                active, previous, 300, 600, 1000, 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         InternalServiceAuthVerifier verifier = new InternalServiceAuthVerifier(
                 properties, new InMemoryInternalAuthNonceStore());
@@ -97,7 +97,7 @@ class InternalAuthNonceStoreTest {
     void verifierAcceptsAttestedPlatformSessionOnlyWithAnActorId() {
         String secret = "runtime-internal-service-secret-32bytes";
         InternalServiceAuthProperties properties = new InternalServiceAuthProperties(
-                secret, "", 300, 600, 1000, 1024);
+                secret, "", 300, 600, 1000, 1024, new org.springframework.mock.env.MockEnvironment());
         properties.validate();
         InternalServiceAuthVerifier verifier = new InternalServiceAuthVerifier(
                 properties, new InMemoryInternalAuthNonceStore());

@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter, useRoute } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '@/App.vue'
 import MainLayout from './MainLayout.vue'
+import { useWorkspaceFocus } from '@/composables/useWorkspaceFocus'
 import { useAppStore } from '@/store/app'
 import { routes } from '@/router'
 
@@ -16,7 +17,7 @@ vi.mock('@/composables/useTheme', () => ({
   }),
 }))
 vi.mock('@/composables/usePageProjectScope', () => ({ providePageProjectScope: vi.fn() }))
-vi.mock('@/auth/platformSession', () => ({ isPlatformAuthenticated: false, isPlatformWorkspaceReady: true, platformSessionUser: { value: null } }))
+vi.mock('@/auth/platformSession', () => ({ isPlatformAuthenticated: false, isPlatformWorkspaceReady: true, platformSessionId: { value: '' }, platformSessionUser: { value: null } }))
 vi.mock('@/components/common/AppSidebar.vue', () => ({ default: {
   name: 'AppSidebar', props: ['collapsed'], emits: ['toggle-collapse'],
   template: '<button data-test="sidebar" @click="$emit(\'toggle-collapse\')">{{ collapsed }}</button>',
@@ -39,16 +40,19 @@ async function resize(nextWidth: number) {
   listeners.forEach(listener => listener({ matches: media.matches } as MediaQueryListEvent))
   await nextTick()
 }
-async function setup(path = '/capabilities', desktopCollapsed = false) {
+async function setup(path = '/registry/projects', desktopCollapsed = false) {
   const page = { template: '<div />' }
   const aiConnectionsRoute = routes.find(route => route.path === '/')?.children
     ?.find(route => route.path === 'me/ai-connections')
   if (!aiConnectionsRoute) throw new Error('AI 工具接入路由不存在')
   const router = createRouter({ history: createMemoryHistory(), routes: [
-    { path: '/capabilities', component: page, meta: { compactSidebarOnNarrow: true } },
-    { path: '/capabilities/detail', component: page, meta: { compactSidebarOnNarrow: true } },
-    { path: '/unrelated', component: page, meta: { compactSidebarOnNarrow: false } },
+    { path: '/registry/projects', component: page },
+    { path: '/registry/projects/:projectCode', component: page },
     { path: '/plain', component: page },
+    { path: '/resources', component: defineComponent({
+      setup: () => ({ focused: useWorkspaceFocus() }),
+      template: '<button data-test="focus" @click="focused = !focused">专注</button>',
+    }), meta: { mobileSupported: true } },
     { path: '/no-breadcrumb', component: page, meta: { hideBreadcrumb: true } },
     { path: '/dashboard', component: page, meta: { mobileSupported: true } },
     { path: '/getting-started', component: page },
@@ -90,7 +94,7 @@ describe('MainLayout optional narrow sidebar', () => {
 
   it.each([false, true])('restores desktop preference %s after a narrow-screen manual toggle', async desktopCollapsed => {
     width = 1280
-    const { app, collapsed, toggle } = await setup('/capabilities', desktopCollapsed)
+    const { app, collapsed, toggle } = await setup('/registry/projects', desktopCollapsed)
     expect(collapsed()).toBe(desktopCollapsed)
     await resize(390); expect(collapsed()).toBe(true)
     await toggle(); expect(collapsed()).toBe(false)
@@ -108,16 +112,15 @@ describe('MainLayout optional narrow sidebar', () => {
     await resize(769); expect(collapsed()).toBe(false)
   })
 
-  it('keeps opted-out routes on their existing preference and preserves manual expansion between opted-in sibling routes', async () => {
-    const { router, app, collapsed, toggle } = await setup('/unrelated')
+  it('preserves manual narrow expansion across project routes without editing desktop preferences', async () => {
+    const { router, app, collapsed, toggle } = await setup('/registry/projects')
+    expect(collapsed()).toBe(true)
+    await toggle()
+    await router.push('/registry/projects/orders')
     expect(collapsed()).toBe(false)
-    await toggle(); expect(app.sidebarCollapsed).toBe(true)
-    await router.push('/capabilities'); expect(collapsed()).toBe(true)
-    await toggle(); expect(collapsed()).toBe(false)
-    await router.push('/capabilities/detail'); expect(collapsed()).toBe(false)
-    await router.push('/unrelated'); expect(collapsed()).toBe(true)
-    expect(app.sidebarCollapsed).toBe(true)
-    await router.push('/capabilities'); expect(collapsed()).toBe(true)
+    await router.push('/getting-started')
+    expect(collapsed()).toBe(false)
+    expect(app.sidebarCollapsed).toBe(false)
   })
 
   it('removes its media-query listener when the shared layout unmounts', async () => {
@@ -127,6 +130,22 @@ describe('MainLayout optional narrow sidebar', () => {
     view.unmount()
     expect(listeners.size).toBe(0)
     expect(media.removeEventListener).toHaveBeenCalledWith('change', media.addEventListener.mock.calls[0][1])
+  })
+
+  it('restores workspace chrome when the focused page unmounts without changing saved preferences', async () => {
+    width = 1536
+    const { view, app, router } = await setup('/resources')
+    await view.get('[data-test="focus"]').trigger('click')
+    expect((view.get('.sidebar-aside').element as HTMLElement).style.display).toBe('none')
+    expect(view.find('.breadcrumb-rail').exists()).toBe(false)
+    await router.push('/resources?tab=graph')
+    await flushPromises()
+    expect((view.get('.sidebar-aside').element as HTMLElement).style.display).toBe('none')
+    await router.push('/plain')
+    await flushPromises()
+    expect((view.get('.sidebar-aside').element as HTMLElement).style.display).not.toBe('none')
+    expect(view.find('.breadcrumb-rail').exists()).toBe(true)
+    expect(app.sidebarCollapsed).toBe(false)
   })
 
   it('hides breadcrumb rail when route meta specifies hideBreadcrumb', async () => {
@@ -150,10 +169,6 @@ async function setupNavigation(path = '/overview') {
     },
     template: '<section data-test="detail"><span>{{ id }}</span><input v-model="draft" /></section>',
   })
-  const workspace = defineComponent({
-    setup: () => ({ draft: ref('') }),
-    template: '<section data-test="workspace"><input v-model="draft" /><router-view /></section>',
-  })
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/login', component: { template: '<div data-test="login">Login</div>' } },
     { path: '/', component: MainLayout, children: [
@@ -162,10 +177,6 @@ async function setupNavigation(path = '/overview') {
       { path: 'assets', component: { template: '<section>Assets</section>' } },
       { path: 'details/:id', component: detail },
       { path: 'studio/:id', component: detail, meta: { layoutMode: 'studio' } },
-      { path: 'workspace', component: workspace, meta: { rootViewKey: 'workspace' }, children: [
-        { path: 'methods', component: { template: '<p>Methods</p>' } },
-        { path: 'apis', component: { template: '<p>APIs</p>' } },
-      ] },
     ] },
   ] })
   await router.push(path)
@@ -219,18 +230,17 @@ describe('MainLayout route continuity', () => {
     expect(view.get('.main-layout').element).toBe(layout)
   })
 
-  it('preserves nested workbench state while replacing its active tab', async () => {
-    const { view, router } = await setupNavigation('/workspace/methods')
+  it('preserves the workbench draft and layout across query tab switches', async () => {
+    const { view, router } = await setupNavigation('/details/7?tab=methods')
     const layout = view.get('.main-layout').element
-    const workspace = view.get('[data-test="workspace"]').element
+    const detail = view.get('[data-test="detail"]').element
     await view.get('input').setValue('workbench edit')
-
-    await router.push('/workspace/apis')
+    await router.push('/details/7?tab=apis')
     await flushPromises()
     expect(view.get('.main-layout').element).toBe(layout)
-    expect(view.get('[data-test="workspace"]').element).toBe(workspace)
+    expect(view.get('[data-test="detail"]').element).toBe(detail)
     expect((view.get('input').element as HTMLInputElement).value).toBe('workbench edit')
-    expect(view.get('[data-test="workspace"] p').text()).toBe('APIs')
+    expect(router.currentRoute.value.query.tab).toBe('apis')
   })
 
   it('starts another page at the top without resetting query-only navigation', async () => {
@@ -281,7 +291,7 @@ describe('MainLayout route continuity', () => {
     await router.push('/me/ai-connections')
     await flushPromises()
     expect(sidebar().props()).toEqual({ collapsed: false })
-    await router.push('/capabilities')
+    await router.push('/registry/projects')
     await flushPromises()
     expect(sidebar().props()).toEqual({ collapsed: false })
   })
@@ -300,7 +310,7 @@ describe('MainLayout route continuity', () => {
       expect(view.find('[data-testid="mobile-tabbar"]').exists()).toBe(true)
       expect(view.find('[data-testid="mobile-desktop-only-gate"]').exists()).toBe(false)
 
-      await router.push('/capabilities')
+      await router.push('/registry/projects')
       await flushPromises()
       expect(view.find('[data-testid="mobile-desktop-only-gate"]').exists()).toBe(true)
     } finally {

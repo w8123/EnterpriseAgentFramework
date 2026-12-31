@@ -10,6 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const files = {
   layout: 'src/styles/tokens/_layout.scss',
   brand: 'src/styles/tokens/_brand.scss',
+  semantic: 'src/styles/tokens/_semantic.scss',
   header: 'src/components/common/PageHeader.vue',
   components: 'src/styles/_components.scss',
   collapsibleRegion: 'src/components/common/CollapsibleHeaderRegion.vue',
@@ -17,7 +18,6 @@ const files = {
   projectList: 'src/views/registry/RegistryProjectList.vue',
   projectDetail: 'src/views/registry/RegistryProjectDetail.vue',
   sdkWorkbench: 'src/views/registry/SdkAccessWizard.vue',
-  pageWorkbench: 'src/views/registry/PageAssistantWizard.vue',
   agentList: 'src/views/agent/AgentList.vue',
   workflowList: 'src/views/workflow/WorkflowList.vue',
   toolAcl: 'src/views/settings/ToolAclList.vue',
@@ -32,12 +32,10 @@ const files = {
   router: 'src/router/index.ts',
   a2aHub: 'src/views/a2a-hub/A2aHubLayout.vue',
   a2aListToolbar: 'src/views/a2a-hub/A2aListToolbar.vue',
-  a2aOverview: 'src/views/a2a-hub/A2aHubOverview.vue',
   a2aPublications: 'src/views/a2a-hub/publications/A2aPublicationList.vue',
   a2aRemoteAgents: 'src/views/a2a-hub/remote-agents/A2aRemoteAgentCatalog.vue',
   a2aTasks: 'src/views/a2a-hub/tasks/A2aTaskCenter.vue',
   a2aTrust: 'src/views/a2a-hub/trust/A2aTrustWorkspace.vue',
-  a2aDeveloper: 'src/views/a2a-hub/developer/A2aDeveloperConsole.vue',
   platformUsers: 'src/views/settings/PlatformUserSettings.vue',
   businessUsers: 'src/views/settings/BusinessUserDirectory.vue',
   authProviders: 'src/views/settings/AuthProviderSettings.vue',
@@ -78,7 +76,7 @@ function expectPageHeader(
   variant,
   domain,
   label,
-  { compact = false, enriched = false, noActionControls = false, primaryLast = false } = {},
+  { enriched = false, noActionControls = false, primaryLast = false } = {},
 ) {
   const activeSource = liveSource(source)
   const matches = activeSource.match(/<PageHeader\b/g) ?? []
@@ -95,9 +93,7 @@ function expectPageHeader(
   )
   expectIncludes(failures, tag, `variant="${variant}"`, `${label} PageHeader`)
   expectIncludes(failures, tag, `domain="${domain}"`, `${label} PageHeader`)
-  if (compact) {
-    if (!/\scompact(?:\s|\/>|>)/.test(tag)) failures.push(`${label} PageHeader must declare compact`)
-  } else if (/\scompact(?:\s|\/>|>)/.test(tag)) {
+  if (/\scompact(?:\s|\/>|>)/.test(tag)) {
     failures.push(`${label} PageHeader must not declare compact`)
   }
   if (enriched) {
@@ -147,8 +143,10 @@ function expectCollapsibleHeader(failures, source, label, stateName, rootSelecto
   expectIncludes(failures, pageHeaderTag(source), `:collapsed="${stateName}"`, `${label} PageHeader collapse state`)
   expectIncludes(failures, source, `rootSelector: '${rootSelector}'`, `${label} collapse root`)
   expectIncludes(failures, source, `'${tableSelector}'`, `${label} internal table scroll target`)
-  expectIncludes(failures, source, 'onScroll:', `${label} table layout callback`)
-  expectIncludes(failures, source, 'onLayoutChange:', `${label} collapsed layout callback`)
+  if (/\bonScroll\s*:/.test(source)) failures.push(label + ' must use onLayoutChange alone')
+  if ((source.match(/\bonLayoutChange\s*:/g) ?? []).length !== 1 || !/\bonLayoutChange:\s*schedule\w+/.test(source)) {
+    failures.push(label + ' must register exactly one layout scheduling callback')
+  }
 }
 
 function webpDimensions(buffer) {
@@ -177,12 +175,10 @@ function webpDimensions(buffer) {
 }
 
 const a2aOwners = [
-  ['overview', 'a2aOverview', 'hub-overview', 'getA2aHubOverview'],
   ['publications', 'a2aPublications', 'publication-page', 'listA2aPublications'],
   ['remote-agents', 'a2aRemoteAgents', 'remote-catalog', 'listA2aRemoteAgents'],
   ['tasks', 'a2aTasks', 'task-center', 'listA2aTasks'],
   ['trust', 'a2aTrust', 'trust-workspace', 'listA2aTrustProfiles'],
-  ['developer', 'a2aDeveloper', 'developer-console', 'listA2aPublications'],
 ]
 
 function astNodes(node, predicate) {
@@ -272,9 +268,10 @@ function validateA2aHubOwners(failures, sources) {
     .map(call => literalText(call.arguments[0]))
   const children = objectProperty(hub, 'children')
   const routes = children && ts.isArrayLiteralExpression(children) ? children.elements : []
+  const componentRoutes = routes.filter(node => Boolean(objectProperty(node, 'component')))
   assert(!router.parseDiagnostics.length && hubs.length === 1 &&
     JSON.stringify(dynamicImport(objectProperty(hub, 'component'))) === JSON.stringify(['@/views/a2a-hub/A2aHubLayout.vue']) &&
-    literalText(objectProperty(hub, 'redirect')) === '/a2a-hub/overview' && routes.length === a2aOwners.length,
+    literalText(objectProperty(hub, 'redirect')) === '/a2a-hub/publications' && componentRoutes.length === a2aOwners.length,
   'A2A Hub must preserve the exact current parent route and shared header owner')
   for (const [routePath, key] of a2aOwners) {
     const registered = routes.filter(node => literalText(objectProperty(node, 'path')) === routePath)
@@ -303,27 +300,15 @@ function validateA2aHubOwners(failures, sources) {
   assert(staticProp(nav, 'aria-label') === 'A2A 互联中心工作区' && directiveText(link, 'for') === 'item in items' &&
     directiveText(link, 'bind', 'to') === 'item.path' && directiveText(link, 'bind', 'key') === 'item.path' &&
     link.children.some(node => node.type === NodeTypes.INTERPOLATION && node.content?.content.trim() === 'item.label') &&
-    JSON.stringify(pathsFor('items')) === JSON.stringify(a2aOwners.slice(0, 4).map(([routePath]) => `/a2a-hub/${routePath}`)) &&
+    JSON.stringify(pathsFor('items')) === JSON.stringify(a2aOwners.map(([routePath]) => `/a2a-hub/${routePath}`)) &&
     link.props.every(prop => prop.type === NodeTypes.ATTRIBUTE
       ? false
       : prop.type === NodeTypes.DIRECTIVE && (prop.name === 'for' ||
         (prop.name === 'bind' && ['key', 'to', 'class', 'title', 'aria-current'].includes(prop.arg?.content)))) &&
     !layout.styles.some(style => /outline\s*:\s*(?:none|0)(?:\s|;|})/i.test(style.content)),
   'A2aHubLayout must retain four native keyboard-focusable workspace links without focus suppression')
-  const managementMenu = layout.elements.find(node => node.tag === 'LiquidGlassDropdown')
-  const managementItem = layout.elements.find(node => node.tag === 'el-dropdown-item' && directiveText(node, 'for') === 'item in managementItems')
-  const openManagement = layout.script.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'openManagement')
-  assert(staticProp(managementMenu, 'trigger') === 'click' && directiveText(managementMenu, 'on', 'command') === 'openManagement' &&
-    layout.elements.some(node => node.tag === 'LiquidGlassButton' && staticProp(node, 'aria-label') === '治理与诊断') &&
-    directiveText(managementItem, 'bind', 'command') === 'item.path' &&
-    managementItem?.children.some(node => node.type === NodeTypes.INTERPOLATION && node.content?.content.trim() === 'item.label') &&
-    JSON.stringify(pathsFor('managementItems')) === JSON.stringify(a2aOwners.slice(4).map(([routePath]) => `/a2a-hub/${routePath}`)) &&
-    astNodes(openManagement?.body, node => ts.isCallExpression(node) && node.expression.getText() === 'router.push' && node.arguments[0]?.getText() === 'command').length > 0,
-  'A2aHubLayout must retain its labeled management menu and both routed tools')
   assert(layout.elements.some(node => node.tag === 'AppDialog' && staticProp(node, 'title') === 'A2A 使用说明' && directiveText(node, 'model') === 'helpVisible') &&
-    layout.elements.some(node => node.tag === 'el-dropdown-item' && staticProp(node, 'command') === 'help') &&
-    astNodes(openManagement?.body, node => ts.isBinaryExpression(node) && node.left.getText() === 'helpVisible.value' &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken && node.right.kind === ts.SyntaxKind.TrueKeyword).length > 0,
+    layout.elements.some(node => node.tag === 'LiquidGlassButton' && staticProp(node, 'aria-label') === 'A2A 使用说明' && directiveText(node, 'on', 'click') === 'helpVisible = true'),
   'A2aHubLayout must retain its reachable usage help')
   const toolbar = vueAst(sources.a2aListToolbar, files.a2aListToolbar, failures)
   assert(importsComponent(toolbar, 'LiquidGlassButton', '@/components/common/liquid-glass') &&
@@ -400,6 +385,9 @@ function validate(sources, { validateAssets = true } = {}) {
   expectIncludes(failures, sources.components, '--el-tag-bg-color: var(--status-neutral-soft);', 'global info tag semantic background')
   expectIncludes(failures, sources.components, '--el-tag-text-color: var(--status-neutral);', 'global info tag readability')
   expectIncludes(failures, sources.components, '--el-tag-text-color: var(--brand-on-surface);', 'global primary tag readability')
+  expectIncludes(failures, sources.semantic, '--motion-duration-normal: 220ms;', 'header CSS transition')
+  expectIncludes(failures, sources.collapseComposable, 'const LAYOUT_TRANSITION_DURATION = 220', 'header transition')
+  expectIncludes(failures, sources.collapseComposable, 'const INTERACTION_SETTLE_DELAY = 280', 'header interaction')
   expectIncludes(failures, sources.collapsibleRegion, 'collapsible-header-region__summary', 'collapsible region summary slot')
   expectIncludes(failures, sources.collapsibleRegion, ':aria-hidden="props.collapsed"', 'collapsible region accessibility state')
   expectIncludes(failures, sources.collapsibleRegion, 'grid-template-rows: 0fr', 'collapsible region hidden summary recipe')
@@ -440,7 +428,6 @@ function validate(sources, { validateAssets = true } = {}) {
     failures.push('RegistryProjectDetail must not fabricate a dev environment before project data loads')
   }
   expectPageHeader(failures, sources.sdkWorkbench, 'workbench', 'project', 'SdkAccessWizard')
-  expectPageHeader(failures, sources.pageWorkbench, 'workbench', 'project', 'BusinessPageWorkbench')
   expectPageHeader(failures, sources.agentList, 'overview', 'agent', 'AgentList')
   expectPageHeader(failures, sources.workflowList, 'overview', 'workflow', 'WorkflowList')
   expectCollapsibleHeader(
@@ -474,7 +461,7 @@ function validate(sources, { validateAssets = true } = {}) {
   expectPageHeader(failures, sources.bizIndexList, 'standard', 'knowledge', 'BizIndexList', { enriched: true, primaryLast: true })
   expectPageHeader(failures, sources.bizIndexDetail, 'entity', 'knowledge', 'BizIndexDetail')
   expectPageHeader(failures, sources.modelInstances, 'overview', 'platform', 'ModelInstances', { enriched: true, primaryLast: true })
-  expectPageHeader(failures, sources.modelPlayground, 'standard', 'platform', 'ModelPlayground', { compact: true })
+  expectPageHeader(failures, sources.modelPlayground, 'standard', 'platform', 'ModelPlayground')
   // Hub titles already provide their accessible name; eyebrow is optional auxiliary copy.
   // Replace only this owner's enriched requirement with real description/reachability checks.
   expectPageHeader(failures, sources.mcpHub, 'overview', 'platform', 'McpHubLayout', { noActionControls: true })
@@ -574,9 +561,7 @@ if (process.argv.includes('--self-test')) {
       ['a2a-focus-suppression', 'a2aHub', value => value.replace('</style>', '.hub-nav a:focus-visible { outline: none; }\n</style>'), 'four native keyboard-focusable workspace links'],
       ['a2a-wrong-link-target', 'a2aHub', value => value.replace(':to="item.path"', ':to="\'/a2a-hub/overview\'"'), 'four native keyboard-focusable workspace links'],
       ['a2a-missing-link-label', 'a2aHub', value => value.replace('{{ item.label }}', ''), 'four native keyboard-focusable workspace links'],
-      ['a2a-management-command', 'a2aHub', value => value.replace(':command="item.path"', 'command="noop"'), 'labeled management menu and both routed tools'],
-      ['a2a-management-route', 'a2aHub', value => value.replace('router.push(command)', 'router.push("/a2a-hub/overview")'), 'labeled management menu and both routed tools'],
-      ['a2a-missing-help', 'a2aHub', value => value.replace('command="help"', 'command="noop"'), 'reachable usage help'],
+      ['a2a-missing-help', 'a2aHub', value => value.replace('@click="helpVisible = true"', '@click="noop"'), 'reachable usage help'],
       ['a2a-toolbar-refresh', 'a2aListToolbar', value => value.replace("$emit('refresh')", "$emit('noop')"), 'accessible refresh action'],
       ['a2a-wrong-owner', 'router', value => value.replace("@/views/a2a-hub/tasks/A2aTaskCenter.vue", "@/views/a2a/A2aSessionMonitor.vue"), 'A2A Hub tasks must register its current exact owner'],
       ...a2aOwners.map(([routePath, key]) => [`a2a-${routePath}-reload`, key,

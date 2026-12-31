@@ -94,11 +94,6 @@ public record HttpApiOperationContract(
             schemes = immutableList(schemes);
             requiredHeaderNames = immutableList(requiredHeaderNames);
         }
-
-        /** Existing discovery sources that do know the answer retain their prior two-state form. */
-        public AuthenticationRequirement(boolean required, List<String> schemes, List<String> requiredHeaderNames) {
-            this(required, required ? "REQUIRED" : "NONE", schemes, requiredHeaderNames);
-        }
     }
 
     private static <T> List<T> immutableList(List<T> values) {

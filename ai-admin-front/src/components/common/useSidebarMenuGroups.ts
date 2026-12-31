@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import type { SidebarEntry } from './sidebarMenu'
-import type { SidebarWorkspaceKey } from './sidebarWorkspaces'
+import { workspaceMenuGroup, type SidebarWorkspaceKey } from './sidebarWorkspaces'
 
 /**
  * 管理侧边栏一级分组的展开/折叠状态：
@@ -13,20 +13,7 @@ export function useSidebarMenuGroups(
   workspaceKey: Ref<SidebarWorkspaceKey | string>,
   collapsed: Ref<boolean>,
 ) {
-  function findGroupForIndex(index: string): string | null {
-    let currentGroup: string | null = null
-    for (const entry of visibleSidebarMenu.value) {
-      if (entry.kind === 'group') {
-        currentGroup = entry.label
-      } else if (entry.kind === 'item') {
-        if (entry.index === index) return currentGroup
-        if (entry.children?.some(child => child.index === index)) return currentGroup
-      }
-    }
-    return null
-  }
-
-  const activeGroupLabel = computed(() => findGroupForIndex(activeMenu.value))
+  const activeGroupLabel = computed(() => workspaceMenuGroup(visibleSidebarMenu.value, activeMenu.value))
   const manualGroupStates = ref<Map<string, boolean>>(new Map())
   const groupKey = (label: string) => `${workspaceKey.value}:${label}`
 
@@ -72,9 +59,6 @@ export function useSidebarMenuGroups(
   })
 
   return {
-    findGroupForIndex,
-    activeGroupLabel,
-    manualGroupStates,
     isGroupClosed,
     toggleGroup,
     displayedSidebarMenu,

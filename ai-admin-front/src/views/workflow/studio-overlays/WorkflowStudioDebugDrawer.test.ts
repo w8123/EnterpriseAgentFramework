@@ -20,16 +20,17 @@ function mountDrawer(overrides: Record<string, unknown> = {}) {
       nodeId: 'llm_1',
       nodeName: '回答生成',
       nodeType: 'LLM',
-      status: 'COMPLETED',
+      status: 'SUCCESS',
       elapsedMs: 120,
       input: { prompt: 'hello' },
-      output: { answer: 'world' },
+      output: { nodeOutput: { answer: 'world' }, answer: 'summary', logs: ['debug'] },
     },
   ]
 
   return mount(WorkflowStudioDebugDrawer, {
     props: {
       open: true,
+      workflowId: 'wf-demo',
       replayTraceInput: '',
       selectedRecentTraceId: '',
       debugMessage: '',
@@ -93,6 +94,23 @@ function mountDrawer(overrides: Record<string, unknown> = {}) {
 }
 
 describe('WorkflowStudioDebugDrawer', () => {
+  it('requires an exact workflow and trace for time travel and disables pinning truncated output', async () => {
+    const run = { traceId: 'trace-abc', workflowId: 'other', metadata: { executionId: 'exec' } }
+    const wrapper = mountDrawer({
+      recentRuns: [run], steps: [{ index: 0, nodeId: 'llm_1', status: 'SUCCESS',
+        output: { nodeOutput: '输出较大（18000 字符），请在「变量」里查看 nodeOutput.llm_1' } }],
+    })
+    await flushPromises()
+    const travel = () => wrapper.get('[data-testid="studio-open-time-travel-btn"]')
+    expect(travel().attributes('disabled')).toBeDefined()
+    expect(wrapper.findAll('button').find(b => b.text().includes('Pin 此步输出'))!.attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ workflowId: 'other', selectedRecentTraceId: 'no-match' })
+    expect(travel().attributes('disabled')).toBeDefined()
+    await wrapper.setProps({ selectedRecentTraceId: 'trace-abc' })
+    expect(travel().attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
   it('renders steps, supports pinning step output, and switches to variables/runs tabs', async () => {
     const wrapper = mountDrawer()
     await flushPromises()

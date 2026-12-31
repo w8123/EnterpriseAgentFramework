@@ -1,12 +1,12 @@
 /**
- * 手工添加 HTTP API：表单模型、curl 解析、JSON 示例推断结构、Swagger 2.0 转 OpenAPI 3。
+ * 手工添加 HTTP API：表单模型、curl 解析、JSON 示例推断结构。
  * 只保留接口结构；Token、Cookie、密码等取值一律丢弃，鉴权由项目「接口鉴权」统一配置。
  */
 
 export type ManualHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 export type ManualParameterType = 'string' | 'integer' | 'number' | 'boolean'
 export type ManualAuthMode = 'UNKNOWN' | 'NONE' | 'BEARER' | 'API_KEY_HEADER'
-export type ManualSideEffect = 'READ_ONLY' | 'IDEMPOTENT_WRITE' | 'WRITE' | 'IRREVERSIBLE'
+export type ManualSideEffect = 'READ_ONLY' | 'IDEMPOTENT_WRITE' | 'WRITE' | 'IRREVERSIBLE' | 'REVIEW_REQUIRED'
 
 export interface ManualParameterDraft {
   name: string
@@ -297,134 +297,15 @@ export function buildManualPayload(draft: ManualHttpApiDraft, contextPath?: stri
   }
 }
 
-/* ---------------- Swagger 2.0 → OpenAPI 3（常见写法） ---------------- */
-
-type JsonObject = Record<string, unknown>
-
-function rewriteRefs(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(rewriteRefs)
-  if (!isPlainObject(value)) return value
-  const result: JsonObject = {}
-  for (const [key, item] of Object.entries(value)) {
-    if (key === '$ref' && typeof item === 'string') result[key] = item.replace(/^#\/definitions\//, '#/components/schemas/')
-    else result[key] = rewriteRefs(item)
-  }
-  return result
-}
-
-const PARAMETER_SCHEMA_KEYS = ['type', 'format', 'items', 'enum', 'default', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern']
-
-export function isSwagger2(document: unknown): boolean {
-  return isPlainObject(document) && typeof document.swagger === 'string' && document.swagger.startsWith('2')
-}
-
-/** 把 Swagger 2.0 文档转换成 OpenAPI 3.0；表单参数（formData）接口会被跳过并计数。 */
-export function convertSwagger2(document: JsonObject): { openapi: JsonObject; skipped: number } {
-  const doc = rewriteRefs(document) as JsonObject
-  const globalConsumes = Array.isArray(doc.consumes) ? doc.consumes as string[] : ['application/json']
-  const globalProduces = Array.isArray(doc.produces) ? doc.produces as string[] : ['application/json']
-  const basePath = typeof doc.basePath === 'string' && doc.basePath !== '/' ? doc.basePath.replace(/\/+$/, '') : ''
-  const sharedParameters = isPlainObject(doc.parameters) ? doc.parameters as Record<string, JsonObject> : {}
-  let skipped = 0
-  const paths: JsonObject = {}
-  for (const [path, rawItem] of Object.entries(isPlainObject(doc.paths) ? doc.paths : {})) {
-    if (!isPlainObject(rawItem)) continue
-    const item: JsonObject = {}
-    const pathLevel = Array.isArray(rawItem.parameters) ? rawItem.parameters as JsonObject[] : []
-    for (const [method, rawOperation] of Object.entries(rawItem)) {
-      if (!['get', 'post', 'put', 'patch', 'delete', 'head', 'options'].includes(method) || !isPlainObject(rawOperation)) continue
-      const operation: JsonObject = { ...rawOperation }
-      const resolved = [...pathLevel, ...(Array.isArray(rawOperation.parameters) ? rawOperation.parameters as JsonObject[] : [])]
-        .map(parameter => typeof parameter.$ref === 'string' && parameter.$ref.startsWith('#/parameters/')
-          ? sharedParameters[parameter.$ref.slice('#/parameters/'.length)] || parameter : parameter)
-      if (resolved.some(parameter => parameter.in === 'formData')) { skipped++; continue }
-      const consumes = Array.isArray(rawOperation.consumes) ? rawOperation.consumes as string[] : globalConsumes
-      const produces = Array.isArray(rawOperation.produces) ? rawOperation.produces as string[] : globalProduces
-      const parameters: JsonObject[] = []
-      for (const parameter of resolved) {
-        if (parameter.in === 'body') {
-          operation.requestBody = { required: parameter.required === true,
-            content: Object.fromEntries((consumes.length ? consumes : ['application/json']).map(media => [media, { schema: parameter.schema || {} }])),
-            ...(parameter.description ? { description: parameter.description } : {}) }
-          continue
-        }
-        const schema: JsonObject = {}
-        for (const key of PARAMETER_SCHEMA_KEYS) if (parameter[key] !== undefined) schema[key] = parameter[key]
-        const next: JsonObject = { name: parameter.name, in: parameter.in, required: parameter.in === 'path' ? true : parameter.required === true, schema }
-        if (parameter.description) next.description = parameter.description
-        parameters.push(next)
-      }
-      delete operation.consumes; delete operation.produces
-      operation.parameters = parameters
-      const responses: JsonObject = {}
-      for (const [status, rawResponse] of Object.entries(isPlainObject(rawOperation.responses) ? rawOperation.responses : {})) {
-        if (!isPlainObject(rawResponse)) continue
-        const response: JsonObject = { description: rawResponse.description || '' }
-        if (rawResponse.schema) response.content = Object.fromEntries((produces.length ? produces : ['application/json'])
-          .map(media => [media, { schema: rawResponse.schema }]))
-        responses[status] = response
-      }
-      operation.responses = Object.keys(responses).length ? responses : { 200: { description: 'OK' } }
-      item[method] = operation
-    }
-    if (Object.keys(item).length) paths[`${basePath}${path}`] = item
-  }
-  const securitySchemes: JsonObject = {}
-  for (const [name, raw] of Object.entries(isPlainObject(doc.securityDefinitions) ? doc.securityDefinitions : {})) {
-    if (!isPlainObject(raw)) continue
-    if (raw.type === 'apiKey') securitySchemes[name] = { type: 'apiKey', name: raw.name, in: raw.in }
-    else if (raw.type === 'basic') securitySchemes[name] = { type: 'http', scheme: 'basic' }
-    else if (raw.type === 'oauth2') {
-      const flow = raw.flow === 'accessCode' ? 'authorizationCode' : raw.flow === 'application' ? 'clientCredentials' : String(raw.flow || 'implicit')
-      securitySchemes[name] = { type: 'oauth2', flows: { [flow]: { ...(raw.authorizationUrl ? { authorizationUrl: raw.authorizationUrl } : {}),
-        ...(raw.tokenUrl ? { tokenUrl: raw.tokenUrl } : {}), scopes: raw.scopes || {} } } }
-    }
-  }
-  const info = isPlainObject(doc.info) ? doc.info : {}
-  const openapi: JsonObject = {
-    openapi: '3.0.3',
-    info: { title: info.title || 'API', version: info.version || '1.0.0', ...(info.description ? { description: info.description } : {}) },
-    paths,
-    components: { schemas: isPlainObject(doc.definitions) ? doc.definitions : {}, ...(Object.keys(securitySchemes).length ? { securitySchemes } : {}) },
-  }
-  if (Array.isArray(doc.security)) openapi.security = doc.security
-  if (Array.isArray(doc.tags)) openapi.tags = doc.tags
-  return { openapi, skipped }
-}
-
-/** 准备上传的 OpenAPI 文档：JSON 里的 Swagger 2.0 自动转换；YAML 原样上传（需为 OpenAPI 3）。 */
-export function prepareOpenApiDocument(fileName: string, content: string): { specFile: string; specContent: string; note: string } {
-  const text = content.trim()
-  if (!text) throw new Error('文档内容为空')
-  if (text.startsWith('{')) {
-    let parsed: unknown
-    try { parsed = JSON.parse(text) } catch { throw new Error('JSON 文档格式有误') }
-    if (isSwagger2(parsed)) {
-      const { openapi, skipped } = convertSwagger2(parsed as JsonObject)
-      return { specFile: fileName.replace(/\.(json|ya?ml)$/i, '') + '.openapi3.json', specContent: JSON.stringify(openapi),
-        note: `已把 Swagger 2.0 转成 OpenAPI 3.0${skipped ? `，跳过 ${skipped} 个表单上传接口` : ''}` }
-    }
-    if (!isPlainObject(parsed) || typeof parsed.openapi !== 'string' || !parsed.openapi.startsWith('3')) {
-      throw new Error('这不是 OpenAPI 3 或 Swagger 2.0 文档')
-    }
-    return { specFile: fileName, specContent: text, note: '' }
-  }
-  if (/^\s*swagger\s*:\s*['"]?2/m.test(text)) {
-    throw new Error('YAML 格式的 Swagger 2.0 暂不支持，请导出 JSON 格式（一般在 /v2/api-docs）后再上传')
-  }
-  if (!/^\s*openapi\s*:\s*['"]?3/m.test(text)) throw new Error('这不是 OpenAPI 3 或 Swagger 2.0 文档')
-  return { specFile: fileName, specContent: text, note: '' }
-}
-
 /** 给员工复制到自己智能体里的提示词。 */
 export function agentScanPrompt(project: { id: number; name: string; projectCode?: string | null }): string {
   return [
     `请扫描当前打开的项目代码，找出所有对外提供的 HTTP 接口（例如 Spring 的 @RestController / @GetMapping / @PostMapping，或其他框架的路由）。`,
-    `然后用 ReachAI 的 MCP 工具 reachai_http_apis_upload，把它们上传到 ReachAI 项目「${project.name}」（项目编号 ${project.id}${project.projectCode ? `，项目编码 ${project.projectCode}` : ''}）。`,
+    `先用 reachai_catalog 查询 reachai_http_apis_upload 和 reachai_project_business_resources_get 的操作定义。每项操作均按目录返回的 executor 选择工具，仅使用 tools/list 中列出的 executor 作为 tools/call 的 name，操作名填 tool，业务参数填 arguments。通过上传操作把接口提交到 ReachAI 项目「${project.name}」（项目编号 ${project.id}${project.projectCode ? `，项目编码 ${project.projectCode}` : ''}）。`,
     `要求：`,
     `1. path 只写接口路径，路径参数写成 {id}；不要带域名，也不要带 server.servlet.context-path。`,
     `2. 写清 GET/POST 等方法、路径参数和查询参数的类型；有 @RequestBody 的，把请求体字段整理成 JSON Schema 放进 requestBody.schema。`,
-    `3. 按 Controller 或模块填 businessGroups，按是否修改数据填 sideEffect（查询用 READ_ONLY，新增/修改用 WRITE，删除用 IRREVERSIBLE）。`,
+    `3. businessGroups 只作为可选来源标签。正式业务模块归属请用 reachai_project_business_resources_get 核对，未经确认不要改动。按是否修改数据填 sideEffect（查询用 READ_ONLY，新增/修改用 WRITE，删除用 IRREVERSIBLE）。`,
     `4. 只上传接口结构，不要上传任何 Token、密码、Cookie 或真实数据。`,
     `5. 一次最多 200 个，超过就分批；上传完告诉我成功和失败各多少，失败的原因是什么。`,
   ].join('\n')

@@ -58,11 +58,19 @@ describe('useWorkflowStudioPersistence', () => {
     expect(saveWorkflowWorkingCopy).not.toHaveBeenCalled()
 
     validation.setPanelValidation('assign_1', { valid: true })
-    saveWorkflowWorkingCopy.mockResolvedValue({ data: { workflowId: 'wf-1' } })
+    saveWorkflowWorkingCopy.mockResolvedValue({ data: { workflowId: 'wf-1', revision: 'rev-2' } })
     expect(await actions.saveStudio()).not.toBeNull()
     expect(saveWorkflowWorkingCopy).toHaveBeenCalledTimes(1)
     expect(saveWorkflowWorkingCopy).toHaveBeenCalledWith('wf-1', expect.objectContaining({ baseRevision: '2026-09-06T10:00:00' }))
+    expect(studio.value.revision).toBe('rev-2')
+    for (const data of [{ id: 'wf-1', revision: 'rev-3' }, { workflowId: 'wf-2', revision: 'rev-3' },
+      { workflowId: 'wf-1', updatedAt: '2027-01-01' }]) {
+      saveWorkflowWorkingCopy.mockResolvedValueOnce({ data })
+      expect(await actions.saveStudio()).toBeNull()
+      expect(studio.value.revision).toBe('rev-2')
+    }
     saveWorkflowWorkingCopy.mockClear()
+    studio.value.updatedAt = '2026-09-06T10:00:00'
     studio.value.revision = null
     expect(await actions.saveStudio()).toBeNull()
     expect(saveWorkflowWorkingCopy).not.toHaveBeenCalled()

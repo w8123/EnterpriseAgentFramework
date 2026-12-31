@@ -70,6 +70,7 @@ describe('StudioNodeCard', () => {
       'start', 'end', 'userInput', 'interaction', 'pageAction', 'llm', 'tool', 'knowledge', 'condition',
       'variable', 'template', 'parameter', 'http', 'answer', 'code', 'classifier', 'aggregate', 'approval',
       'loop', 'parallel', 'listOperator', 'subWorkflow', 'knowledgeWrite', 'documentExtract', 'mcp', 'skill',
+      'fileInput', 'fileOutput',
     ]
     for (const kind of kinds) {
       const model = studioNodeCardModel(kind, 'n1', data({ kind }), {})
@@ -96,7 +97,7 @@ describe('StudioNodeCard', () => {
       approvalConfig: {
         title: '超时路由审批',
         prompt: '请确认',
-        approvers: [],
+
         timeoutSeconds: 1800,
         onTimeout: 'route_timeout',
       },
@@ -213,6 +214,7 @@ describe('StudioNodeCard', () => {
     const wrapper = mount(StudioNodeCard, {
       props: {
         model: studioNodeCardModel('http', 'http_1', data({ kind: 'http', label: '查物流' }), {}),
+        canDebug: true,
         runLabel: '成功 · 180ms',
         tokenCost: 420,
         isPinned: true,
@@ -247,11 +249,12 @@ describe('StudioNodeCard', () => {
     wrapper.unmount()
   })
 
-  it('hides mutating quick actions and + buttons in read-only mode', () => {
+  it('keeps debug entitlement independent of editing rights', async () => {
     const wrapper = mount(StudioNodeCard, {
       props: {
         model: studioNodeCardModel('llm', 'llm_1', data({ kind: 'llm', label: '总结' }), {}),
         readOnly: true,
+        canDebug: true,
       },
       global: { stubs: { Handle: HandleStub, 'el-icon': { template: '<span><slot /></span>' } } },
     })
@@ -259,6 +262,9 @@ describe('StudioNodeCard', () => {
     expect(wrapper.find('button[aria-label="复制节点"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="删除节点"]').exists()).toBe(false)
     expect(wrapper.find('button[aria-label="单步试跑"]').exists()).toBe(true)
+    await wrapper.setProps({ readOnly: false, canDebug: false })
+    expect(wrapper.find('button[aria-label="单步试跑"]').exists()).toBe(false)
+    expect(wrapper.find('button[aria-label="复制节点"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

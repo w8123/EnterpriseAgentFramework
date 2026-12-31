@@ -35,6 +35,8 @@ const ENTRY_LABELS: Partial<Record<RunEntryType, string>> = {
   EVAL: '评测',
   REPLAY: '重放',
   AUTOMATION: '自动化',
+  PERSONAL_APP: '个人应用',
+  HOSTED_APP: '宿主应用',
   API: 'API',
   MCP: 'MCP',
   CONSOLE: '控制台',
@@ -111,7 +113,7 @@ async function loadLatestExperiment() {
   if (!props.canEvaluate || !props.agentId) return
   evalLoading.value = true
   try {
-    const { data } = await listEvalOpsExperiments({ targetId: props.agentId })
+    const { data } = await listEvalOpsExperiments({ targetType: 'AGENT', targetId: props.agentId })
     latestExperiment.value = sortExperimentsByRecent(Array.isArray(data) ? data : [])[0] || null
   } catch {
     latestExperiment.value = null

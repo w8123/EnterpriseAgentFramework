@@ -100,22 +100,8 @@ public class DocumentArtifactLifecycleStore {
         }
         String id = DocumentArtifactIdentity.artifact(storage, key);
         metadata.executeWithoutResult(status -> {
-            var current = artifacts.lock(id);
-            if (current == null) {
-                // A saved legacy key proves identity, but not completion of every historical write.
-                current = new DocumentArtifactLifecycle();
-                current.setArtifactId(id);
-                current.setStorageId(storage);
-                current.setObjectKey(key);
-                current.setState("RECLAIMING");
-                current.setWriteAcknowledged(false);
-                if (artifacts.insert(current) != 1) {
-                    throw new IllegalStateException("无法登记历史工件退场");
-                }
-            } else {
-                requireIdentity(current, storage, key);
-                artifacts.retire(id);
-            }
+            requireIdentity(artifacts.lock(id), storage, key);
+            artifacts.retire(id);
         });
     }
 

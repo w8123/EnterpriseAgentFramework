@@ -46,24 +46,16 @@ class RegistryEnrollmentPersistenceTest {
             datasource=new DriverManagerDataSource("jdbc:h2:mem:enrollment_"+UUID.randomUUID()+";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1","sa","");
         }
         jdbc=new JdbcTemplate(datasource);
-        if (mysql == null) RegistryTestSchema.installH2Functions(jdbc);
-        String baseline = RegistryTestSchema.baseline();
-        for(String table:List.of("capability_scan_project","capability_registry_project_credential","capability_registry_enrollment_token")){
-            if(mysql==null) {
-            var match=Pattern.compile("(?is)CREATE TABLE(?: IF NOT EXISTS)? `?"+table+"`?\\s*\\(.*?\\) ENGINE[^\\r\\n]*;").matcher(baseline);
-            assertTrue(match.find());
-            jdbc.execute(match.group().replaceAll("(?is)\\) ENGINE=.*?;", ");")
-                    .replaceAll("(?i)CHARACTER SET \\w+", "").replaceAll("(?i)COLLATE \\w+", "")
-                    .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`"+table+"_$2`")
-                    .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-            var additions=Pattern.compile("CALL add_col_if_absent\\('"+table+"',\\s*'([^']+)',\\s*'((?:''|[^'])*)'\\);").matcher(baseline);
-            while(additions.find()) jdbc.execute("ALTER TABLE `"+table+"` ADD COLUMN IF NOT EXISTS `"+additions.group(1)+"` "+additions.group(2).replace("''","'").replaceAll("(?i)\\s+AFTER\\s+`[^`]+`", "").replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
-            }
-            var uniqueIndexes=Pattern.compile("CALL add_unique_idx_if_absent\\('"+table+"',\\s*'([^']+)',\\s*'([^']+)'\\);").matcher(baseline);
-            while(uniqueIndexes.find()) {
-                String name=uniqueIndexes.group(1);
-                if(mysql==null || jdbc.queryForList("SHOW INDEX FROM `"+table+"` WHERE Key_name=?",name).isEmpty())
-                    jdbc.execute("CREATE UNIQUE INDEX `"+(mysql==null ? table+"_" : "")+name+"` ON `"+table+"` ("+uniqueIndexes.group(2)+")");
+        if (mysql == null) {
+            RegistryTestSchema.installH2Functions(jdbc);
+            String baseline = RegistryTestSchema.baseline();
+            for (String table : RegistryMysqlTestDatabase.ENROLLMENT_TABLES) {
+                var match=Pattern.compile("(?is)CREATE TABLE(?: IF NOT EXISTS)? `?"+table+"`?\\s*\\(.*?\\) ENGINE[^\\r\\n]*;").matcher(baseline);
+                assertTrue(match.find());
+                jdbc.execute(match.group().replaceAll("(?is)\\) ENGINE=.*?;", ");")
+                        .replaceAll("(?i)CHARACTER SET \\w+", "").replaceAll("(?i)COLLATE \\w+", "")
+                        .replaceAll("(?i)(KEY\\s+)`([^`]+)`", "$1`"+table+"_$2`")
+                        .replaceAll("(?i)\\bJSON\\b", "LONGTEXT"));
             }
         }
         var config=new MybatisConfiguration();config.setMapUnderscoreToCamelCase(true);
@@ -136,27 +128,25 @@ class RegistryEnrollmentPersistenceTest {
     @Test void administrativePolicyCannotRestoreConcurrentlyRotatedCredentialIdentity() throws Exception {
         register();
         Long id=credentials.selectOne(null).getId();
-        var returned=new java.util.concurrent.atomic.AtomicReference<CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView>();
-        race("UPDATE capability_registry_project_credential SET app_key='rotated-test-key',app_secret='rotated-test-secret'",
-                ()->returned.set(administrativePolicy().updatePolicy(id,new EmbedCredentialPolicyUpdate(
-                        List.of("https://changed.invalid"),List.of("changed-agent"),900,null))));
+        var before = administrativePolicy().listPolicies("orders", null, 10).get(0);
+        raceBeforePolicyLock("UPDATE capability_registry_project_credential SET app_key='rotated-test-key',app_secret='rotated-test-secret'",
+                () -> assertPolicyConflict(id, before));
         var saved=credentials.selectOne(null);
         assertEquals("rotated-test-key",saved.getAppKey(),"policy updates cannot restore a replaced app key");
         assertTrue("rotated-test-secret".equals(saved.getAppSecret()),"policy updates cannot restore a replaced secret");
-        assertEquals("rotated-test-key",returned.get().appKey(),"the response must describe the saved credential");
-        assertEquals(900,saved.getTokenTtlSeconds());
+        assertEquals("rotated-test-key", administrativePolicy().listPolicies("orders", null, 10).get(0).appKey());
+        assertEquals(600, saved.getTokenTtlSeconds());
     }
 
     @Test void administrativePolicyWithoutStatusCannotUndoConcurrentDisable() throws Exception {
         register();
         Long id=credentials.selectOne(null).getId();
-        var returned=new java.util.concurrent.atomic.AtomicReference<CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView>();
-        race("UPDATE capability_registry_project_credential SET status='DISABLED'",
-                ()->returned.set(administrativePolicy().updatePolicy(id,new EmbedCredentialPolicyUpdate(
-                        List.of("https://changed.invalid"),List.of(),900,null))));
+        var before = administrativePolicy().listPolicies("orders", null, 10).get(0);
+        raceBeforePolicyLock("UPDATE capability_registry_project_credential SET status='DISABLED'",
+                () -> assertPolicyConflict(id, before));
         assertEquals("DISABLED",credentials.selectOne(null).getStatus(),"an omitted status must not reactivate the credential");
-        assertEquals("DISABLED",returned.get().status());
-        assertEquals(900,credentials.selectOne(null).getTokenTtlSeconds());
+        assertEquals("DISABLED", administrativePolicy().listPolicies("orders", null, 10).get(0).status());
+        assertEquals(600, credentials.selectOne(null).getTokenTtlSeconds());
     }
 
     @Test void credentialRotationDoesNotOverwriteConcurrentPolicyEdit() throws Exception {
@@ -236,18 +226,42 @@ class RegistryEnrollmentPersistenceTest {
     @Test void administrativePolicyCanClearListsAndExplicitlyDisable() {
         register();
         Long id=credentials.selectOne(null).getId();
-        var saved=administrativePolicy().updatePolicy(id,new EmbedCredentialPolicyUpdate(List.of(),List.of(),100000," DISABLED "));
+        var policy = administrativePolicy();
+        var before = policy.listPolicies("orders", null, 10).get(0);
+        var saved=policy.updatePolicy(id,new EmbedCredentialPolicyUpdate(List.of(),List.of(),100000," DISABLED ",before,null));
         assertEquals("[]",saved.allowedOriginsJson());assertEquals("[]",saved.allowedAgentIdsJson());
         assertEquals(86400,saved.tokenTtlSeconds());assertEquals("DISABLED",saved.status());
     }
 
-    @Test void administrativePolicyDefaultRequestPreservesIdentityAndStatus() {
-        var registered=register();
-        jdbc.update("UPDATE capability_registry_project_credential SET status='DISABLED'");
-        var saved=administrativePolicy().updatePolicy(credentials.selectOne(null).getId(),null);
-        assertTrue(registered.appKey().equals(saved.appKey()));assertEquals("DISABLED",saved.status());
-        assertEquals("[]",saved.allowedOriginsJson());assertEquals("[]",saved.allowedAgentIdsJson());
-        assertEquals(600,saved.tokenTtlSeconds());
+    @Test void missingPolicyCannotClearRestrictions() {
+        register();
+        var service = administrativePolicy();
+        var before = service.listPolicies("orders", null, 10).get(0);
+        assertThrows(IllegalArgumentException.class, () -> service.updatePolicy(before.id(), null));
+        assertEquals(before, service.listPolicies("orders", null, 10).get(0));
+    }
+
+    @Test void agentChangesPreserveProjectPolicyAndRejectStaleOrUnrestrictedUpdates() throws Exception {
+        var signed = register();
+        var policy = administrativePolicy();
+        var id = credentials.selectOne(null).getId();
+        var before = policy.updatePolicy(id, new EmbedCredentialPolicyUpdate(
+                List.of("https://shop.invalid"), List.of("owner"), 750, "ACTIVE",
+                policy.listPolicies("orders", null, 10).get(0), null));
+        registry.registerProject(request("orders", 900), null, signature(signed));
+        assertEquals(before, policy.listPolicies("orders", null, 10).get(0));
+        var only = new CapabilityEmbedCredentialPolicyInternalService.AgentChange("owner", null, false);
+        assertThrows(RuntimeException.class, () -> policy.updatePolicy(id,
+                new EmbedCredentialPolicyUpdate(null, null, null, null, before, only)));
+        var add = new CapabilityEmbedCredentialPolicyInternalService.AgentChange("review", null, true);
+        var saved = policy.updatePolicy(id, new EmbedCredentialPolicyUpdate(null, null, null, null, before, add));
+        assertEquals(before.allowedOriginsJson(), saved.allowedOriginsJson());
+        assertEquals(before.tokenTtlSeconds(), saved.tokenTtlSeconds());
+        assertEquals(before.status(), saved.status());
+        assertEquals(List.of("owner","review"), new ObjectMapper().readValue(saved.allowedAgentIdsJson(), List.class));
+        assertThrows(RuntimeException.class, () -> policy.updatePolicy(id,
+                new EmbedCredentialPolicyUpdate(List.of(), List.of(), 600, "ACTIVE", before, null)));
+        assertEquals(saved, policy.listPolicies("orders", null, 10).get(0));
     }
 
     private CapabilityEmbedCredentialPolicyInternalService administrativePolicy() {
@@ -260,7 +274,25 @@ class RegistryEnrollmentPersistenceTest {
 
     private RegistryEnrollmentService.IssuedEnrollment issue(String projectCode) {
         return enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                projectCode, null, null, null, null, null, null, null, null, null), 7L);
+                projectCode, null, null, null, null, null, null, null, null, null, null), 7L);
+    }
+
+    private void assertPolicyConflict(Long id, CapabilityEmbedCredentialPolicyInternalService.EmbedCredentialPolicyView before) {
+        var controller = new com.enterprise.ai.capability.internal.CapabilityEmbedCredentialPolicyInternalController(
+                administrativePolicy());
+        var request = new com.enterprise.ai.capability.internal.CapabilityEmbedCredentialPolicyInternalController
+                .EmbedCredentialPolicyUpdateRequest(List.of("https://changed.invalid"), List.of("changed-agent"),
+                        900, null, before, null);
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, controller.updatePolicy(id, request).getStatusCode());
+    }
+
+    private void raceBeforePolicyLock(String concurrentSql, Runnable policy) throws Exception {
+        gate.beforePolicyLock = true;
+        try {
+            race(concurrentSql, policy);
+        } finally {
+            gate.beforePolicyLock = false;
+        }
     }
 
     private void race(String concurrentSql,Runnable policy) throws Exception {
@@ -281,12 +313,14 @@ class RegistryEnrollmentPersistenceTest {
             @org.apache.ibatis.plugin.Signature(type=org.apache.ibatis.executor.Executor.class,method="query",args={org.apache.ibatis.mapping.MappedStatement.class,Object.class,org.apache.ibatis.session.RowBounds.class,org.apache.ibatis.session.ResultHandler.class})})
     static class CredentialWriteGate implements org.apache.ibatis.plugin.Interceptor {
         volatile Runnable beforeWrite;
+        volatile boolean beforePolicyLock;
         volatile java.util.concurrent.CyclicBarrier firstProjectReads;
         final java.util.concurrent.atomic.AtomicInteger synchronizedProjectReads=new java.util.concurrent.atomic.AtomicInteger();
         @Override public Object intercept(org.apache.ibatis.plugin.Invocation invocation)throws Throwable{
             var statement=(org.apache.ibatis.mapping.MappedStatement)invocation.getArgs()[0];
             Runnable action=beforeWrite;
-            if("update".equals(invocation.getMethod().getName()) && action!=null && statement.getId().startsWith(RegistryCredentialMapper.class.getName()+".")){
+            if(action != null && statement.getId().startsWith(RegistryCredentialMapper.class.getName()+".")
+                    && (beforePolicyLock ? "query" : "update").equals(invocation.getMethod().getName())) {
                 beforeWrite=null;action.run();
             }
             Object result=invocation.proceed();
@@ -302,27 +336,14 @@ class RegistryEnrollmentPersistenceTest {
     }
 
     @Test void concurrentFirstRegistrationWithOneTokenIssuesOnlyOneCredential() throws Exception {
-        assertOneProjectAfterConcurrentRegistration(true);
-    }
-
-    @Test void legacyEnrollmentTokensCannotCreateTwoProjectsWithTheSameNormalizedCode() throws Exception {
-        assertOneProjectAfterConcurrentRegistration(false);
-    }
-
-    private void assertOneProjectAfterConcurrentRegistration(boolean sharedToken) throws Exception {
         String first=issue("orders").enrollmentToken();
-        String second=sharedToken ? first : issue(" ORDERS ").enrollmentToken();
         Long pendingId = projects.selectOne(null).getId();
-        if (!sharedToken) {
-            jdbc.update("UPDATE capability_registry_enrollment_token SET project_id=NULL, revoked_at=NULL");
-            jdbc.update("DELETE FROM capability_scan_project");
-        }
         gate.firstProjectReads=new java.util.concurrent.CyclicBarrier(2);
         var executor=java.util.concurrent.Executors.newFixedThreadPool(2);
         List<Object> results;
         try {
             var left=executor.submit(()->registrationOutcome("orders","First registration",first));
-            var right=executor.submit(()->registrationOutcome(" ORDERS ","Second registration",second));
+            var right=executor.submit(()->registrationOutcome(" ORDERS ","Second registration",first));
             results=List.of(left.get(15,java.util.concurrent.TimeUnit.SECONDS),right.get(15,java.util.concurrent.TimeUnit.SECONDS));
         } finally {
             gate.firstProjectReads=null;
@@ -338,18 +359,16 @@ class RegistryEnrollmentPersistenceTest {
         var rejected=results.stream().filter(RuntimeException.class::isInstance).map(RuntimeException.class::cast).findFirst().orElseThrow();
         assertInstanceOf(IllegalArgumentException.class,rejected);
         var winner=winners.get(0);
-        if (sharedToken) assertEquals(pendingId, winner.projectId());
+        assertEquals(pendingId, winner.projectId());
         assertEquals(winner.projectId(),projects.selectOne(null).getId());
         assertEquals(winner.projectId(),credentials.selectOne(null).getProjectId());
         assertEquals(winner.appKey(),credentials.selectOne(null).getAppKey());
         assertEquals(winner.appSecret(),credentials.selectOne(null).getAppSecret());
         assertEquals(1,tokens.selectList(null).stream().filter(token->token.getConsumedAt()!=null).count());
-        if(!sharedToken) assertEquals(1,tokens.selectList(null).stream().filter(token->token.getConsumedAt()==null).count());
-        assertNull(registry.registerProject(request("orders",600),null,signature(winner)).appSecret());
     }
 
     private Object registrationOutcome(String code,String name,String token) {
-        var request=new ProjectRegisterRequest(code,name,"dev",null,"PRIVATE","http://orders.local","",null,null,
+        var request=new ProjectRegisterRequest(code,name,"dev",null,"PRIVATE","http://orders.local","",
                 List.of("https://test.invalid"),List.of("agent-test"),600,Map.of());
         try { return registry.registerProject(request,token,null); }
         catch(RuntimeException rejected) { return rejected; }
@@ -371,7 +390,7 @@ class RegistryEnrollmentPersistenceTest {
         assertEquals(response.appSecret(),credentials.selectOne(null).getAppSecret());
         var again=registry.registerProject(request("orders",900),null,signature(response));
         assertNull(again.appKey());assertNull(again.appSecret());
-        assertEquals(1,credentials.selectCount(null));assertEquals(900,credentials.selectOne(null).getTokenTtlSeconds());
+        assertEquals(1,credentials.selectCount(null));assertEquals(600,credentials.selectOne(null).getTokenTtlSeconds(), "signed re-registration cannot reset the embed policy");
     }
 
     @Test void lostEnrollmentResponseCanRecoverThroughCredentialRotationWithoutReusingToken() throws Exception {
@@ -435,7 +454,8 @@ class RegistryEnrollmentPersistenceTest {
     @Test void reissuePreservesProjectSettingsAndRevokesOnlyAfterExplicitRequest() {
         var first = enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
                 " Orders ", "订单管理", "dev", "订单团队", "PROJECT", "http://orders.local", "/api", "php", true, null, "  订单审核与退货  "), 7L);
-        var pending = projects.selectOne(null);
+        var newId = projects.selectOne(null).getId();
+        var pending = projects.selectById(newId);
         assertEquals("PENDING", pending.getSdkRegistrationStatus());
         assertEquals("订单管理", pending.getName());
         assertEquals("订单团队", pending.getOwner());
@@ -443,13 +463,13 @@ class RegistryEnrollmentPersistenceTest {
         assertEquals("订单审核与退货", pending.getProjectBackground());
         assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
                 enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                        "orders", "重复项目", null, null, null, null, null, null, true, null), 7L));
+                        "orders", "重复项目", null, null, null, null, null, null, true, null, null), 7L));
         assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
                 enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                        "other", null, null, null, null, null, null, null, null, pending.getId()), 7L));
+                        "other", null, null, null, null, null, null, null, null, pending.getId(), null), 7L));
         assertNull(tokens.selectOne(null).getRevokedAt());
         var replacement = enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                "orders", null, null, null, null, null, null, null, null, pending.getId()), 7L);
+                "orders", null, null, null, null, null, null, null, null, pending.getId(), null), 7L);
         assertEquals(1, projects.selectCount(null));
         assertEquals(pending, projects.selectById(pending.getId()));
         assertThrows(IllegalArgumentException.class,
@@ -460,6 +480,21 @@ class RegistryEnrollmentPersistenceTest {
         assertEquals("订单审核与退货", projects.selectById(pending.getId()).getProjectBackground());
     }
 
+    @Test void retiringCodeRejectsReenrollmentWithoutAffectingOtherSystems() {
+        var pending = issue("orders");
+        Long old = projects.selectOne(null).getId();
+        assertEquals(1, projects.retire(old,"orders",7L));
+        assertEquals(1, projects.deleteById(old));
+        assertThrows(IllegalArgumentException.class, () -> issue("orders"));
+        assertEquals(0, projects.selectCount(null));
+        assertEquals(old, projects.retiredId("orders").orElseThrow());
+        assertNotNull(issue("stock"));
+        assertEquals("stock",projects.selectOne(null).getProjectCode());
+        assertThrows(IllegalArgumentException.class,
+                () -> registry.registerProject(request("orders",600), pending.enrollmentToken(), null));
+        assertEquals("stock",projects.selectOne(null).getProjectCode());
+    }
+
     @Test void aNewTokenCannotBeUsedForADeletedProjectId() {
         var issued = issue("orders");
         Long pendingId = projects.selectOne(null).getId();
@@ -467,7 +502,7 @@ class RegistryEnrollmentPersistenceTest {
 
         assertThrows(RegistryEnrollmentService.EnrollmentConflictException.class, () ->
                 enrollment.create(new RegistryEnrollmentService.EnrollmentProject(
-                        "orders", null, null, null, null, null, null, null, null, pendingId), 7L));
+                        "orders", null, null, null, null, null, null, null, null, pendingId, null), 7L));
         assertThrows(IllegalArgumentException.class,
                 () -> registry.registerProject(request("orders", 600), issued.enrollmentToken(), null));
         assertEquals(0, projects.selectCount(null));
@@ -475,20 +510,17 @@ class RegistryEnrollmentPersistenceTest {
         assertNull(tokens.selectOne(null).getConsumedAt());
     }
 
-    @Test void newIssuanceRevokesAStillValidLegacyTokenForTheCode() {
-        var legacy = issue("orders");
-        jdbc.update("UPDATE capability_registry_enrollment_token SET project_id=NULL");
-        jdbc.update("DELETE FROM capability_scan_project");
-        var current = issue("orders");
-
+    @Test void tokenForAnotherProjectIdCannotBeConsumedEvenWithMatchingProjectCode() {
+        var pending = issue("orders");
+        jdbc.update("UPDATE capability_registry_enrollment_token SET project_id=project_id+1");
         assertThrows(IllegalArgumentException.class,
-                () -> registry.registerProject(request("orders", 600), legacy.enrollmentToken(), null));
-        assertEquals(projects.selectOne(null).getId(),
-                registry.registerProject(request("orders", 600), current.enrollmentToken(), null).projectId());
+                () -> registry.registerProject(request("orders", 600), pending.enrollmentToken(), null));
+        assertNull(tokens.selectOne(null).getConsumedAt());
+        assertEquals(0, credentials.selectCount(null));
     }
 
     private ProjectRegisterRequest request(String project,int ttl){
-        return new ProjectRegisterRequest(project,"Test registration","dev",null,"PRIVATE","http://orders.local","",null,null,List.of("https://test.invalid"),List.of("agent-test"),ttl,Map.of());
+        return new ProjectRegisterRequest(project,"Test registration","dev",null,"PRIVATE","http://orders.local","",List.of("https://test.invalid"),List.of("agent-test"),ttl,Map.of());
     }
     private RegistrySecurityService.RegistrySignatureHeaders signature(RegistryProjectResponse response)throws Exception{
         String timestamp=Long.toString(System.currentTimeMillis()),nonce=UUID.randomUUID().toString();

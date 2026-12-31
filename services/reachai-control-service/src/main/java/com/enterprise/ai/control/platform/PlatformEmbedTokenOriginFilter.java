@@ -35,13 +35,16 @@ public class PlatformEmbedTokenOriginFilter extends OncePerRequestFilter {
                                     FilterChain chain) throws ServletException, IOException {
         List<String> origins = Collections.list(request.getHeaders(HttpHeaders.ORIGIN));
         String authorization = request.getHeader(HttpHeaders.AUTHORIZATION);
-        // Non-browser callers may omit Origin; endpoint authentication still applies.
-        if (origins.isEmpty() || !StringUtils.hasText(authorization) || !authorization.startsWith("Bearer ")) {
+        boolean hosted = authorization != null && authorization.startsWith("Bearer ")
+                && authorization.substring(7).trim().startsWith("hosted.");
+        // Legacy non-browser clients may omit Origin. Hosted tokens never authorize an origin-less turn.
+        if ((!hosted && origins.isEmpty()) || !StringUtils.hasText(authorization) || !authorization.startsWith("Bearer ")) {
             chain.doFilter(request, response);
             return;
         }
         try {
-            var claims = tokenService.verify(authorization.substring("Bearer ".length()).trim());
+            String token = authorization.substring("Bearer ".length()).trim();
+            var claims = hosted ? tokenService.verifyHosted(token) : tokenService.verify(token);
             if (origins.size() != 1 || !StringUtils.hasText(origins.get(0))
                     || !origins.get(0).equals(claims.getOrigin())) {
                 response.sendError(HttpServletResponse.SC_FORBIDDEN, "Embed token origin mismatch");

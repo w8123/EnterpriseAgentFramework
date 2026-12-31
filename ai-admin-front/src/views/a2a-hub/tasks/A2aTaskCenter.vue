@@ -248,20 +248,20 @@ onMounted(async () => {
 
     <AppDrawer v-model="detailVisible" title="协作任务详情" size="min(1040px, 95vw)">
       <div v-if="detail" v-loading="detailLoading" class="task-detail glass-loading-surface">
-        <LiquidGlassNotice v-if="detail.eventGapDetected" type="error" title="检测到事件序号缺口：当前投影可能不完整，请先检查 outbox 与数据库一致性。" />
+        <LiquidGlassNotice v-if="detail.eventGapDetected" type="warning" title="部分事件记录正在同步或存在缺失，请刷新后核对运行详情。" />
         <div class="task-heading">
           <div><small>{{ a2aLabel(detail.task.direction) }} · {{ detail.task.publicationKey || detail.task.remoteAgentKey }}</small><h3>{{ detail.task.taskId }}</h3><p>{{ detail.task.statusSummary || '暂无安全摘要' }}</p></div>
-          <div class="task-actions"><A2aTaskStateBadge :state="detail.task.state" effect="dark" /><el-button v-if="detail.runtime.traceId" @click="goTrace">打开 Trace</el-button><el-button v-if="!a2aTaskTerminal(detail.task.state)" type="warning" @click="requestCancel">请求取消</el-button></div>
+          <div class="task-actions"><A2aTaskStateBadge :state="detail.task.state" effect="dark" /><el-button v-if="detail.runtime.traceId" @click="goTrace">打开运行详情</el-button><el-button v-if="!a2aTaskTerminal(detail.task.state)" type="warning" @click="requestCancel">请求取消</el-button></div>
         </div>
-        <WorkbenchPanel title="身份与运行证据" density="compact">
+        <WorkbenchPanel title="身份与运行记录" density="compact">
           <el-descriptions :column="3" border size="small">
-            <el-descriptions-item label="Principal">{{ detail.identity.principalDisplayName }} ({{ detail.identity.principalKey }})</el-descriptions-item>
+            <el-descriptions-item label="调用身份">{{ detail.identity.principalDisplayName }} ({{ detail.identity.principalKey }})</el-descriptions-item>
             <el-descriptions-item label="租户">{{ detail.identity.tenantScope || '全局' }}</el-descriptions-item>
-            <el-descriptions-item label="Trust Profile">{{ detail.identity.trustProfileKey || `#${detail.identity.trustProfileId}` }}</el-descriptions-item>
-            <el-descriptions-item label="Execution">{{ detail.runtime.executionId }}</el-descriptions-item>
-            <el-descriptions-item label="Workflow Run">{{ detail.runtime.runId || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="Trace">{{ detail.runtime.traceId || '-' }}</el-descriptions-item>
-            <el-descriptions-item label="Context">{{ detail.task.contextId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="信任策略">{{ detail.identity.trustProfileKey || `#${detail.identity.trustProfileId}` }}</el-descriptions-item>
+            <el-descriptions-item label="执行编号">{{ detail.runtime.executionId }}</el-descriptions-item>
+            <el-descriptions-item label="运行编号">{{ detail.runtime.runId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="追踪编号">{{ detail.runtime.traceId || '-' }}</el-descriptions-item>
+            <el-descriptions-item label="会话上下文">{{ detail.task.contextId || '-' }}</el-descriptions-item>
             <el-descriptions-item v-if="detail.task.errorCode" label="错误码"><span class="error-text">{{ detail.task.errorCode }}</span></el-descriptions-item>
             <el-descriptions-item label="受理">{{ a2aFormatDate(detail.task.submittedAt) }}</el-descriptions-item>
             <el-descriptions-item label="截止">{{ a2aFormatDate(detail.task.deadlineAt) }}</el-descriptions-item>

@@ -41,6 +41,7 @@ import {
   W_NS,
 } from './constants'
 import {
+  getRelsPathForPart,
   resolveZipRelativePath,
   unzipDocxSafely,
   validateOoxmlPackageSecurity,
@@ -97,16 +98,6 @@ interface ResolvedSuggestionSpan {
   end: number
   replacement: string
   author: string
-}
-
-function getRelsPathForPart(partPath: string): string {
-  const idx = partPath.lastIndexOf('/')
-  if (idx < 0) {
-    return `_rels/${partPath}.rels`
-  }
-  const dir = partPath.slice(0, idx)
-  const name = partPath.slice(idx + 1)
-  return `${dir}/_rels/${name}.rels`
 }
 
 function getPartDirectory(partPath: string): string {
@@ -214,49 +205,6 @@ function getOriginalParagraphImageDataUrl(
     }
   }
   return undefined
-}
-
-function extractOriginalTableCellsText(tbl: Element): string {
-  const rows: string[][] = []
-  for (const tr of findChildrenW(tbl, 'tr')) {
-    const row: string[] = []
-    for (const tc of findChildrenW(tr, 'tc')) {
-      const pTexts: string[] = []
-      for (const p of findChildrenW(tc, 'p')) {
-        const chunks: string[] = []
-        const visit = (el: Element) => {
-          for (const child of childElements(el)) {
-            if (isW(child, 'ins')) {
-              continue
-            }
-            if (isW(child, 't') || isW(child, 'delText')) {
-              chunks.push(child.textContent || '')
-            } else if (isW(child, 'tab')) {
-              chunks.push('\t')
-            } else if (isW(child, 'br') || isW(child, 'cr')) {
-              chunks.push('\n')
-            } else if (!isW(child, 'pPr') && !isW(child, 'rPr')) {
-              visit(child)
-            }
-          }
-        }
-        visit(p)
-        pTexts.push(chunks.join(''))
-      }
-      row.push(pTexts.join('\n'))
-    }
-    rows.push(row)
-  }
-  const colCount = Math.max(1, ...rows.map((r) => r.length))
-  return rows
-    .map((r) => {
-      const copy = [...r]
-      while (copy.length < colCount) {
-        copy.push('')
-      }
-      return copy.join('\t')
-    })
-    .join('\n')
 }
 
 function definedRunStyle(style: RunStyle): RunStyle {
@@ -410,34 +358,9 @@ function resolveAnchorInText(
   text: string,
   anchor: Pick<Anchor, 'start' | 'end' | 'quote'>,
 ): { start: number; end: number } | null {
-  const s = Number.isInteger(anchor.start) ? anchor.start : 0
-  const e = Number.isInteger(anchor.end) ? anchor.end : s
-  if (s >= 0 && e >= s && e <= text.length) {
-    if (!anchor.quote || text.slice(s, e) === anchor.quote) {
-      return { start: s, end: e }
-    }
-  }
-  if (anchor.quote && anchor.quote.length > 0) {
-    let bestIdx = -1
-    let bestDist = Number.POSITIVE_INFINITY
-    let searchFrom = 0
-    while (searchFrom <= text.length - anchor.quote.length) {
-      const idx = text.indexOf(anchor.quote, searchFrom)
-      if (idx < 0) {
-        break
-      }
-      const dist = Math.abs(idx - Math.max(0, s))
-      if (dist < bestDist) {
-        bestDist = dist
-        bestIdx = idx
-      }
-      searchFrom = idx + 1
-    }
-    if (bestIdx >= 0) {
-      return { start: bestIdx, end: bestIdx + anchor.quote.length }
-    }
-  }
-  return null
+  const { start, end, quote } = anchor
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end > text.length) return null
+  return text.slice(start, end) === quote ? { start, end } : null
 }
 
 function needsSpacePreserve(text: string): boolean {
@@ -1021,20 +944,10 @@ function buildInlineImageParagraph(
   return p
 }
 
-function resolveTableGridCells(block: Block, origTableText?: string): string[][] {
+function resolveTableGridCells(block: Block): string[][] {
   let rows: string[][]
-  if (block.cells && block.cells.length > 0) {
-    const cellsText = block.cells.map((r) => r.join('\t')).join('\n')
-    if (
-      origTableText !== undefined &&
-      cellsText === origTableText &&
-      block.text !== origTableText &&
-      block.text.trim().length > 0
-    ) {
-      rows = block.text.split('\n').map((line) => line.split('\t'))
-    } else {
-      rows = block.cells.map((r) => [...r])
-    }
+  if (block.cells?.length) {
+    rows = block.cells
   } else if (block.text) {
     rows = block.text.split('\n').map((line) => line.split('\t'))
   } else {
@@ -1260,7 +1173,7 @@ export function exportDocxBlob(content: DocContent, reviewed: boolean): Blob {
   let nextParaHexSeq = 1
   let nextRevNumericId = 1
   let nextDrawingSeq = 100
-  const isoTimestamp = '2026-01-01T00:00:00Z'
+  const isoTimestamp = new Date().toISOString()
 
   const allocParaId = () => (nextParaHexSeq++).toString(16).toUpperCase().padStart(8, '0')
 
@@ -1332,13 +1245,8 @@ export function exportDocxBlob(content: DocContent, reviewed: boolean): Blob {
         end: c.end - baseOffset,
         quote: c.quote,
       }
-      const resolved = resolveAnchorInText(text, localAnchor) ?? {
-        start: Math.max(0, Math.min(localAnchor.start, text.length)),
-        end: Math.max(
-          Math.max(0, Math.min(localAnchor.start, text.length)),
-          Math.min(localAnchor.end, text.length),
-        ),
-      }
+      const resolved = resolveAnchorInText(text, localAnchor)
+      if (!resolved) continue
       const ids = registerDocCommentRecord(c)
       commentSpans.push({
         commentIds: ids,
@@ -1470,10 +1378,7 @@ export function exportDocxBlob(content: DocContent, reviewed: boolean): Blob {
 
     if (block.kind === 'table') {
       const isOrigTable = Boolean(origEl && isW(origEl, 'tbl'))
-      const origTableText = isOrigTable
-        ? extractOriginalTableCellsText(origEl!)
-        : undefined
-      const grid = resolveTableGridCells(block, origTableText)
+      const grid = resolveTableGridCells(block)
       const colCount = Math.max(1, ...grid.map((r) => r.length))
 
       let tbl: Element
@@ -1555,14 +1460,10 @@ export function exportDocxBlob(content: DocContent, reviewed: boolean): Blob {
           }
 
           const cellComments = blockComments.filter(
-            (c) =>
-              (c.start >= cellStart && c.start <= cellEnd) ||
-              (c.quote && cellText.includes(c.quote)),
+            (c) => c.start >= cellStart && c.end <= cellEnd,
           )
           const cellSuggestions = blockSuggestions.filter(
-            (s) =>
-              (s.start >= cellStart && s.end <= cellEnd) ||
-              (s.quote && cellText.includes(s.quote)),
+            (s) => s.start >= cellStart && s.end <= cellEnd,
           )
 
           const cellLines = cellText.split('\n')

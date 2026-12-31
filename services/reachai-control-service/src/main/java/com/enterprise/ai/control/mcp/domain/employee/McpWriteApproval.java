@@ -7,7 +7,7 @@ import java.time.LocalDateTime;
 
 /**
  * A write call an employee's AI tool asked for, frozen until an approver lets it
- * run as that employee or turns it down. Arguments are stored exactly as sent;
+ * run as that employee or turns it down. Arguments are frozen in their execution shape;
  * approvers cannot edit them.
  */
 public record McpWriteApproval(
@@ -54,8 +54,11 @@ public record McpWriteApproval(
         toolName = McpDomainText.requireText(toolName, "toolName");
         sourceKind = McpDomainText.requireText(sourceKind, "sourceKind");
         sourceRef = McpDomainText.requireText(sourceRef, "sourceRef");
-        argumentsJson = argumentsJson == null || argumentsJson.isBlank() ? "{}" : argumentsJson;
-        argumentsHash = McpDomainText.requireText(argumentsHash, "argumentsHash");
+        // Keep persisted values verbatim so a corrupt snapshot can be marked FAILED on approval.
+        if (id == null) {
+            McpDomainText.requireText(argumentsJson, "argumentsJson");
+            McpDomainText.requireText(argumentsHash, "argumentsHash");
+        }
         if (state == null) {
             throw new McpDomainException("MCP_REQUIRED_FIELD", "state is required");
         }

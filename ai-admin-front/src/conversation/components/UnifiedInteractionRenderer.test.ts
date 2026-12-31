@@ -26,6 +26,54 @@ describe('UnifiedInteractionRenderer DOM', () => {
     expect(wrapper.findAll('button').find(button => button.text() === '拒绝')?.attributes('disabled')).toBeUndefined()
   })
 
+  it('presents only paired inputs without changing the approval decision payload', async () => {
+    const request = {
+      schemaVersion: '1.0' as const, interactionId: 'spv_1', component: 'confirm',
+      message: '确认申请', extension: { kind: 'SUPERVISOR_POLICY_APPROVAL', approvalBlocked: false },
+      data: { riskLevel: 'WRITE', comparisonKeys: ['contact.name'], arguments: {
+        'before.contact.name': '甲班', 'after.contact.name': '<b>乙班</b>', 'before.id': '123',
+      } },
+    }
+    const wrapper = mount(UnifiedInteractionRenderer, { props: { request } })
+    const table = wrapper.get('table')
+    expect(table.text()).toContain('甲班')
+    expect(table.text()).toContain('<b>乙班</b>')
+    expect(table.find('b').exists()).toBe(false)
+    expect(table.text()).not.toContain('123')
+    expect(wrapper.text()).toContain('写入操作')
+    await wrapper.get('button.is-primary').trigger('click')
+    expect(wrapper.emitted('submit')?.[0]).toEqual(['confirm', { confirm: true }])
+    await wrapper.setProps({ state: 'resolved', result: { action: 'confirm' } })
+    expect(wrapper.text()).toContain('执行结果请查看后续回执')
+    await wrapper.setProps({ state: 'failed', retryable: true, request: {
+      ...request, extension: { ...request.extension, approvalBlocked: true },
+    } })
+    expect(wrapper.find('table').exists()).toBe(false)
+    await wrapper.findAll('button').find(b => b.text() === '重试')!.trigger('click')
+    expect(wrapper.emitted('submit')).toHaveLength(1)
+    await wrapper.findAll('button').find(b => b.text() === '拒绝')!.trigger('click')
+    expect(wrapper.emitted('submit')?.[1]).toEqual(['reject', { confirm: false }])
+  })
+
+  it('ignores stale and mismatched decisions when the assigned approval changes', async () => {
+    let finish!: (value: unknown) => void
+    const fetcher = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ interactionId: 'old', status: 'APPROVED' })
+    const request = { schemaVersion: '1.0' as const, interactionId: 'old', component: 'approval_pending' }
+    const wrapper = mount(UnifiedInteractionRenderer, {
+      props: { request, state: 'waiting' },
+      global: { provide: { [APPROVAL_STATUS_FETCHER as symbol]: () => fetcher } },
+    })
+    await wrapper.setProps({ request: { ...request, interactionId: 'new' } })
+    finish({ interactionId: 'old', status: 'APPROVED', comment: '旧审批留言' })
+    await flushPromises()
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual(['old', 'new'])
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('旧审批留言')
+    expect(wrapper.findAll('button').map(button => button.text())).toEqual(['撤回'])
+    wrapper.unmount()
+  })
+
   it('isolates radio name by interactionId', () => {
     const wrapper = mount(UnifiedInteractionRenderer, {
       props: {
@@ -164,8 +212,8 @@ describe('UnifiedInteractionRenderer DOM', () => {
             initialVisibleCount: 1,
             status: {
               field: 'enabled',
-              labels: { true: '已启用', false: '已停用' },
-              tones: { true: 'success', false: 'neutral' },
+              valueMap: { true: '已启用', false: '已停用' },
+              toneMap: { true: 'success', false: 'neutral' },
             },
             fields: [{ key: 'managerName', label: '负责人' }],
           },

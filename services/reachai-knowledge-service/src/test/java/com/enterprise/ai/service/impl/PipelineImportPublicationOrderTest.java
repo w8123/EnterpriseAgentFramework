@@ -15,6 +15,24 @@ import static org.mockito.Mockito.when;
 
 class PipelineImportPublicationOrderTest {
     @ParameterizedTest
+    @ValueSource(strings = {"missing-job", "missing-lease", "standalone", "mixed"})
+    void pipelineRejectsUnboundOrAmbiguousAttemptsBeforeStartingWork(String mode) {
+        var step = mock(PipelineStep.class);
+        var lookup = mock(com.enterprise.ai.repository.KnowledgeBaseLookup.class);
+        var context = new PipelineContext();
+        context.setKnowledgeBaseId(7L);
+        context.setKnowledgeBaseCode("kb");
+        context.setVectorCollectionName("physical-kb");
+        context.setFileId("file");
+        if (!mode.equals("missing-job") && !mode.equals("standalone")) context.setImportJobId("job");
+        if (!mode.equals("missing-lease") && !mode.equals("standalone")) context.setImportLeaseOwner("lease");
+        if (mode.equals("mixed")) context.setIndexExecutionId("other");
+        var result = new PipelineImportServiceImpl(List.of(step), lookup).execute(context);
+        assertEquals("FAILED", result.getStatus());
+        org.mockito.Mockito.verifyNoInteractions(lookup, step);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"WORK,METADATA_PERSIST", "METADATA_PERSIST,WORK,METADATA_PERSIST", "METADATA_PERSIST,WORK", "WORK", ""})
     void validatesPublicationBeforeExecutingAnyStep(String names) {
         var executed = new ArrayList<String>();
@@ -39,6 +57,7 @@ class PipelineImportPublicationOrderTest {
         context.setKnowledgeBaseCode("kb");
         context.setFileId("file");
         context.setImportJobId("job");
+        context.setImportLeaseOwner("lease");
         var lookup = mock(com.enterprise.ai.repository.KnowledgeBaseLookup.class);
         var kb = new com.enterprise.ai.domain.entity.KnowledgeBase();
         kb.setId(7L);
@@ -47,8 +66,7 @@ class PipelineImportPublicationOrderTest {
         context.setKnowledgeBaseId(7L);
         context.setVectorCollectionName("physical-kb");
         when(lookup.requireById(7L)).thenReturn(kb);
-        var result = new PipelineImportServiceImpl(steps, lookup,
-                mock(com.enterprise.ai.pipeline.document.job.DocumentIndexExecutionStore.class)).execute(context);
+        var result = new PipelineImportServiceImpl(steps, lookup).execute(context);
         if (names.equals("WORK,METADATA_PERSIST")) {
             assertEquals("SUCCESS", result.getStatus());
             assertEquals(List.of("WORK", "METADATA_PERSIST"), executed);

@@ -14,6 +14,17 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ModelCatalogSyncWorkerTest {
+    @Test
+    void catalogFailuresRedactBeforeApplyingEachStorageLimit() {
+        var ex = new Exception("Authorization: Bearer hidden-a, api_key=hidden-b; bearer hidden-c " + "x".repeat(2100));
+        for (int limit : new int[]{1000, 2000}) {
+            String safe = ModelCatalogSyncException.safeMessage(ex, limit);
+            org.junit.jupiter.api.Assertions.assertFalse(safe.contains("hidden-"));
+            org.junit.jupiter.api.Assertions.assertEquals(limit, safe.length());
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("Exception", ModelCatalogSyncException.safeMessage(new Exception(), 1000));
+    }
+
 
     @Test
     void startupPollRequeuesDeadTodayOnceButNeverReopensSuccessRowsInCode() {

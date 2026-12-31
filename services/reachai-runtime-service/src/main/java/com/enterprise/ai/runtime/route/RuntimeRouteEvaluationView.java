@@ -6,7 +6,6 @@ public record RuntimeRouteEvaluationView(
         int days,
         int logCount,
         long traceCount,
-        long retrievalTraceCount,
         Map<String, Long> intentCounts,
         Map<String, Long> agentCounts,
         boolean intentClassifierReady,

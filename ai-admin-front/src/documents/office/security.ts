@@ -258,6 +258,16 @@ export function unzipDocxSafely(bytes: Uint8Array): Record<string, Uint8Array> {
 
 const URI_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/
 
+export function getRelsPathForPart(partPath: string): string {
+  const idx = partPath.lastIndexOf('/')
+  if (idx < 0) {
+    return `_rels/${partPath}.rels`
+  }
+  const dir = partPath.slice(0, idx)
+  const name = partPath.slice(idx + 1)
+  return `${dir}/_rels/${name}.rels`
+}
+
 export function getOwnerPartFromRelsPath(relsPath: string): string {
   if (relsPath === '_rels/.rels') {
     return ''

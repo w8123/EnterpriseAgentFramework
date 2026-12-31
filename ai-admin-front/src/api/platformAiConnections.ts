@@ -44,6 +44,20 @@ export function syncPlatformAiConnectionPermissions(id: number) {
   return controlRequest.post<PlatformAiConnection>(`/api/me/ai-connections/${id}/sync-permissions`, null, { errorFeedback: 'local' })
 }
 
+export interface PlatformAiReviewPairing {
+  code: string
+  expiresAt: string
+  ttlSeconds: number
+}
+
+export function issuePlatformAiReviewSession(id: number) {
+  return controlRequest.post<PlatformAiReviewPairing>(`/api/me/ai-connections/${id}/review-session`, null, { errorFeedback: 'local' })
+}
+
+export function revokePlatformAiReviewSession(id: number) {
+  return controlRequest.delete<void>(`/api/me/ai-connections/${id}/review-session`, { errorFeedback: 'local' })
+}
+
 export function deletePlatformAiConnection(id: number) {
   return controlRequest.delete<void>(`/api/me/ai-connections/${id}`, { errorFeedback: 'local' })
 }

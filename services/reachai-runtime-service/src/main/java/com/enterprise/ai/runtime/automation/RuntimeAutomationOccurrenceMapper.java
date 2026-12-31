@@ -15,6 +15,51 @@ import java.util.List;
 @Mapper
 public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAutomationOccurrenceEntity> {
 
+    record WorkRow(String automationKey, String projectCode, String name, Long occurrenceId, String status,
+                   LocalDateTime updatedAt, String snapshot) {}
+
+    // The immutable executing version identifies the authorizer, even if the plan was edited later.
+    @Select("""
+            SELECT a.automation_key, a.project_code, a.name, o.id AS occurrence_id, o.status,
+                   o.updated_at, o.principal_snapshot_json AS snapshot
+            FROM runtime_automation a
+            JOIN runtime_automation_occurrence o ON o.automation_id = a.id
+            JOIN runtime_automation_version v ON v.id = o.automation_version_id AND v.automation_id = a.id
+            WHERE a.tenant_id = #{tenant} AND a.status <> 'ARCHIVED' AND v.run_as_user_id = #{actor}
+              AND (o.status IN ('REVIEW','PENDING','LEASED','RUNNING','RETRY')
+                   OR o.id = (SELECT MAX(latest.id) FROM runtime_automation_occurrence latest
+                              WHERE latest.automation_id = a.id)
+                   OR (o.scheduled_at >= #{since} AND (o.status = 'REVIEWED'
+                       OR o.principal_snapshot_json LIKE '%"deliveries"%')))
+            """)
+    List<WorkRow> personalWork(@Param("tenant") String tenant, @Param("actor") String actor,
+                               @Param("since") LocalDateTime since);
+
+    @Lang(DatabaseClockLanguageDriver.class)
+    @Select("""
+            SELECT COUNT(*) FROM runtime_automation_occurrence o
+            JOIN runtime_automation a ON a.id = o.automation_id
+            JOIN runtime_automation_execution_slot s ON s.automation_id = o.automation_id
+              AND s.occurrence_id = o.id AND s.lease_token = o.lease_token
+            WHERE o.id = #{id} AND o.status = 'RUNNING' AND o.lease_token = #{token}
+              AND o.leased_until >= UTC_TIMESTAMP(6) AND s.leased_until >= UTC_TIMESTAMP(6)
+              AND a.status IN ('ACTIVE','COMPLETED') AND a.current_version_id = #{active}
+            """)
+    int readyToDispatch(@Param("id") Long id, @Param("token") String token, @Param("active") Long active);
+
+    // Commit the receipt before external I/O. Never overwrite another send or a worker that lost its lease.
+    @Lang(DatabaseClockLanguageDriver.class)
+    @Update("""
+            UPDATE runtime_automation_occurrence
+            SET principal_snapshot_json = #{after}, updated_at = UTC_TIMESTAMP(6)
+            WHERE id = #{row.id} AND automation_id = #{row.automationId}
+              AND automation_version_id = #{row.automationVersionId} AND status = #{row.status}
+              AND principal_snapshot_json = #{row.principalSnapshotJson}
+              AND ((status = 'RUNNING' AND lease_token = #{row.leaseToken} AND leased_until >= UTC_TIMESTAMP(6))
+                OR status IN ('REVIEW','FAILED','DEAD','SUCCEEDED'))
+            """)
+    int updateReceipt(@Param("row") RuntimeAutomationOccurrenceEntity row, @Param("after") String after);
+
     // Match the database clock used for markRunning, complete and retry eligibility.
     @Lang(DatabaseClockLanguageDriver.class)
     @Select("SELECT UTC_TIMESTAMP(6)")
@@ -117,6 +162,7 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             SET status = 'RUNNING', trace_id = #{traceId}, started_at = COALESCE(started_at, UTC_TIMESTAMP(6)),
                 updated_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND status = 'LEASED' AND lease_token = #{leaseToken}
+              AND leased_until >= UTC_TIMESTAMP(6)
             """)
     int markRunning(@Param("id") Long id,
                     @Param("leaseToken") String leaseToken,
@@ -127,6 +173,7 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             UPDATE runtime_automation_occurrence
             SET leased_until = #{leasedUntil}, updated_at = UTC_TIMESTAMP(6)
             WHERE id = #{id} AND status IN ('LEASED', 'RUNNING') AND lease_token = #{leaseToken}
+              AND leased_until >= UTC_TIMESTAMP(6)
             """)
     int renew(@Param("id") Long id,
               @Param("leaseToken") String leaseToken,
@@ -200,16 +247,4 @@ public interface RuntimeAutomationOccurrenceMapper extends BaseMapper<RuntimeAut
             WHERE automation_id = #{automationId} AND status IN ('PENDING', 'RETRY')
             """)
     int cancelPendingForAutomation(@Param("automationId") Long automationId);
-
-    @Lang(DatabaseClockLanguageDriver.class)
-    @Update("""
-            UPDATE runtime_automation_occurrence
-            SET status = 'DEAD', lease_owner = NULL, lease_token = NULL, leased_until = NULL,
-                last_error_code = 'AUTOMATION_LEASE_EXHAUSTED',
-                last_error_message = 'Execution lease expired after the final allowed attempt',
-                completed_at = UTC_TIMESTAMP(6), updated_at = UTC_TIMESTAMP(6)
-            WHERE status = 'LEASED' AND leased_until < UTC_TIMESTAMP(6)
-              AND attempt_count >= max_attempts
-            """)
-    int markExpiredExhausted();
 }

@@ -25,15 +25,11 @@ public class ReachCapabilityEndpoint {
     private final ReachCapabilityInvocationVerifier invocationVerifier;
     private final List<ReachAiSecurityContextBridge> securityContextBridges;
 
-    public ReachCapabilityEndpoint(ReachCapabilityInvoker invoker) {
-        this(invoker, null, Collections.<ReachAiSecurityContextBridge>emptyList());
-    }
-
     public ReachCapabilityEndpoint(ReachCapabilityInvoker invoker,
                                    ReachCapabilityInvocationVerifier invocationVerifier,
                                    List<ReachAiSecurityContextBridge> securityContextBridges) {
         this.invoker = invoker;
-        this.invocationVerifier = invocationVerifier;
+        this.invocationVerifier = java.util.Objects.requireNonNull(invocationVerifier, "invocationVerifier");
         this.securityContextBridges = securityContextBridges == null
                 ? Collections.<ReachAiSecurityContextBridge>emptyList()
                 : securityContextBridges;
@@ -57,8 +53,8 @@ public class ReachCapabilityEndpoint {
             error.put("code", "BUSINESS_METHOD_IMPLEMENTATION_REVISION_MISMATCH");
             return ResponseEntity.status(HttpStatus.CONFLICT.value()).body(error);
         }
-        if (invoker.requiresBusinessIdentity(capabilityName) && (context == null
-                || !(StringUtils.hasText(context.getExternalUserId()) || StringUtils.hasText(context.getGlobalUserId())))) {
+        if (invoker.requiresBusinessIdentity(capabilityName) && !StringUtils.hasText(context.getExternalUserId())
+                && !StringUtils.hasText(context.getGlobalUserId())) {
             Map<String, Object> error = new LinkedHashMap<String, Object>();
             error.put("success", false);
             error.put("code", "CAPABILITY_BUSINESS_IDENTITY_REQUIRED");
@@ -67,12 +63,23 @@ public class ReachCapabilityEndpoint {
         try {
             return invokeWithContext(context, capabilityName, arguments);
         } catch (BusinessExecutionFailure executionFailure) {
+            if (executionFailure.getCause() instanceof ReachCapabilityInvoker.InvalidArgument) {
+                ReachCapabilityInvoker.InvalidArgument invalid =
+                        (ReachCapabilityInvoker.InvalidArgument) executionFailure.getCause();
+                return ReachAiInvocationExceptionHandler.invalidParameterResponse(
+                        Collections.singletonList(invalid.parameter), "Parameter type mismatch: " + invalid.parameter);
+            }
             // Host applications often translate all exceptions into HTTP 200 responses using
             // their own envelope. Keep failures at this signed endpoint unambiguous without
             // exposing exception messages or changing the host application's other routes.
             Map<String, Object> body = new LinkedHashMap<String, Object>();
             body.put("success", false);
-            if (context != null && invoker.isReadOnly(capabilityName)
+            if (isSpringAccessDenied(executionFailure.getCause())) {
+                body.put("code", "CAPABILITY_ACCESS_DENIED");
+                body.put("message", "当前员工无权执行此业务操作");
+                return ResponseEntity.status(HttpStatus.FORBIDDEN.value()).body(body);
+            }
+            if (invoker.isReadOnly(capabilityName)
                     && executionFailure.getCause() instanceof ReachBusinessRefusal) {
                 body.put("code", ReachBusinessRefusal.CODE);
                 body.put("publicMessage", executionFailure.getCause().getMessage());
@@ -84,18 +91,22 @@ public class ReachCapabilityEndpoint {
         }
     }
 
-    public Object invoke(String capabilityName, Map<String, Object> arguments) {
-        return invoker.invoke(capabilityName, arguments);
+    // Spring Security is optional. Match its exception and subclasses without loading it
+    // on unsecured hosts. The invoker already unwraps the reflected method's exception.
+    private static boolean isSpringAccessDenied(Throwable failure) {
+        for (Class<?> type = failure.getClass(); type != null; type = type.getSuperclass()) {
+            if ("org.springframework.security.access.AccessDeniedException".equals(type.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private ReachAiInvocationContext verifyInvocation(String capabilityName, String revision, String invocationToken) {
-        if (invocationVerifier == null) {
-            if (revision != null) throw new ReachAiInvocationUnauthorizedException("Versioned invocation requires a project signature", null);
-            return null;
-        }
         try {
-            return revision == null ? invocationVerifier.verify(capabilityName, invocationToken)
-                    : invocationVerifier.verify(capabilityName, revision, invocationToken);
+            ReachAiInvocationContext verified = invocationVerifier.verify(capabilityName, revision, invocationToken);
+            if (verified == null) throw new ReachAiInvocationUnauthorizedException("Missing verified invocation", null);
+            return verified;
         } catch (IllegalArgumentException ex) {
             throw new ReachAiInvocationUnauthorizedException(ex.getMessage(), ex);
         }
@@ -104,23 +115,9 @@ public class ReachCapabilityEndpoint {
     private Object invokeWithContext(ReachAiInvocationContext context,
                                      String capabilityName,
                                      Map<String, Object> arguments) {
-        if (context == null) {
-            return business(() -> invoker.invoke(capabilityName, arguments));
-        }
         ReachAiInvocationContextHolder.set(context);
         try {
-            ReachBusinessIndexResolverGuard.InvocationScope memoryScope = null;
-            if (invoker.requiresBusinessIndexGuard(capabilityName)) {
-                memoryScope = ReachBusinessIndexResolverGuard.requireInvocation(
-                        context, capabilityName, arguments);
-            }
-            // Only the business call itself becomes the opaque 500 envelope; guard refusals
-            // before and after it (tenant, signed user, row proof, input) keep their own exceptions.
-            Object result = business(() -> invokeBridge(0, context, capabilityName, arguments));
-            if (memoryScope != null) {
-                return ReachBusinessIndexResolverGuard.validateResult(memoryScope, result);
-            }
-            return result;
+            return business(() -> invokeBridge(0, context, capabilityName, arguments));
         } catch (RuntimeException ex) {
             throw ex;
         } catch (Exception ex) {

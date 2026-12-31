@@ -23,7 +23,7 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class RuntimeDebugSessionGateway {
-    private static final String BASE = "/api/runtime/debug-sessions";
+    private static final String BASE = "/internal/runtime/debug-sessions";
     private static final String PERMISSION = PlatformPermissions.WORKFLOW_DEBUG;
     private static final List<String> CREATE_FIELDS = List.of("targetType", "workingCopyDefinition", "message", "inputParams", "debugOptions", "idempotencyKey");
     private static final List<String> SUBMIT_FIELDS = List.of("action", "values", "message", "interactionId", "idempotencyKey");

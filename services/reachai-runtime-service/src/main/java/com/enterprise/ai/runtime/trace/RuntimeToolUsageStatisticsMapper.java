@@ -19,9 +19,8 @@ public interface RuntimeToolUsageStatisticsMapper {
     List<Row> findUsagePage(@Param("from") LocalDateTime from,
                             @Param("ceiling") long ceiling,
                             @Param("afterTime") LocalDateTime afterTime,
-                            @Param("afterId") Long afterId,
-                            @Param("whitespace") List<String> whitespace);
+                            @Param("afterId") Long afterId);
 
     record Row(long id, LocalDateTime createdAt, String traceId, String intentType,
-               String agentName, boolean retrieval) { }
+               String agentName) { }
 }

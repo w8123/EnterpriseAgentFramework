@@ -213,14 +213,17 @@
               <el-input v-model="sample" type="textarea" :rows="3" placeholder="仅在当前页面解析 body 路径" />
               <pre>{{ mappingSample }}</pre>
             </details>
-            <small>请让发送方携带唯一的 X-Delivery-Id。新密钥仅在首次签发时显示。</small>
+            <small>每个事件必须携带唯一的 X-Delivery-Id。重发沿用原标识和正文。新密钥仅在首次签发时显示。</small>
+            <small v-if="form.webhookAuthMode === 'HMAC_SHA256'">签名原文为「秒级时间戳.投递标识.原始正文」，仅可映射已签名的正文。</small>
           </template>
           <h3>执行授权</h3>
-          <el-checkbox v-model="employeeRequired" :disabled="deliversFile">
-            必须使用我的员工账号，身份不可用时停止执行
-          </el-checkbox>
-          <small v-if="deliversFile">报表会交付到员工账号，无法核实身份时不会运行。</small>
-          <small v-else>未勾选时，无法核实员工身份将使用服务账号，不能代办需要员工身份的操作。</small>
+          <el-radio-group v-model="employeeRequired" aria-label="执行身份">
+            <el-radio :value="true">员工委托</el-radio>
+            <el-radio :value="false" :disabled="requiresEmployee">服务账号</el-radio>
+          </el-radio-group>
+          <small v-if="deliversFile">报表只投递到本人在所选系统的定时报表箱。账号换绑后需重新授权。</small>
+          <small v-else-if="employeeRequired">仅使用本人在所选系统的员工账号。解绑、换绑或授权失效时停止。</small>
+          <small v-else>只使用服务账号，无法代办员工任务。每次执行仍会核验本人在所选系统的权限。</small>
           <el-form-item label="说明（可选）">
             <el-input v-model="form.description" type="textarea" :rows="2" maxlength="1000" />
           </el-form-item>
@@ -317,7 +320,7 @@
             <dt>账号检查</dt>
             <dd :class="{ problem: !employeeReady }">{{ identityHint }}</dd>
             <dt>结果去向</dt>
-            <dd>{{ preview.target.fileOutput ? '员工定时报表箱及运行记录' : '运行记录，其他输出由目标决定' }}</dd>
+            <dd>{{ preview.target.fileOutput ? '业务系统内 AI 助手的「办公文件 → 定时报表」及运行记录' : '运行记录，其他输出由目标决定' }}</dd>
           </dl>
           <div class="timeline" aria-live="polite">
             <strong>{{
@@ -329,9 +332,9 @@
             <span v-if="noFuture" class="problem">没有未来触发时间</span>
           </div>
           <p v-if="preview.target.hasInteraction" class="problem">
-            流程含交互节点。需要人工输入时会终止，无法代替审批。
+            目标或依赖需要交互、审批、页面或个人入口，无法启用无人值守运行。
           </p>
-          <p v-if="preview.target.fileOutput">文件输出会写入报表箱。若未收到回执，请先核对，系统不会自动重放。</p>
+          <p v-if="preview.target.fileOutput">文件输出会写入业务系统内 AI 助手的「办公文件 → 定时报表」。若未收到回执，请先核对，系统不会自动重放。</p>
           <small>仅检查配置。每次运行都会重新验证权限，发布新版本不会自动切换。</small>
         </template>
         <p v-if="!enabled" class="problem">调度服务未就绪，当前只能保存草稿。</p>
@@ -357,6 +360,7 @@ import {
   projectLabel,
   formatTime,
   messageOf,
+  simpleSchedule,
 } from './automationPresentation'
 import type { AutomationPreview } from '@/types/automation'
 import { listAgentConfigVersions, listAgents, listWorkflowVersions, listWorkflows } from '@/api/workflow'
@@ -475,9 +479,9 @@ if (detail) {
     expectedRevision: data.automation.revision,
   })
 
-  const match = /^0 (\d+) (\d+) \* \* (MON-FRI|\*)$/.exec(form.cronExpression)
-  cycle.value = match ? (match[3] === '*' ? 'daily' : 'weekdays') : 'custom'
-  if (match) time.value = match[2].padStart(2, '0') + ':' + match[1].padStart(2, '0')
+  const simple = simpleSchedule(form.cronExpression)
+  cycle.value = simple?.cycle ?? 'custom'
+  if (simple) time.value = simple.time
 } else if (props.seed) {
   form.targetType = props.seed.type
   form.targetId = props.seed.id
@@ -536,12 +540,15 @@ onBeforeUnmount(() => {
 const releaseLabel = computed(
   () => versionOptions.value.find((v) => v.id === form.targetVersionId)?.label || '#' + form.targetVersionId,
 )
-const employeeReady = computed(() => preview.value?.identityStatus === 'RESOLVED')
+const employeeReady = computed(() =>
+  preview.value?.identityStatus === (employeeRequired.value ? 'RESOLVED' : 'SERVICE_AUTHORIZED'),
+)
 const deliversFile = computed(() => preview.value?.target.fileOutput === true)
+const requiresEmployee = computed(() => deliversFile.value || preview.value?.target.employeeOnly === true)
 const employeeRequired = computed({
-  get: () => deliversFile.value || form.requireEmployee,
+  get: () => requiresEmployee.value || form.requireEmployee,
   set: (value: boolean) => {
-    if (!deliversFile.value) form.requireEmployee = value
+    if (!requiresEmployee.value) form.requireEmployee = value
   },
 })
 const identityHint = computed(() => identityReasonLabel(preview.value?.identityStatus))
@@ -555,7 +562,8 @@ const canActivate = computed(
     !assetError.value &&
     !versionsLoading.value &&
     !targetsLoading.value &&
-    (!employeeRequired.value || employeeReady.value),
+    !preview.value.target.hasInteraction &&
+    employeeReady.value,
 )
 const schedule = computed(() => ({
   type: form.triggerType,
@@ -567,7 +575,7 @@ const schedule = computed(() => ({
   maxCatchUp: form.maxCatchUp,
 }))
 watch(
-  () => [form.projectCode, form.targetType, form.targetId, form.targetVersionId, schedule.value],
+  () => [form.projectCode, form.targetType, form.targetId, form.targetVersionId, schedule.value, form.requireEmployee],
   (_, __, clean) => {
     preview.value = undefined
     previewError.value = ''
@@ -586,7 +594,8 @@ watch(
     checking.value = true
     const timer = setTimeout(async () => {
       try {
-        const { data } = await previewAutomation({ target, projectCode, projectId, schedule: schedule.value })
+        const { data } = await previewAutomation({ target, projectCode, projectId, schedule: schedule.value,
+          executionPolicy: { requireEmployee: form.requireEmployee } })
         if (!cancelled) preview.value = data
       } catch (e) {
         if (!cancelled) previewError.value = messageOf(e, '检查失败，请核对发布版本和触发计划')
@@ -624,11 +633,11 @@ const mappingSample = computed(() => {
   if (!sample.value.trim()) return '输入样例后展示映射结果。请求头在收件时解析。'
   try {
     const body = JSON.parse(sample.value)
-    return form.webhookMappingText
-      .split(/\r?\n/)
-      .map((line) => {
-        const [key, path] = line.split('=').map((s) => s.trim())
-        if (!path?.startsWith('body')) return ''
+    const mapping = readWebhookMapping()
+    if (!mapping.values) return mapping.error
+    return Object.entries(mapping.values)
+      .filter(([, path]) => path === 'body' || path.startsWith('body.'))
+      .map(([key, path]) => {
         const value = path
           .split('.')
           .slice(1)
@@ -804,32 +813,37 @@ function formatWebhookMapping(mapping?: Record<string, string>) {
     .join('\n')
 }
 
-function parseWebhookMapping(): Record<string, string> | null {
-  webhookMappingError.value = ''
+function parseWebhookMapping() {
+  const { values, error } = readWebhookMapping()
+  webhookMappingError.value = error
+  return values
+}
+
+function readWebhookMapping(): { values: Record<string, string> | null; error: string } {
   const raw = form.webhookMappingText.trim()
-  if (!raw) return {}
+  if (!raw) return { values: {}, error: '' }
   const result: Record<string, string> = Object.create(null)
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim()
     if (!line || line.startsWith('#')) continue
     const idx = line.indexOf('=')
     if (idx <= 0) {
-      webhookMappingError.value = `映射行格式应为 targetKey = body.path：${line}`
-      return null
+      return { values: null, error: `映射行格式应为 targetKey = body.path：${line}` }
     }
     const key = line.slice(0, idx).trim()
     const path = line.slice(idx + 1).trim()
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(key)) {
-      webhookMappingError.value = `目标字段名不合法：${key}`
-      return null
+      return { values: null, error: `目标字段名不合法：${key}` }
     }
     if (path !== 'body' && !path.startsWith('body.') && !path.startsWith('headers.')) {
-      webhookMappingError.value = `源路径必须以 body、body. 或 headers. 开头：${path}`
-      return null
+      return { values: null, error: `源路径必须以 body、body. 或 headers. 开头：${path}` }
+    }
+    if (form.webhookAuthMode === 'HMAC_SHA256' && path.startsWith('headers.')) {
+      return { values: null, error: 'HMAC 签名仅支持映射已签名正文' }
     }
     result[key] = path
   }
-  return result
+  return { values: result, error: '' }
 }
 
 function disablePastDate(date: Date) {
@@ -869,15 +883,7 @@ async function saveAutomation(activate: boolean) {
     activate,
     draftVersionId: detail?.draftVersion?.id,
     target: { type: form.targetType, id: form.targetId, versionId: form.targetVersionId },
-    schedule: {
-      type: form.triggerType,
-      cronExpression: form.triggerType === 'CRON' ? form.cronExpression.trim() : undefined,
-      fireAt: form.triggerType === 'ONCE' && form.fireAt ? form.fireAt.toISOString() : undefined,
-      timeZone: form.timeZone,
-      misfirePolicy: form.misfirePolicy,
-      misfireGraceSeconds: form.misfireGraceSeconds,
-      maxCatchUp: form.maxCatchUp,
-    },
+    schedule: schedule.value,
     executionPolicy: {
       requireEmployee: employeeRequired.value,
       concurrencyPolicy: form.concurrencyPolicy,
@@ -924,9 +930,9 @@ async function saveAutomation(activate: boolean) {
           (transfer ? authorization(previous?.authorizedBy) + ' → ' : '') +
           '本人 · ' +
           authorization(preview.value?.actor),
-        employeeRequired.value ? '员工账号不可用时停止。' : '未找到有效映射时使用服务账号。',
+        employeeRequired.value ? '委托当前员工账号，解绑或换绑后停止。' : '仅允许服务账号执行，授权失效时停止。',
         previous && previous.status !== 'DRAFT'
-          ? '当前排队 ' + previous.pendingCount + ' 次，执行中 ' + previous.runningCount + ' 次。旧定时实例将取消，已开始的运行和已接收的事件保留原版本。'
+          ? '当前排队 ' + previous.pendingCount + ' 次，执行中 ' + previous.runningCount + ' 次。旧定时实例将取消，更换目标版本或执行授权会阻止未开始的旧事件。'
           : '',
       ].filter(Boolean)
       const confirmed = await ElMessageBox.confirm(

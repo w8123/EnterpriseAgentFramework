@@ -130,23 +130,27 @@ function resolveSameOriginEndpoint(manifestUrl, rawEndpoint) {
   return endpoint.href
 }
 
+const systemReadiness = ['CODE_READY', 'RUNTIME_READY']
+
 function sdkAccessCheckStatus(access) {
-  const reported = String(access?.overallStatus || '').trim().toUpperCase()
   const readiness = Array.isArray(access?.readiness) ? access.readiness : []
-  const readinessStates = readiness.map(item => String(item?.status || '').trim().toUpperCase())
-  if (reported === 'FAIL' || readinessStates.includes('FAIL')) return 'FAIL'
-  if (reported === 'WARN' || reported === 'PENDING'
-    || readinessStates.some(state => state === 'WARN' || state === 'PENDING')) return 'WARN'
-  if (reported === 'PASS' && readiness.length && readinessStates.every(state => state === 'PASS')) return 'PASS'
-  return 'FAIL'
+  if (!['PASS', 'WARN', 'PENDING'].includes(String(access?.overallStatus || '').toUpperCase())) {
+    return 'FAIL'
+  }
+  const states = systemReadiness.map(key => {
+    const rows = readiness.filter(item => item?.key === key)
+    return rows.length === 1 ? String(rows[0]?.status || '').trim().toUpperCase() : 'FAIL'
+  })
+  if (states.some(state => !['PASS', 'WARN', 'PENDING'].includes(state))) return 'FAIL'
+  return states.every(state => state === 'PASS') ? 'PASS' : 'WARN'
 }
 
 async function staticChecks(businessRoot, frontendRoot) {
   const checks = [status(
     'NODE_RUNTIME',
     'Node.js 运行时',
-    nodeMajor() >= 14 ? 'PASS' : 'FAIL',
-    `检测到 Node ${process.versions.node}；安装器和 doctor 至少需要 Node 14。`,
+    nodeMajor() >= 18 ? 'PASS' : 'FAIL',
+    `检测到 Node ${process.versions.node}；安装器和 doctor 至少需要 Node 18。`,
   )]
   let frontendPackage = resolve(frontendRoot, 'package.json')
   let frontendAutoDiscovered = false
@@ -399,7 +403,7 @@ async function runtimeChecks(manifestUrl, aiCodingKey, aiCodingKeyEnvironment) {
       const readiness = Array.isArray(access?.readiness) ? access.readiness : []
       checks.push(status(
         'SDK_ACCESS_CHECK',
-        'SDK Access Check',
+        '系统接入（注册与心跳）',
         sdkAccessCheckStatus(access),
         `overallStatus=${access?.overallStatus || 'UNKNOWN'}；readiness=${readiness.map(item => `${item.key}:${item.status}`).join(', ') || 'none'}`,
         readiness,
@@ -426,7 +430,7 @@ async function runtimeChecks(manifestUrl, aiCodingKey, aiCodingKeyEnvironment) {
   }
 }
 
-function responseData(payload) {
+function brokerDataFrom(payload) {
   return payload?.data && typeof payload.data === 'object' ? payload.data : payload
 }
 
@@ -449,13 +453,13 @@ function pageWorkbenchEvidencePendingChecks() {
       'WORKFLOW_CAPABILITY_E2E',
       'Workflow 能力调用 E2E',
       'PENDING',
-      'doctor 不会猜测业务能力参数或调用任意业务 API。请在页面接入工作台查看已发布 Workflow 的精确 Trace，并用真实业务意图验证声明的 CAPABILITY / TOOL 节点。',
+      'doctor 不会猜测业务能力参数或调用任意业务 API。请在业务资源管理查看已发布 Workflow 的精确 Trace，并用真实业务意图验证声明的 CAPABILITY / TOOL 节点。',
     ),
     status(
       'PAGE_ACTION_BROWSER_E2E',
       '页面动作浏览器 E2E',
       'PENDING',
-      'doctor 只验证授权 Embed 协议，Session 会以空 bridgeActions 创建，不会伪造页面回调成功。请在已登录业务页面执行真实 Page Action，并在页面接入工作台确认版本化浏览器证据。',
+      'doctor 只验证授权 Embed 协议，Session 会以空 bridgeActions 创建，不会伪造页面回调成功。请在已登录业务页面执行真实 Page Action，并在业务资源管理确认版本化浏览器证据。',
     ),
   ]
 }
@@ -507,7 +511,7 @@ async function e2eChecks(options) {
         origin,
       },
     )
-    const brokerData = responseData(brokerPayload)
+    const brokerData = brokerDataFrom(brokerPayload)
     embedToken = brokerData?.token
     if (!embedToken) throw new Error('Token Broker response does not contain data.token or token')
 
@@ -524,9 +528,9 @@ async function e2eChecks(options) {
         sdkVersion: options.sdkVersion,
       },
     )
-    const sessionData = responseData(sessionPayload)
+    const sessionData = sessionPayload?.code === 200 ? sessionPayload.data : undefined
     const sessionId = sessionData?.sessionId
-    if (!sessionId) throw new Error('Embed session response does not contain data.sessionId or sessionId')
+    if (!sessionId) throw new Error('Embed session response does not contain data.sessionId')
 
     const messagePayload = await requestJson(
       appendPath(options.embedApiBase, `chat/sessions/${encodeURIComponent(sessionId)}/messages`),
@@ -534,10 +538,10 @@ async function e2eChecks(options) {
       embedHeaders,
       { message: options.message },
     )
-    const messageData = responseData(messagePayload)
+    const messageData = messagePayload?.code === 200 ? messagePayload.data : undefined
     const answer = messageData?.answer
     if (typeof answer !== 'string' || !answer.trim()) {
-      throw new Error('Embed message response does not contain a non-empty data.answer or answer')
+      throw new Error('Embed message response does not contain a non-empty data.answer')
     }
     return [status(
       'EMBED_CONVERSATION_E2E',
@@ -583,15 +587,23 @@ else if (mode === 'e2e') checks = await e2eChecks({
   pageKey: arg('--page-key'),
   route: arg('--route', '/'),
   origin: arg('--origin'),
-  message: arg('--message', 'Reply with REACHAI_E2E_OK without calling write tools.'),
+  message: arg('--message', 'Reply with REACHAI_E2E_OK without calling any tools.'),
   sdkVersion: arg('--sdk-version', 'reachai-doctor/0.5.0'),
   authorizationEnvironment: arg('--authorization-env', 'REACHAI_E2E_AUTHORIZATION'),
   cookieEnvironment: arg('--cookie-env', 'REACHAI_E2E_COOKIE'),
 })
 else throw new Error(`Unsupported --mode: ${mode}. Use static, runtime, or e2e.`)
 
-const overallStatus = checks.some(check => check.status === 'FAIL')
+// Keep the server's original evidence visible without making optional checks prerequisites.
+const diagnostics = mode === 'runtime'
+  ? ['SDK_CALLBACK_READY', 'E2E_READY']
+  : mode === 'e2e' ? ['WORKFLOW_CAPABILITY_E2E', 'PAGE_ACTION_BROWSER_E2E'] : []
+for (const check of checks) {
+  if (diagnostics.includes(check.key)) check.diagnosticOnly = true
+}
+const required = checks.filter(check => !check.diagnosticOnly)
+const overallStatus = required.some(check => check.status === 'FAIL')
   ? 'FAIL'
-  : checks.some(check => check.status === 'WARN' || check.status === 'PENDING') ? 'WARN' : 'PASS'
+  : required.some(check => check.status === 'WARN' || check.status === 'PENDING') ? 'WARN' : 'PASS'
 console.log(JSON.stringify({ schema: 'reachai.doctor.v1', mode, businessRoot, overallStatus, checks }, null, 2))
 process.exitCode = overallStatus === 'FAIL' ? 1 : 0
