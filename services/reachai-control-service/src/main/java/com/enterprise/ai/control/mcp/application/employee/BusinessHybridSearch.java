@@ -64,11 +64,13 @@ public final class BusinessHybridSearch {
                 thread.setDaemon(true);
                 return thread;
             }, new ThreadPoolExecutor.CallerRunsPolicy());
-    // Allow one waiting wave when several multi-topic searches overlap. A caller must never run
-    // model I/O itself: it would both escape the concurrency bound and lose the online deadline.
+    // A completed embedding wakes its caller before the worker necessarily polls the queue.
+    // Make room for those reranks alongside the waiting wave, but admit only two waves in total.
     private static final int MODEL_CONCURRENCY = 6;
+    private static final int MODEL_CAPACITY = 2 * MODEL_CONCURRENCY;
+    private final Semaphore modelSlots = new Semaphore(MODEL_CAPACITY);
     private final ThreadPoolExecutor requests = new ThreadPoolExecutor(MODEL_CONCURRENCY, MODEL_CONCURRENCY,
-            30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MODEL_CONCURRENCY), r -> {
+            30, TimeUnit.SECONDS, new ArrayBlockingQueue<>(MODEL_CAPACITY), r -> {
                 Thread thread = new Thread(r, "business-discovery-query");
                 thread.setDaemon(true);
                 return thread;
@@ -104,8 +106,9 @@ public final class BusinessHybridSearch {
 
     private <T> T modelRequest(Callable<T> task, boolean online) {
         var future = new FutureTask<>(task);
-        requests.execute(future);
+        if (!modelSlots.tryAcquire()) throw new RejectedExecutionException("Discovery model capacity exhausted");
         try {
+            requests.execute(future);
             // Background indexing shares the outbound limit and retains the model client's timeout.
             if (!online) return future.get();
             return future.get(Math.max(1, Math.min(10000, timeoutMs)), TimeUnit.MILLISECONDS);
@@ -116,6 +119,7 @@ public final class BusinessHybridSearch {
             throw new IllegalStateException("Discovery model unavailable", failure);
         } finally {
             if (future.cancel(true)) requests.remove(future);
+            modelSlots.release();
         }
     }
 
